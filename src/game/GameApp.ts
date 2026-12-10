@@ -1937,7 +1937,7 @@ export class GameApp {
       }
       this.renderer.render(this.scene, this.camera);
       this.bodycam.update(this.fieldHorror, frame, nowSec);
-      if (seq.elapsedSec >= duration) {
+      if (seq.elapsedSec >= duration - 1e-6) {
         this.endingSeq = null;
         this.sound.updateEnvironment({ zone:'none', rainIntensity:0, vanRunning:false, dt:0 });
         this.sound.setCinematicMix('debrief');
@@ -1967,7 +1967,7 @@ export class GameApp {
     this.world.updateHorrorVisuals(this.state.horror, this.camera.position, this.cinematicForward, lamp, dt, nowSec, this.state.elapsedSec);
     this.renderer.render(this.scene, this.camera);
     this.bodycam.update(this.state.horror, frame, nowSec);
-    if (seq.elapsedSec >= duration) {
+    if (seq.elapsedSec >= duration - 1e-6) {
       this.endingSeq = null;
       this.sound.setCinematicMix('debrief');
       this.world.setEndingFrame(null);
