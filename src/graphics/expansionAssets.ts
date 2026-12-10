@@ -557,6 +557,28 @@ export function buildMountainPine(seed = 819, height = 6.4) {
   return Object.assign(root,{update});
 }
 
+export function buildDutyStool(timber: THREE.MeshStandardMaterial) {
+  const stool = new THREE.Group();
+  stool.name = 'Wooden duty stool';
+  const seat = timber.clone();
+  seat.color.setHex(0xbda786);
+  seat.roughness = .72;
+  const top = lathe(stool, 'Worn elm seat', [[0,.425],[.194,.425],[.216,.435],[.219,.455],[.209,.467],[0,.467]], seat, 0, 0, 0);
+  // Keep the grain running across the top plank and around its rubbed bevel.
+  const { position, normal, uv } = top.geometry.attributes;
+  for (let i = 0; i < position.count; i++) {
+    if (normal.getY(i) > .35) uv.setXY(i, .48 + position.getX(i), .52 + position.getZ(i));
+  }
+  // Splayed legs and through-tenons leave the stool stable on the seamed tin.
+  for (let i=0; i<3; i++) {
+    const a = i*tau/3, b = (i+1)*tau/3, x = Math.cos(a), z = Math.sin(a);
+    rod(stool, 'Splayed stool leg', [.190*x,.005,.190*z], [.133*x,.438,.133*z], .021, .030, timber, 12);
+    rod(stool, 'Stool stretcher', [.17*x,.162,.17*z], [.17*Math.cos(b),.162,.17*Math.sin(b)], .012, .012, timber);
+    rod(stool, 'Exposed seat tenon', [.133*x,.465,.133*z], [.133*x,.468,.133*z], .014, .014, timber, 12);
+  }
+  return stool;
+}
+
 export function buildGuardhouseCabinet() {
   const root = asset('GATE-09 山口铁柜');
   const paint = createExpansionFinish('paint',0x737c62,.20), inner = createExpansionFinish('paint',0x535b4c);

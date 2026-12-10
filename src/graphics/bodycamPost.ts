@@ -23,64 +23,96 @@ export function configureRealisticRenderer(renderer: THREE.WebGLRenderer, scene:
   scene.fog = new THREE.FogExp2(0x0a0e10, 0.048);
 }
 
-// A few larger beads drain from clusters of pinned mist. Top tracks end above
-// the sightline; only tracks beside the left and right seals run farther down.
-const beadTracks = (() => {
-  const random = seededRandom(70914);
-  const clusters = [[.065,.045,.14], [.25,.018,.066], [.43,.037,.085], [.72,.021,.074],
-    [.89,.054,.11], [.963,.18,.17], [.036,.35,.19], [.925,.52,.14], [.061,.73,.12]];
-  return clusters.flatMap(([x, y, run]) => Array.from({ length: 3 + Math.floor(random() * 3) }, (_, i) => ({
-    x: x + (random() - .5) * .045,
-    y: y + (random() - .5) * .032,
-    width: i === 0 ? .009 + random() * .006 : .0022 + random() * .004,
-    travel: i === 0 ? run : 0,
-    drift: (random() - .5) * .009,
-    period: 5 + random() * 7,
-    phase: random(),
-    opacity: .40 + random() * .36,
-  })));
-})();
+// Each mark is the head of a short drainage track. Only the side seals carry
+// tracks below the upper 16% of the glass. Leave gaps between clusters.
+const rimMarks = [
+  [.081,.18,.085], [.26,.057,.061], [.52,.029,.079], [.78,.061,.066],
+  [.906,.12,.096], [.957,.29,.14], [.894,.55,.135], [.966,.76,.090],
+  [.034,.39,.135], [.104,.60,.095], [.053,.79,.084],
+];
 
-function beadSprite(trickle: boolean): HTMLCanvasElement {
-  const sprite = document.createElement('canvas');
-  sprite.width = 36;
-  sprite.height = trickle ? 66 : 36;
-  const g = sprite.getContext('2d')!;
-  g.translate(18, sprite.height - 17);
+function paintBead(g: CanvasRenderingContext2D, x: number, y: number, radius: number, lean: number, trickle: boolean) {
+  g.save();
+  g.translate(x, y);
+  g.scale(radius, radius);
   if (trickle) {
-    const trail = g.createLinearGradient(0, -48, 0, -8);
-    trail.addColorStop(0, 'rgba(164,186,187,0)');
-    trail.addColorStop(.76, 'rgba(164,186,187,.15)');
-    trail.addColorStop(1, 'rgba(54,71,77,.24)');
+    const trail = g.createLinearGradient(0, -3.1, 0, -.55);
+    trail.addColorStop(0, 'rgba(190,210,213,0)');
+    trail.addColorStop(.68, 'rgba(164,191,196,.23)');
+    trail.addColorStop(1, 'rgba(66,89,96,.36)');
     g.fillStyle = trail;
     g.beginPath();
-    g.moveTo(-4, -48);
-    g.bezierCurveTo(-5, -30, 2, -21, -5, -9);
-    g.lineTo(4, -9);
-    g.bezierCurveTo(1, -22, -3, -37, -4, -48);
+    g.moveTo(lean, -3.1);
+    g.bezierCurveTo(lean-.16, -2.30, .18, -1.50, -.30, -.60);
+    g.lineTo(.29, -.60);
+    g.bezierCurveTo(.07, -1.52, lean+.14, -2.16, lean, -3.1);
     g.fill();
   }
-  const lens = g.createRadialGradient(-2, -4, 1, 0, 1, 15);
-  lens.addColorStop(0, 'rgba(151,172,175,.025)');
-  lens.addColorStop(.57, 'rgba(151,172,175,.045)');
-  lens.addColorStop(.84, 'rgba(19,33,39,.41)');
-  lens.addColorStop(1, 'rgba(106,130,135,.09)');
+  g.rotate(lean);
+  g.scale(trickle ? .81 : .94 + .14 * Math.sin(lean * 4), 1);
+  const lens = g.createRadialGradient(-.16, -.29, .09, 0, .08, 1.08);
+  lens.addColorStop(0, 'rgba(169,195,200,.065)');
+  lens.addColorStop(.55, 'rgba(149,178,184,.13)');
+  lens.addColorStop(.80, 'rgba(17,29,35,.63)');
+  lens.addColorStop(.92, 'rgba(18,31,38,.39)');
+  lens.addColorStop(1, 'rgba(45,64,71,.08)');
   g.fillStyle = lens;
   g.beginPath();
-  g.ellipse(0, 0, 12, 14, -.13, 0, Math.PI * 2);
+  g.moveTo(-.09, -1);
+  g.bezierCurveTo(.51, -1, .98, -.43, .98, .13);
+  g.bezierCurveTo(1, .68, .56, 1.02, 0, 1);
+  g.bezierCurveTo(-.61, 1, -1, .58, -.97, .09);
+  g.bezierCurveTo(-.95, -.44, -.57, -.96, -.09, -1);
   g.fill();
   g.lineCap = 'round';
   g.beginPath();
-  g.ellipse(-.5, -.4, 10, 11.8, -.13, 3.52, 4.71);
-  g.strokeStyle = 'rgba(225,236,231,.64)';
-  g.lineWidth = 2.3;
+  g.ellipse(.01, .02, .85, .89, 0, .27, 1.98);
+  g.strokeStyle = 'rgba(13,24,29,.33)';
+  g.lineWidth = .19;
   g.stroke();
   g.beginPath();
-  g.ellipse(0, 1, 10.6, 11.9, -.13, .67, 1.57);
-  g.strokeStyle = 'rgba(178,202,207,.32)';
-  g.lineWidth = 1.6;
+  g.ellipse(-.04, -.02, .78, .82, 0, 3.48, 4.92);
+  g.strokeStyle = 'rgba(229,241,241,.90)';
+  g.lineWidth = Math.max(.18, .95/radius);
   g.stroke();
-  return sprite;
+  g.beginPath();
+  g.ellipse(.03, .02, .72, .75, 0, .71, 1.68);
+  g.strokeStyle = 'rgba(167,198,207,.49)';
+  g.lineWidth = .17;
+  g.stroke();
+  g.beginPath();
+  g.ellipse(-.49, -.66, .20, .115, -.44, 0, Math.PI*2);
+  g.fillStyle = 'rgba(249,251,239,.92)';
+  g.fill();
+  g.restore();
+}
+
+function bakeRim(w: number, h: number) {
+  const random = seededRandom(70914), scale = Math.min(w, h);
+  return rimMarks.map(([u, v, run]) => {
+    const radius = Math.max(2.5, (.008 + .005*random()) * scale), x = Math.round(u*w), y = Math.round(v*h);
+    const mist = document.createElement('canvas');
+    mist.width = Math.ceil(scale*.104) + 12;
+    mist.height = Math.ceil(scale*.076) + 12;
+    const ink = mist.getContext('2d')!;
+    const count = 3 + Math.floor(random() * 5);
+    for (let i = 0; i < count; i++) {
+      const dx = (random() - .5) * scale * .072, dy = (random() - .5) * scale * .060;
+      ink.globalAlpha = .65 + .32 * random();
+      paintBead(ink, mist.width/2 + dx, mist.height/2 + dy,
+        Math.max(1.35, scale * (.0024 + .0045*random())), (random() - .5) * .62, false);
+    }
+    const drop = document.createElement('canvas');
+    drop.width = Math.ceil(radius*2.4)+2;
+    drop.height = Math.ceil(radius*4.4)+2;
+    const centerY = drop.height - radius - 1;
+    paintBead(drop.getContext('2d')!, drop.width/2, centerY, radius, (random() - .5)*.54, true);
+    return {
+      mist, mistX: x - Math.floor(mist.width/2), mistY: y - Math.floor(mist.height/2),
+      drop, x: x - Math.floor(drop.width/2), y: y - Math.round(centerY),
+      travel: run*h, drift: (random() - .5)*w*.011, period: 5.4 + random()*5.6, phase: random(),
+    };
+  });
 }
 
 export class BodycamOverlay {
@@ -95,12 +127,13 @@ export class BodycamOverlay {
   private lastUpdateTime?: number;
   private readonly crackMask = document.createElement('canvas');
   private crackFacets?: Path2D;
-  private beads?: [HTMLCanvasElement, HTMLCanvasElement];
+  private beads: ReturnType<typeof bakeRim> = [];
   private wetness = 0;
   private wetSeconds = 0;
   private playerEye?: THREE.Object3D;
+  private readonly eyePosition = new THREE.Vector3();
   private rainField?: RainField;
-  private readonly roofs: THREE.Box3[] = [];
+  private readonly roofs: { bounds: THREE.Box3; spray: number }[] = [];
   private readonly defocus = document.createElement('canvas');
   private readonly created: boolean;
   private readonly source?: HTMLCanvasElement;
@@ -169,6 +202,7 @@ export class BodycamOverlay {
     this.defocus.width = Math.max(1,Math.round(w/9));
     this.defocus.height = Math.max(1,Math.round(h/9));
     this.bakeLensMask(w, h);
+    this.beads = bakeRim(w, h);
     this.crackFacets = undefined;
     this.lightWash = undefined;
   }
@@ -311,11 +345,10 @@ export class BodycamOverlay {
     if (!scene) return 0;
     // Free play supplies no ending frame. Read the walking camera even when a
     // security camera has just rendered another view of the same scene.
-    this.playerEye ??= scene.children.find(child => child.name === 'Player walking surface')
+    this.playerEye ??= scene.getObjectByName('Player walking surface')
       ?.getObjectByProperty('isPerspectiveCamera', true);
     if (!this.playerEye) return 0;
-    const matrix = this.playerEye.matrixWorld.elements;
-    const x = matrix[12], y = matrix[13], z = matrix[14];
+    const { x, y, z } = this.playerEye.getWorldPosition(this.eyePosition);
     const yard = EXPANSION_ROOM_BOUNDS['SUR-08'];
     if (x < yard.minX || x >= yard.maxX || z < yard.minZ || z >= yard.maxZ || y < yard.minY || y >= yard.maxY) return 0;
     if (!this.rainField) {
@@ -325,43 +358,41 @@ export class BodycamOverlay {
       // These fixed roofs also shelter the player's camera on the yard side of
       // the gatehouse threshold. Measure them once in world coordinates.
       field.parent.traverse(object => {
-        if (object.name === 'Dripping corrugated canopy' || object.name === 'Fuel shed roof' || object.name === 'Pitched corrugated roof') {
-          this.roofs.push(new THREE.Box3().setFromObject(object));
+        const awning = object.name === 'Dripping corrugated canopy';
+        if (awning || object.name === 'Fuel shed roof' || object.name === 'Pitched corrugated roof' || object.name === 'Concrete adit lintel') {
+          this.roofs.push({ bounds: new THREE.Box3().setFromObject(object), spray: awning ? .32 : 0 });
         }
       });
     }
     if (!this.rainField.visible || !this.rainField.parent?.visible) return 0;
-    for (const roof of this.roofs) {
-      if (x >= roof.min.x && x <= roof.max.x && z >= roof.min.z && z <= roof.max.z && y < roof.max.y) return 0;
+    let exposure = 1;
+    for (const { bounds, spray } of this.roofs) {
+      if (y >= bounds.max.y) continue;
+      const edge = Math.max(bounds.min.x-x, x-bounds.max.x, bounds.min.z-z, z-bounds.max.z);
+      exposure = Math.min(exposure, THREE.MathUtils.lerp(spray, 1, THREE.MathUtils.smoothstep(edge, 0, .40)));
     }
-    return this.rainField.material.uniforms.amount.value;
+    return exposure * this.rainField.material.uniforms.amount.value;
   }
 
   private drawRain(rain: number, dt: number): void {
     const target = Number.isFinite(rain) ? THREE.MathUtils.clamp(rain, 0, 1) : 0;
     if (target === 0 && this.wetness === 0) return;
-    this.wetness = THREE.MathUtils.damp(this.wetness, target, target > this.wetness ? 2.8 : 1.7, dt);
+    this.wetness = THREE.MathUtils.damp(this.wetness, target, target > this.wetness ? 7.2 : 3.4, dt);
     if (target === 0 && this.wetness < 1 / 255) {
       this.wetness = this.wetSeconds = 0;
       return;
     }
-    this.beads ??= [beadSprite(false), beadSprite(true)];
     this.wetSeconds += dt * target;
-    const g = this.ctx, w = this.width, h = this.height, scale = Math.min(w, h);
-    g.save();
-    // Area-filter the thin glints as the small beads cross pixel boundaries.
-    g.imageSmoothingQuality = 'high';
-    for (const bead of beadTracks) {
+    const g = this.ctx;
+    for (const bead of this.beads) {
+      g.globalAlpha = this.wetness;
+      g.drawImage(bead.mist, bead.mistX, bead.mistY);
       const phase = (this.wetSeconds / bead.period + bead.phase) % 1;
-      const slide = bead.travel ? THREE.MathUtils.smootherstep(phase, .25, .93) : 0;
-      const life = bead.travel ? Math.min(1, phase * 12, (1 - phase) * 12) : 1;
-      const sprite = this.beads[bead.travel ? 1 : 0];
-      const width = bead.width * scale, height = width * sprite.height / sprite.width;
-      const x = (bead.x + slide * bead.drift) * w, y = (bead.y + slide * bead.travel) * h;
-      g.globalAlpha = this.wetness * bead.opacity * life;
-      g.drawImage(sprite, x - width / 2, y - height + width * 17 / 36, width, height);
+      const slide = THREE.MathUtils.smootherstep(phase, .20, .94);
+      g.globalAlpha = this.wetness * Math.min(1, phase*11, (1-phase)*13);
+      g.drawImage(bead.drop, bead.x + Math.round(slide*bead.drift), bead.y + Math.round(slide*bead.travel));
     }
-    g.restore();
+    g.globalAlpha = 1;
   }
 
   update(
@@ -400,10 +431,9 @@ export class BodycamOverlay {
         g.restore();
       }
     }
-    this.drawRain(frame ? frame.rain : this.courtyardRain(), dt);
-
     // 1. Base optical vignette + subtle CMOS scanlines
     g.drawImage(this.lensMask, 0, 0);
+    this.drawRain(frame ? frame.rain : this.courtyardRain(), dt);
     if (frame) this.breathFocus = 0;
     else this.breathFocus = THREE.MathUtils.damp(this.breathFocus, holdingBreath ? 1 : 0, 7,
       Math.min(.1, dt));
@@ -549,7 +579,7 @@ export class BodycamOverlay {
     this.resizeObserver.disconnect();
     this.ctx.clearRect(0, 0, this.width, this.height);
     this.grainTiles.length = 0;
-    this.beads = undefined;
+    this.beads.length = 0;
     this.crackFacets = undefined;
     this.rainField = undefined;
     this.playerEye = undefined;

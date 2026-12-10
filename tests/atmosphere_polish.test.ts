@@ -3,6 +3,7 @@ import * as THREE from 'three';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EXPANSION_WAYPOINTS as W } from '../src/data/expansionData';
 import { DOCUMENTS, TAPES } from '../src/data/storyData';
+import { FloorFpsController } from '../src/game/GameApp';
 import { BodycamOverlay, configureRealisticRenderer } from '../src/graphics/bodycamPost';
 import { sampleAct5Ending } from '../src/graphics/act5Choreography';
 import { buildAct5World } from '../src/graphics/act5WorldBuilder';
@@ -158,32 +159,77 @@ describe('bodycam glass and sensor', () => {
     fast.dispose(); slow.dispose(); dry.dispose();
   });
 
-  it('follows the courtyard rain during free play and dries under the awning and inside the guardhouse', () => {
-    const scene = new THREE.Scene(), stage = display(), rig = new THREE.Group(), eye = new THREE.PerspectiveCamera();
+  it('meters the walking camera and resolves wet glass at the two 1280×720 courtyard QA marks', () => {
+    const w=1280, h=720, scene=new THREE.Scene();
+    const stage = Object.assign(display(w,h), { ownerDocument: new EventTarget(), addEventListener() {} });
     configureRealisticRenderer({ domElement: asElement(stage), shadowMap: {} } as THREE.WebGLRenderer, scene);
-    const lens = new BodycamOverlay(asElement(display()), asElement(stage)), dry = new BodycamOverlay(asElement(display()));
+    const lens = new BodycamOverlay(asElement(display(w,h)), asElement(stage)), dry = new BodycamOverlay(asElement(display(w,h)));
+    // GameApp creates the overlay before the world and FloorFpsController. A CCTV
+    // camera inserted first must never become the source of the rain measurement.
+    const cctv = new THREE.PerspectiveCamera(); scene.add(cctv);
     const world = buildAct5World(scene);
-    rig.name = 'Player walking surface'; rig.add(eye); scene.add(rig);
-    function at(point: readonly number[], t: number) {
-      eye.position.set(point[0], point[1]+1.65, point[2]); rig.updateMatrixWorld();
+    const eye=new THREE.PerspectiveCamera(68,w/h,.06,65);
+    const player=new FloorFpsController(eye,asElement(stage),scene,world.colliders);
+    const g=stage.getContext('2d'), background=g.createLinearGradient(0,0,0,h);
+    background.addColorStop(0,'#17212a'); background.addColorStop(1,'#82775f');
+    g.fillStyle=background; g.fillRect(0,0,w,h);
+    function stand(x: number, floor: number, z: number) {
+      player.setFloorY(floor);
+      player.setPose([x,floor+1.65,z],-1.25,-.05);
+      return lens['courtyardRain']();
+    }
+    function pixels(t: number) {
       lens.update(calm, null, t); dry.update(calm, null, t);
-      return sum(difference(capture(lens), capture(dry)));
+      const wet=capture(lens,stage).data, clean=capture(dry,stage).data;
+      let clearCenter=true, dark=0, energy=0;
+      const glints=[0,0,0,0];
+      for (let y=0,i=0; y<h; y++) for (let x=0; x<w; x++,i+=4) {
+        const diff=wet[i+1]-clean[i+1];
+        const rgb=Math.abs(wet[i]-clean[i])+Math.abs(diff)+Math.abs(wet[i+2]-clean[i+2]);
+        if (rgb && x>=.175*w && x<.825*w && y>=.175*h && y<.825*h) clearCenter=false;
+        if (diff>18) glints[(x<w/2 ? 0 : 1)+(y<.20*h ? 0 : 2)]++;
+        if (diff < -10) dark++;
+        energy+=rgb;
+      }
+      expect(clearCenter).toBe(true);
+      return { glints, dark, energy };
     }
     try {
-      expect(at(W.yard_puddle.position, 0)).toBe(0);
+      expect(stand(25.5,1.82,1.8)).toBe(0);
+      expect(pixels(0).energy).toBe(0);
       world.setVisible(true);
-      expect(at(W.hatch_foot.position, 1)).toBe(0);
-      const exposed = at(W.yard_puddle.position, 3);
-      expect(exposed).toBeGreaterThan(100);
-      const sheltered = at(W.shaft_awning.position, 3.5);
-      expect(sheltered).toBeGreaterThan(0);
-      expect(sheltered).toBeLessThan(exposed);
-      expect(at(W.shaft_awning.position, 8)).toBe(0);
-      expect(at(W.ridge_signal.position, 10)).toBeGreaterThan(100);
-      expect(at(W.gate_phone.position, 16)).toBe(0);
+      expect(stand(22.96,1.82,0)).toBeCloseTo(.32);
+      const sheltered=pixels(2);
+      expect(Math.min(...sheltered.glints)).toBeGreaterThan(7);
+      expect(stand(...W.shaft_awning.position)).toBeCloseTo(.32);
+      expect(stand(25.06,1.82,-.45)).toBeCloseTo(.66,1);
+      expect(stand(25.5,1.82,1.8)).toBe(1);
+      const blits=vi.spyOn(lens.canvas.getContext('2d')!,'drawImage');
+      const allocate=vi.spyOn(document,'createElement');
+      const exposed=pixels(2.35);
+      expect(allocate).not.toHaveBeenCalled();
+      expect(blits.mock.calls.length).toBeGreaterThan(0);
+      for (const args of blits.mock.calls) {
+        expect(args).toHaveLength(3);
+        expect(Number.isInteger(args[1]) && Number.isInteger(args[2])).toBe(true);
+      }
+      blits.mockRestore(); allocate.mockRestore();
+      expect(Math.min(...exposed.glints)).toBeGreaterThan(60);
+      expect(exposed.dark).toBeGreaterThan(100);
+      expect(exposed.energy).toBeGreaterThan(2.1*sheltered.energy);
+      expect(exposed.energy).toBeGreaterThan(.80*pixels(3).energy);
+      expect(stand(35.6,1.82,-1)).toBe(0);
+      const drying=pixels(3.35).energy;
+      expect(drying).toBeGreaterThan(0); expect(drying).toBeLessThan(exposed.energy*.5);
+      expect(pixels(5).energy).toBe(0);
+      expect(stand(27.9,1.82,6.98)).toBe(0);
+      expect(stand(34.78,1.82,-1)).toBe(0);
+      expect(stand(...W.exit_sill.position)).toBe(0);
+      expect(stand(...W.ridge_signal.position)).toBe(1); expect(pixels(6).energy).toBeGreaterThan(0);
+      expect(stand(...W.hatch_foot.position)).toBe(0); expect(pixels(8).energy).toBe(0);
       world.setVisible(false);
-      expect(at(W.yard_puddle.position, 17)).toBe(0);
-    } finally { lens.dispose(); dry.dispose(); world.dispose(); }
+      expect(stand(...W.yard_puddle.position)).toBe(0);
+    } finally { player.dispose(); lens.dispose(); dry.dispose(); world.dispose(); }
   });
 
   it('removes its created canvas exactly once when disposed in the rain', () => {

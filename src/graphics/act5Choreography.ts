@@ -114,14 +114,18 @@ export function samplePatrolBeacons(ending: Act5EndingType, seconds: number) {
 function fullReckoning(t: number) {
   const barrier = W.road_barrier.position, van = W.driver_van.position;
   const walk = ease(t, 0, 2.5), lower = ease(t, 5.2, 6.54);
-  const eye = between(offset(W.perimeter_fence.position, .70, 1.62, .53), offset(barrier, -.42, 1.62, .36), walk);
+  const eye = between(offset(W.perimeter_fence.position, -3.45, 1.62, -.08), offset(barrier, -3.72, 1.62, .98), walk);
   const footfall = Math.sin(Math.PI * walk) * Math.sin(walk * tau * 3);
   eye.y += .024 * footfall - .26 * lower;
-  // One step past the rear bumper opens a sightline across the boom to the eastern ridge.
-  eye.z += .52 * ease(t, 5.2, 6.54);
+  // Look along the wet flank first. Follow the fence behind the bumper as the
+  // lamps die, reaching the latch in time to lower the recorder.
+  eye.x += 3.31 * ease(t, killLamps, 6.88);
+  eye.z += .11 * lower;
   const vanRoof = offset(van, 0, 1.16, 0), horizon = ease(t, 5.2, 7.4);
-  const camera = t < 5.2 ? pan(eye, offset(barrier, .35, 2.03, -2.60), vanRoof, ease(t, 2.5, 4.12))
-    : pan(eye, vanRoof, offset(barrier, 3.85, 2.58, -2.12), horizon);
+  const followBoom = ease(t, 1.9, 3.15);
+  const boom = offset(barrier, .35, mix(2.03,1.33,followBoom), mix(-5.30,.60,followBoom));
+  const camera = t < 5.2 ? pan(eye, boom, vanRoof, ease(t, 2.85, 4.50))
+    : pan(eye, vanRoof, offset(barrier, 4.75, 2.38, -1.92), horizon);
   camera.roll = .012 * footfall - .034 * lower;
   camera.pitch -= .10 * lower * (1 - horizon);
 
@@ -136,14 +140,14 @@ function fullReckoning(t: number) {
     patrolAim: offset(van, mix(-1.4, 1.32, sweep), mix(.56, 1.18, sweep), 0),
     vanHeadlights: .82 * (1 - .78 * flicker) * (1 - ease(t, killLamps - .10, killLamps)),
     vanHeadlightYaw: Math.atan2(barrier[0] - van[0], barrier[2] - van[2]),
-    rain: mix(.93, .26, dawn), mist: mix(.46, .24, dawn), exposure: .34 + .66 * dawn,
+    rain: mix(.93, .26, dawn), mist: mix(.46, .24, dawn), exposure: .34 + .09 * ease(t, .4, 3.3) + .57 * dawn,
     bloom: .08 * Math.sin(sweep * Math.PI) + .96 * dawn, blur: .09 * lower,
     powerDown: ease(t, switchOff, 6.68) };
 }
 
 function dawnWitness(t: number) {
   const pine = W.pine_shadow.position, stand = offset(pine, 0, 0, 0);
-  const eye = offset(W.gate_porch.position, .18, 1.6, -.08);
+  const eye = offset(W.gate_porch.position, .035, 1.6, -1.59);
   const camera = pan(eye, offset(W.ridge_signal.position, 0, 1.94, 0), offset(pine, 0, .94, 0), ease(t, 2.4, 4.36));
   const fade = ease(t, 5, 7);
   camera.pitch += .15 * fade;
