@@ -2,6 +2,8 @@ import * as THREE from 'three';
 import { SoundEngine } from '../audio/soundEngine';
 import { CONTRADICTIONS, DIALOGUES, DOCUMENTS, POWER_ZONES, TAPES } from '../data/storyData';
 import { BodycamOverlay, configureRealisticRenderer } from '../graphics/bodycamPost';
+import { ENDING_SECONDS, SKIP_AFTER_SECONDS, crossedEndingCues, fallSightline, sampleEnding,
+  type CameraPose, type CinematicEnding, type EndingCue, type EndingFrame } from '../graphics/endingChoreography';
 import { buildBunkerWorld, type BunkerWorld, type HidingSpotPose } from '../graphics/worldBuilder';
 import { FpsController, type TargetedInteractable } from '../player/fpsController';
 import { cctvInterruption, cctvObservation } from '../systems/cctv';
@@ -33,7 +35,6 @@ import {
 import type {
   BulkheadChoice,
   DocumentId,
-  EndingType,
   EvidenceId,
   FlashlightMode,
   GameState,
@@ -49,9 +50,10 @@ import { OverlayManager, type InspectTarget, type UserSettings } from '../ui/ove
 const SETTINGS_KEY = 'station_sub07_v2_settings';
 
 interface EndingSequence {
-  ending: Exclude<EndingType, 'none'>;
+  ending: CinematicEnding;
   elapsedSec: number;
-  durationSec: number;
+  entry: CameraPose;
+  fallYaw: number;
 }
 
 declare global {
@@ -83,6 +85,8 @@ export class GameApp {
   private lastActBanner: StoryAct = 1;
   private lastSpokenDialogueId: string | null = null;
   private endingSeq: EndingSequence | null = null;
+  private readonly cinematicForward = new THREE.Vector3();
+  private readonly cinematicUp = new THREE.Vector3();
   private dragHintShown = false;
   private lastSaveAt = 0;
   private lastFrameMs = 0;
@@ -226,6 +230,10 @@ export class GameApp {
     }, opts);
 
     this.renderer.domElement.addEventListener('mousedown', (e) => {
+      if (this.endingSeq) {
+        if(e.button===0) this.skipEnding();
+        return;
+      }
       if (this.ui.current === 'none' && this.state.started && !this.endingSeq) {
         void this.sound.unlock().catch(() => {});
         if (this.hidingSpot) {
@@ -279,9 +287,17 @@ export class GameApp {
       this.ui.stopCctvPan();
       this.hideDragPoint = null;
     }, opts);
+    document.addEventListener('visibilitychange', () => {
+      this.lastFrameMs=performance.now();
+    }, opts);
 
     window.addEventListener('keydown', (e) => {
       if (this.disposed) return;
+      if (this.endingSeq && e.code==='Space') {
+        e.preventDefault();
+        if(!e.repeat) this.skipEnding();
+        return;
+      }
       const tag = (e.target as HTMLElement | null)?.tagName;
       const typing = tag === 'TEXTAREA' || tag === 'INPUT';
 
@@ -416,7 +432,8 @@ export class GameApp {
     this.player.setFlashlightMode(this.state.flashlightMode);
     this.syncWorldFromState(true);
     if (this.state.ending !== 'none') {
-      this.openOverlay('ending');
+      this.beginEndingSequence(this.state.ending);
+      this.renderEnding(0,performance.now()/1000,true);
     } else {
       this.openOverlay('none');
       this.ui.toast('已读取上次夜班存档。', 'green');
@@ -482,6 +499,7 @@ export class GameApp {
 
   private syncWorldFromState(restoring = false): void {
     if (restoring) {
+      this.sound.setCinematicMix('game');
       this.world.resetTransientVisuals();
       this.ui.resetCctvMounts();
       const escaped = this.state.ending !== 'none' && this.state.ending !== 'bad_killed_underground';
@@ -494,6 +512,7 @@ export class GameApp {
     this.world.setArchiveCabinetOpened(this.state.archiveCabinetUnlocked);
     this.world.setSecretStashOpened(this.state.secretStashOpened);
     this.world.setBulkheadChoice(this.state.bulkheadChoice, restoring);
+    this.world.setShenViewportState(this.state);
     this.world.setExitWheelMounted(this.state.wheelMountedOnExit);
     for (const id of ['TAPE-WANG', 'TAPE-2001'] as TapeId[]) {
       this.world.setItemCollected(id, this.state.collectedTapes.includes(id));
@@ -950,6 +969,7 @@ export class GameApp {
     this.state = next;
     this.syncWorldFromState();
     this.sound.playBulkheadSeal(choice);
+    if(choice==='SEAL_SHEN' || choice==='SEAL_BOTH') this.sound.playBarRattle(choice==='SEAL_BOTH'?1:.78);
     this.lastSpokenDialogueId = null;
     this.persist();
     this.maybeTriggerDialogueAudio();
@@ -1005,30 +1025,85 @@ export class GameApp {
     return { matched: false };
   }
 
-  private beginEndingSequence(ending: Exclude<EndingType, 'none'>): void {
+  private cameraPose(): CameraPose {
+    const { x, y, z } = this.camera.position;
+    return { x, y, z, yaw: this.camera.rotation.y, pitch: this.camera.rotation.x, roll: this.camera.rotation.z };
+  }
+
+  private beginEndingSequence(ending: CinematicEnding): void {
     this.exitHidingSpot(true);
     this.eHeld = false;
     this.cranking = false;
     this.exitCrankProgress = 0;
     this.world.setExitCrankProgress(ending === 'bad_killed_underground' ? 0 : 1);
     this.ui.setCrankProgress(null);
-    this.endingSeq = { ending, elapsedSec: 0, durationSec: ending === 'bad_killed_underground' ? 1.8 : 3.2 };
+    const entry = this.cameraPose(), [x,y,z] = this.state.horror.stalker.position;
+    const fallYaw = ending === 'bad_killed_underground' ? fallSightline(entry, {x,y,z}, this.world.colliders) : entry.yaw;
+    this.endingSeq = { ending, elapsedSec: -.001, entry, fallYaw };
+    this.sound.setCinematicMix('ending');
     this.player.setEnabled(false);
-    this.player.exitPointerLock();
-    if (ending === 'true_dawn_escape' || ending === 'secret_seal_both') {
-      this.sound.playBlastDoorOpen();
-      this.ui.toast('气密主闸正在缓缓打开……', 'green');
-    } else if (ending === 'bad_freed_killer') {
-      this.sound.playHorrorEvent({ id: 'end-hiss', type: 'sedative_hiss', roomId: 'COR-02', intensity: 1, timestampMs: 0 }, this.camera.position);
-      this.ui.toast('身后铁闸突然反锁——头顶通风口涌出刺鼻白雾！', 'crimson');
-    } else {
-      this.ui.toast('记录仪重重砸落在水泥地上……', 'crimson');
+    this.ui.hideForEnding();
+  }
+
+  private playEndingCue(cue: EndingCue, frame: EndingFrame): void {
+    switch (cue) {
+      case 'hydraulics': return this.sound.playBlastDoorOpen(frame.ending === 'bad_freed_killer' ? .22 : 1);
+      case 'duct': return this.sound.playBarRattle(1);
+      case 'loft': return this.sound.playSealedLoftKnock();
+      case 'step': return this.sound.playEndingBoot(frame.camera.x, Math.max(.06, frame.camera.y - 1.50), frame.camera.z, .49);
+      case 'boot':
+        if (frame.chen) this.sound.playEndingBoot(frame.chen.x, .07, frame.chen.z, .86);
+        return;
+      case 'drop': return this.sound.playBodycamDrop();
+      case 'stop': return this.sound.playBodycamPowerOff();
+      case 'slam': return this.sound.playAirlockTrapSlam();
+      case 'phone': return this.sound.playPhonePickupDistant();
+      case 'heart': return this.sound.playEndingHeartbeat(1 - .65 * frame.hypoxia);
+      case 'hiss':
+        return this.sound.playHorrorEvent({ id: 'vestibule-vent', type: 'sedative_hiss', roomId: 'COR-02',
+          intensity: 1, position: [19.35, 2.86, .78], timestampMs: 0 }, this.camera.position);
+    }
+  }
+
+  private skipEnding(): void {
+    if (this.endingSeq && this.endingSeq.elapsedSec >= SKIP_AFTER_SECONDS) this.renderEnding(0, performance.now() / 1000, true);
+  }
+
+  private renderEnding(dt: number, nowSec: number, skip = false): void {
+    const seq = this.endingSeq!;
+    const duration = ENDING_SECONDS[seq.ending], previous = seq.elapsedSec;
+    seq.elapsedSec = skip ? duration : Math.min(duration, Math.max(0, previous) + dt);
+    const frame = sampleEnding(seq.ending, seq.elapsedSec / duration, seq.entry, seq.fallYaw);
+    const pose = frame.camera;
+    this.camera.position.set(pose.x, pose.y, pose.z);
+    this.camera.rotation.set(pose.pitch, pose.yaw, pose.roll, 'YXZ');
+    this.camera.getWorldDirection(this.cinematicForward);
+    this.cinematicUp.set(0, 1, 0).applyQuaternion(this.camera.quaternion);
+    const fallen = seq.ending === 'bad_killed_underground';
+    const lamp = fallen || pose.x > 22.5 || frame.hypoxia > .6 ? 'off' : this.state.flashlightMode;
+    this.player.setFlashlightMode(lamp);
+    this.sound.updateListener(this.camera.position, this.cinematicForward, this.cinematicUp);
+    if (!skip) {
+      this.sound.playRainAmbience(frame.rain);
+      for (const cue of crossedEndingCues(seq.ending, previous, seq.elapsedSec)) this.playEndingCue(cue, frame);
+    }
+    this.world.setEndingFrame(frame);
+    this.world.updatePowerVisuals(this.state.zones, fallen, false, dt);
+    this.world.updateHorrorVisuals(this.state.horror, this.camera.position, this.cinematicForward, lamp, dt, nowSec, this.state.elapsedSec);
+    this.renderer.render(this.scene, this.camera);
+    this.bodycam.update(this.state.horror, frame, nowSec);
+    if (seq.elapsedSec >= duration) {
+      this.endingSeq = null;
+      this.sound.setCinematicMix('debrief');
+      this.world.setEndingFrame(null);
+      this.openOverlay('ending');
     }
   }
 
   private tick = (nowMs: number): void => {
     if (this.disposed) return;
-    const dt = Math.min(0.1, Math.max(0, (nowMs - this.lastFrameMs) / 1000));
+    const frameSeconds=Math.max(0,(nowMs-this.lastFrameMs)/1000);
+    const dt = Math.min(0.1,frameSeconds);
     this.lastFrameMs = nowMs;
     const nowSec = nowMs / 1000;
 
@@ -1040,26 +1115,15 @@ export class GameApp {
       this.world.updatePowerVisuals(this.state.zones, false, false, dt);
       this.world.updateHorrorVisuals(this.state.horror, this.camera.position, new THREE.Vector3(0, 0, -1), 'off', dt, nowSec, this.state.elapsedSec);
       this.renderer.render(this.scene, this.camera);
-      this.bodycam.update(this.state.horror, 'none', nowSec);
+      this.bodycam.update(this.state.horror, null, nowSec);
       return;
     }
 
     if (this.endingSeq) {
-      this.endingSeq.elapsedSec += dt;
-      const p = Math.min(1, this.endingSeq.elapsedSec / this.endingSeq.durationSec);
-      if (this.endingSeq.ending === 'true_dawn_escape' || this.endingSeq.ending === 'secret_seal_both') {
-        this.world.setExitDoorOpenProgress(p);
-      }
-      this.world.updatePowerVisuals(this.state.zones, this.endingSeq.ending === 'bad_killed_underground', false, dt);
-      this.world.updateHorrorVisuals(this.state.horror, this.camera.position, new THREE.Vector3(1, 0, 0), this.state.flashlightMode, dt, nowSec, this.state.elapsedSec);
-      this.renderer.render(this.scene, this.camera);
-      this.bodycam.update(this.state.horror, this.endingSeq.ending, nowSec);
-      if (p >= 1) {
-        this.endingSeq = null;
-        this.openOverlay('ending');
-      }
+      if(!document.hidden) this.renderEnding(frameSeconds,nowSec);
       return;
     }
+    if(this.ui.current==='ending') return;
 
     // Active exploration, hiding-spot peek & horror simulation
     let activePos: THREE.Vector3;
@@ -1147,12 +1211,12 @@ export class GameApp {
       // Sync knockback position if stalker just grabbed & injured player
       if (this.state.horror.injuries > prevInjuries) {
         if (this.hidingSpot) this.exitHidingSpot(true);
-        const pose = this.player.getPose();
-        this.player.setPose(this.state.playerPos, pose.yaw, pose.pitch);
         if (this.state.ending === 'bad_killed_underground') {
           this.persist();
           this.beginEndingSequence('bad_killed_underground');
         } else {
+          const pose = this.player.getPose();
+          this.player.setPose(this.state.playerPos, pose.yaw, pose.pitch);
           this.ui.toast('你被陈默抓伤了！镜片开裂——立刻熄灯躲进掩体，再被抓到就完了！', 'crimson');
         }
       }
@@ -1175,6 +1239,7 @@ export class GameApp {
         }
       }
 
+      if(this.endingSeq) {this.renderEnding(0,nowSec);return;}
       this.checkActBannerAndDialogue();
       if (this.state.elapsedSec - this.lastSaveAt >= 10) this.persist();
     }
@@ -1198,6 +1263,7 @@ export class GameApp {
       this.target = null;
     }
     this.updateExitCrank(dt);
+    if(this.endingSeq) {this.renderEnding(0,nowSec);return;}
 
     this.sound.updateListener(activePos, activeForward, this.camera.up);
     this.sound.updateAmbience(this.state.zones, this.state.horror, dt);
@@ -1207,6 +1273,7 @@ export class GameApp {
       isPowerOverloaded(this.state.zones),
       dt,
     );
+    this.world.setShenViewportState(this.state);
     this.world.updateHorrorVisuals(
       this.state.horror,
       activePos,
@@ -1224,7 +1291,7 @@ export class GameApp {
       this.ui.updateCctvMonitor(this.state, dt, nowSec);
     } else {
       this.renderer.render(this.scene, this.camera);
-      this.bodycam.update(this.state.horror, this.state.ending, nowSec);
+      this.bodycam.update(this.state.horror, null, nowSec);
     }
     this.ui.updateHud(this.state, this.target?.def ?? null, isCrouching, {
       hidingLabel: this.hidingSpot?.label ?? null,

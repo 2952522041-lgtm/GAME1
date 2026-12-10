@@ -9,6 +9,7 @@ const PUMP_BULB: Point = [8.57, 3.03, 5.33];
 const DORM_DOOR: Point = [14, 1.2, 2.15];
 const PUDDLE: Point = [10.2, 0.1, 0.2];
 const EXIT: Point = [18.9, 1.35, 0];
+const VIEWPORT: Point = [15.50, 1.585, -5.825];
 const SLOT: Point = [14, 0.06, -2.22];
 const PIPE: Point = [13.8, 2.78, -1.9];
 const GLASS: Point = [0, 1.65, -4];
@@ -57,7 +58,7 @@ function roomAt(x: number, z: number): RoomId {
   if (x >= 5 && x <= 15.5 && z >= -11 && z < -2.2 && (x >= 12 || z <= -9)) return 'DUCT-07';
   if (x >= 5 && x <= 12 && z < -2.2 && z >= -9) return 'ARC-05';
   if (x >= 5 && x <= 19 && z > 2.2 && z <= 9.2) return x < 12 ? 'PWR-03' : 'DOR-04';
-  if (x >= 5 && x <= 19 && Math.abs(z) <= 2.2) return 'COR-02';
+  if (x >= 5 && Math.abs(z) <= 2.2) return 'COR-02';
   return 'CR-01';
 }
 
@@ -420,6 +421,13 @@ export class SoundEngine {
   private utterance?: SpeechSynthesisUtterance;
   private intercomAt?: Point;
   private tape?: Transport;
+  private rainBuffer?: AudioBuffer;
+  private rain?: {
+    level: GainNode;
+    layers: { source: AudioBufferSourceNode; band: BiquadFilterNode; panner: PannerNode }[];
+    nextTap: number;
+  };
+  private readonly voices = new Map<AudioScheduledSourceNode, GainNode>();
   private readonly beds: (OscillatorNode | AudioBufferSourceNode)[] = [];
   private readonly ballasts: { zone: PowerZoneId; level: GainNode; powered: boolean }[] = [];
   private readonly emitters = new Map<string, Emitter>();
@@ -888,7 +896,9 @@ export class SoundEngine {
       osc.start(at);
       source = osc;
     }
+    this.voices.set(source, env);
     source.onended = () => {
+      this.voices.delete(source);
       source.disconnect(); filter?.disconnect(); env.disconnect();
       if (emitter && --emitter.voices === 0) {
         emitter.node.disconnect();
@@ -1003,13 +1013,153 @@ export class SoundEngine {
     this.burst(315, duration * 0.82, 0.16 * weight,
       { at, delay: 0.035, attack: duration * 0.20, hold: duration * 0.21, q: 1.4, endHz: 216 });
   }
-  playBlastDoorOpen(): void {
+  playBlastDoorOpen(opening = 1): void {
     const at = EXIT;
     this.tone(120, 0.4, 0.42, { endHz: 38, at });
-    this.burst(790, 2.8, 0.54, { attack: 0.32, at });
-    this.tone(51, 3.1, 0.27, { endHz: 79, attack: 0.8, shape: 'triangle', at });
-    this.burst(340, 0.37, 0.6, { delay: 2.8, at });
+    const travel=opening<.5?1.12:2.48;
+    this.burst(790, travel, 0.54, { attack: 0.24, at });
+    this.tone(51, travel+.16, 0.27, { endHz: 79, attack: 0.46, shape: 'triangle', at });
+    this.burst(340, 0.32, 0.53, { delay: travel, at });
   }
+
+  setCinematicMix(mode: 'game' | 'ending' | 'debrief'): void {
+    this.stopRainAmbience();
+    this.stopSpeech();
+    const ctx = this.ctx;
+    if (!ctx || !this.field) return;
+    const now = ctx.currentTime;
+    for (const [source, envelope] of this.voices) {
+      ramp(envelope.gain, 0, now, .025);
+      source.stop(now + .03);
+    }
+    const stationLevel = mode === 'game' ? 1 : mode === 'ending' ? .12 : 0;
+    ramp(this.field.bedLevel.gain, stationLevel, now, .22);
+    if (this.strings) {
+      this.stringTarget = 0;
+      ramp(this.strings.level.gain, 0, now, .12);
+      ramp(this.strings.roomReturn.gain, 0, now, .12);
+    }
+    if (mode === 'game') {
+      this.hideStyle = undefined;
+      this.applyRoom(.08);
+    } else if (this.body) ramp(this.body.level.gain, 0, now, .11);
+    ramp(this.field.micFilter.frequency, Math.min(18000, ctx.sampleRate * .46), now, .09);
+    ramp(this.field.micLevel.gain, 1, now, .09);
+  }
+
+  playRainAmbience(intensity: number): void {
+    const level = Number.isFinite(intensity) ? clamp(intensity, 0, 1) : 0;
+    if (level === 0) { this.stopRainAmbience(); return; }
+    const ctx = this.ctx;
+    if (!ctx || !this.field || !this.isUnlocked()) return;
+    if (!this.rain) {
+      if (!this.rainBuffer) {
+        let low = 0, mid = 0, high = 0;
+        this.rainBuffer = seamlessBed(ctx, 5.31, () => {
+          const white = between(-1, 1);
+          low = .993 * low + .052 * white;
+          mid = .94 * mid + .16 * white;
+          high = .57 * high + .37 * white;
+          return .51 * low + .47 * mid + .36 * high + .08 * white;
+        });
+      }
+      const bus = gain(this.field.input, 0);
+      // Separate, decorrelated drops on the near rail and the far concrete return.
+      const buffer = this.rainBuffer;
+      const layers = [-1.72, 1.92].map((z, i) => {
+        const panner = pan(bus, [23.6 + i * 1.4, 2.9, z]);
+        panner.refDistance = 3.8;
+        const band = filterNode(panner, 'bandpass', i ? 2450 : 890, .53);
+        const source = ctx.createBufferSource();
+        source.buffer = buffer;
+        source.loop = true;
+        source.connect(band);
+        source.start(ctx.currentTime, i * 2.13);
+        return {source, band, panner};
+      });
+      this.rain = {level: bus, layers, nextTap: ctx.currentTime + .22};
+    }
+    this.rain.level.gain.setTargetAtTime(level*.51,ctx.currentTime,.06);
+    if(ctx.currentTime>=this.rain.nextTap) {
+      const at:Point=[between(22.3,25.4),between(1.4,1.85),between(-1.22,1.22)];
+      this.burst(1830,.044,.21*level,{at,endHz:735});
+      this.tone(between(650,890),.079,.073*level,{at,endHz:1100});
+      this.rain.nextTap=ctx.currentTime+between(.17,.55);
+    }
+  }
+
+  stopRainAmbience(): void {
+    const rain = this.rain;
+    if (!rain) return;
+    this.rain = undefined;
+    const now = rain.level.context.currentTime;
+    ramp(rain.level.gain, 0, now, .06);
+    let remaining = rain.layers.length;
+    for (const {source, band, panner} of rain.layers) {
+      source.onended = () => {
+        source.disconnect();
+        band.disconnect();
+        panner.disconnect();
+        if (--remaining === 0) rain.level.disconnect();
+      };
+      source.stop(now + .065);
+    }
+  }
+
+  playAirlockTrapSlam(): void {
+    const at:Point=[18.76,.58,.44];
+    this.steelHit(at,0,1.58,74,.81);
+    this.burst(240,.29,1.09,{at,endHz:68});
+    this.steelHit(at,.083,.65,221,.34);
+    this.burst(1770,.65,.40,{at,delay:.095,attack:.06,endHz:560});
+  }
+
+  playBodycamDrop(): void {
+    const at:Point=[this.location[0],.07,this.location[2]];
+    this.tone(105,.20,.91,{at,endHz:31});
+    this.burst(316,.092,1.65,{output:this.mixBus,endHz:80});
+    this.burst(1790,.039,.63,{at,endHz:770});
+    this.steelHit(at,.14,.36,470,.076);
+    this.burst(1170,.044,.32,{at,delay:.27,endHz:490});
+  }
+
+  playBodycamPowerOff(): void {
+    this.burst(2640,.021,.56,{output:this.mixBus});
+    this.tone(310,.065,.17,{output:this.mixBus,endHz:86,delay:.011});
+    this.tone(1110,.19,.058,{output:this.mixBus,endHz:168,shape:'triangle',lowpass:1480});
+  }
+
+  playBarRattle(intensity:number): void {
+    if (!Number.isFinite(intensity) || intensity <= 0) return;
+    const weight = Math.min(intensity, 1);
+    for(const [delay,hz] of [[0,149],[.095,212],[.235,161],[.38,133]]) {
+      this.steelHit(VIEWPORT,delay,.54*weight,hz,.23);
+      this.burst(670,.085,.23*weight,{at:VIEWPORT,delay,endHz:280});
+    }
+    this.tone(78,.41,.28*weight,{at:VIEWPORT,delay:.54,endHz:54});
+  }
+
+  playSealedLoftKnock(): void {
+    this.steelHit(LOFT,0,1.15,80,.51);
+    this.steelHit(LOFT,.24,.85,96,.35);
+  }
+
+  playPhonePickupDistant(): void {
+    const at:Point=[15.3,1.55,-1.72];
+    for(const delay of [0,.19]) {
+      this.tone(422,.14,.16,{at,delay,shape:'triangle',lowpass:695,attack:.026});
+      this.tone(459,.14,.074,{at,delay,lowpass:690});
+    }
+    this.burst(680,.049,.38,{at,delay:.48,endHz:290});
+    this.tone(447,.37,.09,{at,delay:.51,attack:.04,endHz:441});
+  }
+
+  playEndingHeartbeat(weight:number): void {
+    this.tone(57,.18,.29*weight,{output:this.mixBus,endHz:34,attack:.033});
+    this.tone(46,.15,.15*weight,{output:this.mixBus,endHz:29,delay:.20,attack:.022});
+  }
+
+  playEndingBoot(x:number,y:number,z:number,weight:number): void { this.wetBoot([x,y,z],0,weight); }
   playWheelMount(): void {
     this.steelHit(EXIT, 0, 0.76, 157, 0.28);
     this.burst(710, 0.37, 0.28, { at: EXIT, delay: 0.14, attack: 0.09, endHz: 330 });
@@ -1474,6 +1624,7 @@ export class SoundEngine {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.stopRainAmbience();this.rainBuffer=undefined;this.voices.clear();
     this.stopTapePlayback();
     this.stopSpeech();
     for (const bed of this.beds) { bed.stop(); bed.disconnect(); }

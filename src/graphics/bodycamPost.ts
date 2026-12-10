@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import type { EndingType, HorrorState } from '../types';
+import type { HorrorState } from '../types';
+import { SKIP_AFTER_SECONDS, type EndingFrame } from './endingChoreography';
 
 export function configureRealisticRenderer(renderer: THREE.WebGLRenderer, scene: THREE.Scene): void {
   renderer.outputColorSpace = THREE.SRGBColorSpace;
@@ -22,6 +23,7 @@ export class BodycamOverlay {
   private readonly grainTiles: HTMLCanvasElement[] = [];
   private readonly lensMask = document.createElement('canvas');
   private readonly crackMask = document.createElement('canvas');
+  private readonly defocus = document.createElement('canvas');
   private readonly created: boolean;
   private readonly source?: HTMLCanvasElement;
   private readonly resizeObserver: ResizeObserver;
@@ -29,8 +31,6 @@ export class BodycamOverlay {
   private height = 1;
   private grainFrame = 0;
   private lastGrainSwitch = 0;
-  private lastEnding: EndingType = 'none';
-  private endingStartSec = 0;
   private crackDrawnFor = '';
   private disposed = false;
 
@@ -95,6 +95,8 @@ export class BodycamOverlay {
     this.height = h;
     this.canvas.width = w;
     this.canvas.height = h;
+    this.defocus.width = Math.max(1,Math.round(w/9));
+    this.defocus.height = Math.max(1,Math.round(h/9));
     this.bakeLensMask(w, h);
     this.crackDrawnFor = '';
   }
@@ -188,7 +190,7 @@ export class BodycamOverlay {
       HorrorState,
       'cmosGlitch' | 'dread' | 'heartbeatIntensity' | 'blackoutActive' | 'injuries' | 'escapeAlarmActive' | 'pumpBlackoutSec'
     >,
-    ending: EndingType,
+    frame: EndingFrame | null,
     nowSec: number,
   ): void {
     if (this.disposed) return;
@@ -196,11 +198,6 @@ export class BodycamOverlay {
     const w = this.width;
     const h = this.height;
     g.clearRect(0, 0, w, h);
-
-    if (ending !== this.lastEnding) {
-      this.lastEnding = ending;
-      this.endingStartSec = nowSec;
-    }
 
     // 1. Base optical vignette + subtle CMOS scanlines
     g.drawImage(this.lensMask, 0, 0);
@@ -227,7 +224,7 @@ export class BodycamOverlay {
 
     // 3. Adrenaline heartbeat & dread periphery darkening
     const beat = Math.max(0, horror.heartbeatIntensity);
-    if (beat > 0.08 || horror.injuries > 0) {
+    if (!frame && (beat > 0.08 || horror.injuries > 0)) {
       const pulse = Math.pow(Math.max(0, Math.sin(nowSec * (4.4 + beat * 4.2))), 4);
       const redAlpha = Math.min(0.55, beat * 0.22 * (0.4 + 0.6 * pulse) + (horror.injuries > 0 ? 0.16 + 0.1 * pulse : 0));
       const edge = g.createRadialGradient(w * 0.5, h * 0.5, Math.min(w, h) * 0.3, w * 0.5, h * 0.5, Math.hypot(w, h) * 0.54);
@@ -239,7 +236,7 @@ export class BodycamOverlay {
     }
 
     // 4. Blackout & Escape Alarm emergency strobe perimeter tint
-    if (horror.blackoutActive || horror.escapeAlarmActive) {
+    if (!frame && (horror.blackoutActive || horror.escapeAlarmActive)) {
       const freq = horror.escapeAlarmActive ? 5.2 : 3.1;
       const strobe = Math.pow(Math.max(0, Math.sin(nowSec * freq)), horror.escapeAlarmActive ? 3 : 6);
       if (strobe > 0.04) {
@@ -250,7 +247,7 @@ export class BodycamOverlay {
     }
 
     // 4b. Pump room bulb-pop blackout pitch-dark flash
-    if ((horror.pumpBlackoutSec ?? 0) > 0) {
+    if (!frame && (horror.pumpBlackoutSec ?? 0) > 0) {
       const rem = horror.pumpBlackoutSec ?? 0;
       const popFlash = rem > 2.45 ? 0.55 : 0;
       if (popFlash > 0) {
@@ -263,16 +260,17 @@ export class BodycamOverlay {
     }
 
     // 5. Hairline cracked bodycam glass when injured
-    if (horror.injuries > 0) {
+    const dropped=frame?.ending==='bad_killed_underground';
+    if (horror.injuries > 0 || dropped) {
       this.bakeCrackMask(w, h);
       g.save();
-      g.globalAlpha = horror.injuries >= 2 ? 1.0 : 0.85;
+      g.globalAlpha = dropped && frame.seconds<.70 ? .56 : horror.injuries >= 2 || dropped ? 1.0 : 0.85;
       g.drawImage(this.crackMask, 0, 0);
       g.restore();
     }
 
     // 6. Subtle CMOS interference bands when cmosGlitch > 0.14
-    const glitch = Math.min(1, Math.max(0, horror.cmosGlitch));
+    const glitch = Math.min(1, Math.max(0, frame ? frame.tear : horror.cmosGlitch));
     if (glitch > 0.14) {
       const bands = Math.ceil(glitch * 5);
       for (let i = 0; i < bands; i++) {
@@ -292,31 +290,55 @@ export class BodycamOverlay {
       }
     }
 
-    // 7. Tailored cinematic ending visual wash
-    if (ending !== 'none') {
-      const t = Math.min(1, Math.max(0, (nowSec - this.endingStartSec) / 2.6));
-      if (ending === 'true_dawn_escape' || ending === 'secret_seal_both') {
-        // Cool misty dawn daylight breaking through the opened blast door
-        const bloom = g.createRadialGradient(w * 0.5, h * 0.45, 0, w * 0.5, h * 0.5, Math.hypot(w, h) * 0.6);
-        bloom.addColorStop(0, `rgba(214, 232, 240, ${(t * 0.42).toFixed(3)})`);
-        bloom.addColorStop(0.55, `rgba(140, 174, 192, ${(t * 0.22).toFixed(3)})`);
-        bloom.addColorStop(1, `rgba(16, 26, 32, ${(t * 0.35).toFixed(3)})`);
-        g.fillStyle = bloom;
-        g.fillRect(0, 0, w, h);
-      } else if (ending === 'bad_freed_killer') {
-        // White sedative mist creeping upward + heavy eyelid tunnel collapse
-        const mist = g.createLinearGradient(0, h, 0, 0);
-        mist.addColorStop(0, `rgba(204, 214, 210, ${(t * 0.58).toFixed(3)})`);
-        mist.addColorStop(0.6, `rgba(148, 162, 158, ${(t * 0.24).toFixed(3)})`);
-        mist.addColorStop(1, `rgba(10, 12, 14, ${(t * 0.82).toFixed(3)})`);
-        g.fillStyle = mist;
-        g.fillRect(0, 0, w, h);
-      } else if (ending === 'bad_killed_underground') {
-        // Violent dark crimson blackout & signal drop
-        g.fillStyle = `rgba(42, 4, 4, ${(0.25 + t * 0.65).toFixed(3)})`;
-        g.fillRect(0, 0, w, h);
+    if (frame) this.drawEnding(frame);
+  }
+
+  private drawEnding(frame:EndingFrame): void {
+    const g=this.ctx,w=this.width,h=this.height,t=frame.seconds;
+    g.save();
+    if(frame.hypoxia>0) {
+      const blur=this.defocus,small=blur.getContext('2d')!;
+      if(this.source) {
+        small.drawImage(this.source,0,0,blur.width,blur.height);
+        g.globalAlpha=.83*frame.hypoxia;g.drawImage(blur,-3,-3,w+6,h+6);
+        g.globalAlpha=1;
+      }
+      const tunnel=g.createRadialGradient(w*.50,h*.54,h*.045,w*.50,h*.54,Math.hypot(w,h)*.52);
+      tunnel.addColorStop(0,'rgba(137,147,146,0)');
+      tunnel.addColorStop(.35,'rgba(106,121,118,.19)');tunnel.addColorStop(1,'rgba(35,43,43,.92)');
+      g.globalAlpha=frame.hypoxia;g.fillStyle=tunnel;g.fillRect(0,0,w,h);
+    }
+    if(frame.bloom>0) {
+      const impact=frame.ending==='bad_killed_underground';
+      const bloom=g.createRadialGradient(w*(impact?.86:.52),h*(impact?.16:.39),0,w*.5,h*.48,w*.73);
+      bloom.addColorStop(0,'#e0e9e9');bloom.addColorStop(.54,'#cbd7d8');bloom.addColorStop(1,'#aebdbf');
+      g.globalAlpha=frame.bloom;g.fillStyle=bloom;g.fillRect(0,0,w,h);
+    }
+    g.globalAlpha=1;
+    const rec=frame.powerDown<.89 && (frame.powerDown===0 || Math.sin(t*46)+Math.sin(t*73)>.08);
+    const em=Math.max(12,Math.round(h*.020));
+    g.font='500 '+em+'px monospace';g.textBaseline='top';
+    if(rec && frame.cut===0) {
+      g.fillStyle='#ad3f37';g.fillRect(w*.034,h*.047,em*.52,em*.52);
+      g.fillStyle='rgba(217,224,217,.79)';g.fillText('REC   CAM-04',w*.034+em,h*.044);
+    }
+    if(frame.powerDown>0) {
+      const shut=THREE.MathUtils.smoothstep(frame.powerDown,.87,1);
+      const aperture=h*(1-shut)**2,edge=(h-aperture)/2;
+      g.fillStyle='#07090a';g.fillRect(0,0,w,edge);g.fillRect(0,h-edge,w,edge);
+      if(shut>0 && shut<1) {
+        g.globalAlpha=Math.sin(shut*Math.PI)*.83;
+        g.fillStyle='#c7d5d1';g.fillRect(w*.07*shut,h/2-1,w*(1-.14*shut),2);
       }
     }
+    if(frame.cut>0) {
+      g.globalAlpha=frame.cut;g.fillStyle='#030505';g.fillRect(0,0,w,h);
+    }
+    if(t>=SKIP_AFTER_SECONDS && frame.powerDown<.78 && frame.cut===0 && frame.bloom<.74) {
+      g.globalAlpha=.64;g.font=em*.80+'px sans-serif';g.textAlign='right';
+      g.fillStyle='#d2dad6';g.fillText('空格 / 点击跳过',w*.965,h*.935);
+    }
+    g.restore();
   }
 
   dispose(): void {

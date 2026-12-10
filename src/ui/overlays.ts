@@ -425,6 +425,8 @@ export class OverlayManager {
     return this.activeOverlay;
   }
 
+  hideForEnding(): void { this.root.hidden = true; }
+
   setHasSave(hasSave: boolean): void {
     this.hasSave = hasSave;
   }
@@ -506,6 +508,7 @@ export class OverlayManager {
     state: GameState,
     opts?: { inspectTarget?: InspectTarget; returnToBoard?: boolean; liftingGrate?: boolean },
   ): void {
+    this.root.hidden = false;
     this.cleanupTransientModal();
     this.activeOverlay = overlay;
     this.lastState = state;
@@ -1805,6 +1808,9 @@ export class OverlayManager {
     card.append(left, right);
     screen.append(card);
     this.modalLayer.append(screen);
+    if (!window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
+      screen.animate([{opacity:0},{opacity:1}], {duration:480,easing:'ease-out'});
+    }
   }
 
   dispose(): void {

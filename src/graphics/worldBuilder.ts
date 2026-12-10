@@ -9,6 +9,7 @@ import type {
   PowerZoneId, RoomId, TapeId,
 } from '../types';
 import { buildArtifactModel } from './inspectViewer';
+import { EXIT_STAIRS, sampleShenViewport, shenReaction, stairHeight, type EndingFrame, type ShenViewportState } from './endingChoreography';
 import type { CctvScreen, CctvSource, MonitorState } from './cctvScreen';
 import {
   createAcousticFoamPBR, createBloodDragPBR, createBrushedMetalPBR, createCalendarTexture,
@@ -49,6 +50,8 @@ export interface BunkerWorld {
   setArchiveCabinetOpened(opened: boolean): void;
   setSecretStashOpened(opened: boolean): void;
   setBulkheadChoice(choice: BulkheadChoice, immediate?: boolean): void;
+  setShenViewportState(state: ShenViewportState): void;
+  setEndingFrame(frame: EndingFrame | null): void;
   setExitWheelMounted(mounted: boolean): void;
   setExitCrankProgress(progress: number): void;
   setExitDoorOpenProgress(progress: number): void;
@@ -203,6 +206,7 @@ function batchHardware(parent: Parent) {
 function installPickOcclusion(root: Parent) {
   const scenery: THREE.Mesh[] = [], targets: THREE.Object3D[] = [];
   function gather(object: Parent) {
+    if (object.userData.cinematicScenery) return;
     if (object.userData.interactable) { targets.push(object); return; }
     if (object instanceof THREE.Mesh) scenery.push(object);
     for (const child of object.children) gather(child);
@@ -1039,6 +1043,191 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
     return {cover,update,dispose:()=>pool.getRenderTarget().dispose()};
   }
 
+  // Cross-sections of one noise field. Depth testing each section lets boots,
+  // steps and the shutter cut into the mist, including when the lens is inside it.
+  function mistVolume(parent: Parent, name: string, lo: XYZ, hi: XYZ, fromVent: boolean) {
+    const positions: number[] = [], axis: number[] = [];
+    for (const horizontal of [false,true]) {
+      const count = horizontal ? 8 : 16;
+      for (let i=0; i<count; i++) {
+        const t=(i+.5)/count;
+        for (const [u,v] of [[0,0],[1,0],[1,1],[0,0],[1,1],[0,1]]) {
+          positions.push(THREE.MathUtils.lerp(lo[0],hi[0],horizontal?u:t),
+            THREE.MathUtils.lerp(lo[1],hi[1],horizontal?t:u),THREE.MathUtils.lerp(lo[2],hi[2],v));
+          axis.push(horizontal?1:0);
+        }
+      }
+    }
+    const geo=new THREE.BufferGeometry();
+    geo.setAttribute('position',new THREE.Float32BufferAttribute(positions,3));
+    geo.setAttribute('horizontal',new THREE.Float32BufferAttribute(axis,1));
+    const air=new THREE.ShaderMaterial({
+      uniforms:{time:{value:0},amount:{value:0},low:{value:new THREE.Vector3(...lo)},high:{value:new THREE.Vector3(...hi)},
+        tint:{value:new THREE.Color(fromVent?0xc7cec7:0xa0b9c3)}},
+      defines:fromVent?{VENT:1}:{}, side:THREE.DoubleSide,transparent:true,depthWrite:false,
+      vertexShader:`attribute float horizontal; varying float layer; varying vec3 p;
+        void main(){layer=horizontal;p=position;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`,
+      fragmentShader:`varying vec3 p; varying float layer; uniform vec3 low,high,tint; uniform float amount,time;
+        float hash(vec3 i){return fract(sin(dot(i,vec3(27.1,61.7,113.5)))*4375.3);}
+        float noise3(vec3 p){
+          vec3 i=floor(p), f=fract(p); f=f*f*(3.-2.*f);
+          return mix(mix(mix(hash(i),hash(i+vec3(1,0,0)),f.x),mix(hash(i+vec3(0,1,0)),hash(i+vec3(1,1,0)),f.x),f.y),
+            mix(mix(hash(i+vec3(0,0,1)),hash(i+vec3(1,0,1)),f.x),mix(hash(i+vec3(0,1,1)),hash(i+vec3(1)),f.x),f.y),f.z);
+        }
+        void main(){
+          vec3 q=(p-low)/(high-low), eye=normalize(cameraPosition-p);
+          float weight=mix(eye.x*eye.x,eye.y*eye.y,layer);
+          vec3 flow=p*vec3(1.2,2.1,1.6);
+          #ifdef VENT
+            flow.y+=time*.91; flow.z+=.24*sin(time+p.y);
+          #else
+            flow.x+=time*.64; flow.z+=time*.13;
+          #endif
+          float n=.68*noise3(flow)+.32*noise3(flow*2.4+.18*time);
+          float edge=smoothstep(0.,.13,q.x)*(1.-smoothstep(.82,1.,q.x))*
+            smoothstep(0.,.12,q.z)*(1.-smoothstep(.86,1.,q.z));
+          #ifdef VENT
+            float front=1.-1.45*sqrt(amount);
+            float density=smoothstep(front-.16,front+.14,q.y+.22*(n-.5))*(.18+.70*n);
+          #else
+            float ground=clamp((p.x-19.98)/.32+.5,0.,14.)*.13;
+            float density=exp(-max(0.,p.y-ground)*1.35)*(.14+.55*n);
+          #endif
+          gl_FragColor=vec4(tint,clamp(weight*edge*amount*density,0.,.65));
+          #include <colorspace_fragment>
+        }`,
+    });
+    const layers=mesh(parent,geo,air);
+    layers.name=name; layers.renderOrder=2; layers.raycast=()=>{};
+    layers.castShadow=layers.receiveShadow=layers.visible=false;
+    return (amount:number,time:number)=>{
+      layers.visible=amount>.0001;
+      air.uniforms.amount.value=amount; air.uniforms.time.value=time;
+    };
+  }
+
+  function buildSurface() {
+    const exterior=group(root,'Rain at the mountain shaft');
+    exterior.userData.cinematicScenery=true;
+    exterior.visible=false;
+    const stairs=group(exterior,'Surface stairwell beyond EXIT-00');
+    const wet=slab.clone(); wet.color.setHex(0x989f9e); wet.roughness=.28; wet.normalScale.setScalar(.50);
+    const wallFinish=concrete.clone(); wallFinish.color.setHex(0x9ca6a3); wallFinish.roughness=.66;
+    const rail=steel.clone(); rail.roughness=.38;
+    const film=new THREE.MeshPhysicalMaterial({color:0x626f70,roughness:.16,metalness:.20,clearcoat:.88,
+      clearcoatRoughness:.095,normalMap:slab.normalMap,normalScale:new THREE.Vector2(.15,.15)});
+    const {foot,tread,riser,count}=EXIT_STAIRS, top=foot+count*tread, grade=riser*count;
+    box(stairs,wet,19.50,-.072,0,1.05,.144,2.66);
+    for(let i=0;i<count;i++) {
+      const x=foot+(i+.5)*tread, h=(i+1)*riser;
+      box(stairs,wet,x,h/2,0,tread,h,2.68);
+      box(stairs,film,x-.072,h+.001,-.20,.081,.003,1.73);
+      for(const side of [-1,1]) {
+        const z=side*1.38, crown=2.8+Math.max(0,i-7)*.095;
+        box(stairs,wallFinish,x,crown/2,z,tread,crown,.17);
+        box(stairs,wet,x,crown+.017,z,tread,.034,.21);
+        if(i%3===0) {
+          rod(stairs,rail,[x,h,z-side*.14],[x,h+.88,z-side*.14],.020);
+          box(stairs,steel,x,h+.13,z-side*.08,.085,.077,.18);
+        }
+      }
+    }
+    for(const side of [-1,1]) {
+      box(stairs,wallFinish,19.49,1.45,side*1.38,1.04,2.9,.17);
+      collider((19+top)/2,side*1.38,top-19,.17,'Exit retaining wall');
+      cable(stairs,rail,[[19.65,.63,side*1.24],[19.78,.90,side*1.24],[foot,.95,side*1.24],
+        [top-.18,grade+.87,side*1.24],[top+.09,grade+.87,side*1.24],[top+.13,grade+.67,side*1.24]],.032,36);
+    }
+    box(stairs,concrete,19.85,2.99,0,1.78,.16,2.85);
+    box(stairs,wet,top+.72,grade-.10,0,1.44,.20,2.79);
+    box(stairs,steel,21.82,1.41,-1.015,.18,2.82,.64); // Hinge-side return on the old rain hood.
+    collider(top+1.42,0,.10,2.76,'Surface landing');
+    for(const z of [-.76,.05,.78]) {
+      box(stairs,black,19.35,2.895,z,.29,.034,.30);
+      for(let i=0;i<5;i++) box(stairs,alloy,19.23+i*.06,2.866,z,.018,.033,.28).rotation.z=-.36;
+    }
+
+    const ground=matte(0x333d38,.96);
+    box(exterior,ground,35,grade-.22,0,18.25,.42,34);
+    const sky=new THREE.ShaderMaterial({side:THREE.BackSide,depthWrite:false,
+      vertexShader:`varying vec3 sky;void main(){sky=position;gl_Position=projectionMatrix*modelViewMatrix*vec4(position,1.);}`,
+      fragmentShader:`varying vec3 sky;void main(){
+        vec3 d=normalize(sky); float y=smoothstep(-.06,.72,d.y);
+        float cloud=.025*sin(24.*d.y+4.*d.z+1.6*sin(7.*d.x))+.014*sin(52.*d.y-6.*d.z);
+        gl_FragColor=vec4(mix(vec3(.60,.70,.72),vec3(.19,.29,.36),y)+cloud,1.);
+        #include <colorspace_fragment>
+      }`});
+    const dome=mesh(exterior,new THREE.SphereGeometry(37,40,18),sky,24,2,0);
+    dome.name='Cloud ceiling'; dome.renderOrder=-5; dome.castShadow=dome.receiveShadow=false; dome.raycast=()=>{};
+    const weather=seededRandom(71104);
+    for(const [distance,base,tint] of [[47,6.2,0x84979d],[38,4.1,0x647c82],[32,2.8,0x455d60]]) {
+      const points:number[]=[];
+      let last=base;
+      for(let i=0;i<68;i++) {
+        const z=i-34, height=base+1.38*Math.sin(i*.14+distance)+.57*Math.sin(i*.37)+weather()*.25;
+        points.push(distance,-.6,z,distance,last,z,distance,height,z+1,distance,-.6,z,distance,height,z+1,distance,-.6,z+1);
+        last=height;
+      }
+      const geom=new THREE.BufferGeometry();geom.setAttribute('position',new THREE.Float32BufferAttribute(points,3));
+      const ridge=mesh(exterior,geom,new THREE.MeshBasicMaterial({color:tint,side:THREE.DoubleSide,fog:false}));
+      ridge.name='Mountain ridge in rain';ridge.castShadow=ridge.receiveShadow=false;
+    }
+    // Uneven drooping branch whorls share one crown mesh across the whole treeline.
+    const needles:number[]=[];
+    for(let tier=0;tier<8;tier++) {
+      const y=.16+tier*.102, radius=.225*(1-y);
+      for(let j=0;j<11;j++) {
+        const a=j*tau/11+tier*.81, r=radius*(.78+.4*weather());
+        needles.push(0,y+.16,0, r*Math.sin(a-.32),y+.018,r*Math.cos(a-.32),
+          r*1.23*Math.sin(a),y-.072*weather(),r*1.23*Math.cos(a),
+          0,y+.16,0,r*1.23*Math.sin(a),y-.04,r*1.23*Math.cos(a),r*Math.sin(a+.32),y+.01,r*Math.cos(a+.32));
+      }
+    }
+    const crowns=new THREE.BufferGeometry(); crowns.setAttribute('position',new THREE.Float32BufferAttribute(needles,3));
+    const pine=new THREE.MeshBasicMaterial({color:0x3d5254,side:THREE.DoubleSide});
+    const forest=new THREE.InstancedMesh(crowns,pine,128), trunks=new THREE.InstancedMesh(disc,ground,128);
+    const tree=new THREE.Object3D(),shade=new THREE.Color();
+    for(let i=0;i<128;i++) {
+      const x=28+weather()*12,z=(weather()-.5)*32,h=2+weather()*4.9;
+      tree.position.set(x,grade-.08,z);tree.rotation.set(0,weather()*tau,(weather()-.5)*.09);
+      tree.scale.set(h,h,h);tree.updateMatrix();forest.setMatrixAt(i,tree.matrix);
+      forest.setColorAt(i,shade.setScalar(.58+.42*weather()));
+      tree.position.y+=h*.44;tree.scale.set(.041*h,h*.88,.041*h);tree.updateMatrix();trunks.setMatrixAt(i,tree.matrix);
+    }
+    exterior.add(forest,trunks);
+    const drops:number[]=[],tails:number[]=[];
+    for(let i=0;i<880;i++) {
+      const x=20.78+weather()*13, y=weather()*6, z=(weather()-.5)*12;
+      drops.push(x,y,z,x,y,z); tails.push(0,1);
+    }
+    const rg=new THREE.BufferGeometry();
+    rg.setAttribute('position',new THREE.Float32BufferAttribute(drops,3));rg.setAttribute('tail',new THREE.Float32BufferAttribute(tails,1));
+    const water=new THREE.ShaderMaterial({uniforms:{time:{value:0},level:{value:0}},transparent:true,depthWrite:false,
+      vertexShader:`attribute float tail;uniform float time;varying float strength;
+        void main(){float seed=fract(position.y*17.1);float y=mod(position.y-time*(4.8+2.*seed),6.);
+          vec3 p=position;p.y=clamp((p.x-19.98)/.32+.5,0.,14.)*.13+y+tail*(.08+seed*.12);
+          p.z+=(y+tail*.12)*.11+.12*sin(time+position.x);p.x+=tail*.027;
+          strength=(.42+.58*seed)*(.25+.75*tail)*smoothstep(0.,.22,y)*(1.-smoothstep(5.6,6.,y));
+          gl_Position=projectionMatrix*modelViewMatrix*vec4(p,1.);}`,
+      fragmentShader:`uniform float level;varying float strength;void main(){gl_FragColor=vec4(.69,.78,.80,strength*level*.49);}`});
+    const rain=new THREE.LineSegments(rg,water);rain.name='Wind-driven rain';rain.renderOrder=3;rain.raycast=()=>{};
+    rain.frustumCulled=false;exterior.add(rain);
+    const fog=mistVolume(exterior,'Dawn air crossing sill',[16.2,.01,-1.26],[30.6,4.95,1.26],false);
+    const dawn=new THREE.DirectionalLight(0x9cb8c9,0);
+    dawn.name='Mountain dawn through EXIT-00';dawn.position.set(32,4.05,1.05);dawn.target.position.set(10.2,.025,.20);
+    dawn.castShadow=true;Object.assign(dawn.shadow.camera,{left:-6,right:6,top:5,bottom:-5,near:.2,far:39});
+    dawn.shadow.camera.updateProjectionMatrix();dawn.shadow.mapSize.set(1024,512);dawn.shadow.bias=-.00019;dawn.shadow.normalBias=.014;
+    exterior.add(dawn,dawn.target);
+    let opening=0, weatherTime=0;
+    return {stairs,exterior, open(p:number) {
+      exterior.visible=p>0; opening=p; dawn.intensity=p*3.6;
+      water.uniforms.level.value=p; fog(p,weatherTime);
+    },update(dt:number) {
+      if (!opening) return;
+      weatherTime+=dt; water.uniforms.time.value=weatherTime;fog(opening,weatherTime);
+    },reset() {weatherTime=0;water.uniforms.time.value=0;}};
+  }
+
   function buildExit() {
     const hinge=group(root,'Surface blast gate hinge',19.06,0,-1.22);
     const leaf=register(group(hinge,'Pressure leaf',0,0,1.22,-halfPi),
@@ -1068,23 +1257,28 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
     wheel.position.set(0,1.14,.382); leaf.add(wheel); wheel.visible=false;
     const stop=collider(19.0,0,.27,2.4,'exit_door');
     const placeLeaf=hingedColliders(leaf,-1.195,1.195,-.091,.224,'Surface gate leaf');
-    const stairs=group(root,'Surface stairwell beyond EXIT-00');
-    floor(slab,19,22.25,-1.31,1.31);
-    for(const z of [-1.32,1.32]) {
-      box(stairs,concrete,20.64,1.52,z,3.35,3.04,.12);
-      collider(20.64,z,3.35,.12,'Exit jamb return');
-    }
-    box(stairs,concrete,20.64,3.01,0,3.35,.16,2.76);
-    for(let i=0;i<8;i++) box(stairs,slab,20.10+i*.28,.045+i*.055,0,.28,.09+i*.11,2.55);
-    const glow=new THREE.MeshBasicMaterial({color:0xb9cbd0,fog:false});
-    box(stairs,glow,22.28,1.54,0,.08,3.08,2.65); collider(22.28,0,.08,2.76,'Surface landing');
-    return {wheel,pilot,leaf,stairs,crank(progress:number) {
+    const surface=buildSurface();
+    const shutter=group(root,'Inner airlock shutter',18.76,2.42,0);
+    // A punched sight slot at eye height stays open after the steel hits the stops.
+    box(shutter,steel,0,.659,0,.09,1.318,2.42);
+    box(shutter,olive,0,2.045,0,.094,.61,2.42);
+    box(shutter,steel,0,1.529,-.55,.09,.422,1.32);
+    box(shutter,steel,0,1.529,1.11,.09,.422,.20);
+    for(const y of [.24,.77,1.30,1.76,2.24]) box(shutter,alloy,.056,y,0,.026,.032,2.40);
+    shutter.visible=false;
+    const vapour=mistVolume(root,'White vapour under vestibule vents',[18.83,.015,-1.31],[20.22,2.90,1.31],true);
+    return {wheel,pilot,leaf,...surface, trap(frame:EndingFrame|null) {
+      const travel=frame?.shutter??0;
+      shutter.visible=travel>0;shutter.position.y=(1-travel)*2.42;
+      vapour(frame?.mist??0,frame?.seconds??0);
+    },crank(progress:number) {
       const p=clamp(progress,0,1);
       wheel.rotation.z=p*Math.PI*3.2;
       dogs.forEach((bolt,i)=>{bolt.position.x=(i?1:-1)*(.99-.39*smoothstep(p,.04,1));});
       needle.rotation.z=1.26-2.46*p+.035*Math.sin(p*tau*6);
     },set(progress:number) {
-      const angle=halfPi*smoothstep(progress,0,1);
+      const p=Number.isFinite(progress)?clamp(progress,0,1):0, angle=halfPi*p;
+      surface.open(p);
       hinge.rotation.y=angle;
       stop.active=angle===0;
       placeLeaf(!stop.active);
@@ -1445,6 +1639,97 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
     return {cabinet,reels,taskLight,bulb};
   }
 
+  function buildShenViewport(room:Parent) {
+    const port=group(room,'Barred inspection viewport',15.50,1.585,-5.825,-halfPi);
+    box(port,black,0,-.16,-1.24,1.46,1.48,.08);
+    for(const x of [-.454,.454]) box(port,steel,x,0,-.54,.039,.455,1.33);
+    for(const y of [-.220,.220]) box(port,steel,0,y,-.54,.935,.033,1.33);
+    const bars=group(port,'Welded grille');
+    for(let i=0;i<6;i++) rod(bars,steel,[-.36+i*.144,-.212,.089],[-.36+i*.144,.212,.089],.0205);
+    const figure=group(port,'Occupant of the maintenance recess');
+    const shen=buildHuman('Shen Lan behind the grille',true,figure,true);
+    shen.actor.visible=true;shen.actor.scale.set(.92,.99,.95);
+    shen.actor.position.set(-.057,-1.51,-.415);
+    for(const arm of shen.arms) arm.hand.visible=false;
+    const reachBar=armReach(shen,1), reachSlot=armReach(shen,0);
+    const skin=matte(0xa0836d,.83), nails=matte(0x9d8b79,.59);
+    const hand=group(figure,'Right hand on the grille',.216,-.054,.089);
+    oval(hand,skin,-.032,-.008,-.039,.040,.053,.022).rotation.z=-.21;
+    const fingerJoints:THREE.Group[]=[];
+    for(let i=0;i<4;i++) {
+      const y=.028-i*.020, r=.0083-i*.00045, dz=i===3?-.003:0;
+      const joint=group(hand,'Proximal finger joint',-.013,y,-.033+dz);
+      const knuckle=group(joint,'Middle finger joint',.035,0,.003);
+      const tip=group(knuckle,'Distal finger joint',.010,-.001,.024);
+      rod(joint,skin,[0,0,0],[.035,0,.003],r);
+      oval(knuckle,skin,0,0,0,r*1.14,r*1.09,r*1.12);
+      rod(knuckle,skin,[0,0,0],[.010,-.001,.024],r);
+      oval(tip,skin,0,0,0,r,r,r);
+      cable(tip,skin,[[0,0,0],[-.002,-.001,.023],[-.017,-.003,.036-i*.002]],r*.91);
+      oval(tip,nails,-.011,-.001,.035-i*.002,.0065,.0047,.0025).rotation.y=-.45;
+      fingerJoints.push(knuckle,tip);
+    }
+    cable(hand,skin,[[-.051,-.040,-.046],[-.053,-.013,-.019],[-.037,.008,.009],[-.032,.021,.021]],.0103);
+    const cuff=group(hand,'Mended work-jacket cuff',-.049,-.031,-.088);
+    const sleeve=cushion(cuff,shen.finishes[0],0,0,0,.096,.082,.086,.020);sleeve.rotation.z=-.22;
+    oval(cuff,brass,-.025,.010,.041,.010,.010,.003);
+    oval(cuff,black,.013,.019,.043,.009,.007,.0018);
+    cable(cuff,fabric,[[.009,.018,.045],[.016,.022,.052],[.022,.012,.047],[.019,.003,.050]],.0016);
+    const tray=group(port,'Transfer slot sill',-.288,-.193,.005);
+    box(tray,alloy,0,-.004,0,.123,.011,.25);
+    const cassette=group(tray,'Cassette case with a paper spine',0,.013,-.34);
+    box(cassette,rubber,0,0,0,.099,.016,.073);
+    box(cassette,ivory,0,.001,.037,.097,.009,.002);
+    box(cassette,leather,-.034,.009,.020,.023,.002,.022);
+    const passingHand=group(figure,'Left hand under the cassette',-.29,-.163,-.44);
+    oval(passingHand,skin,0,0,-.018,.033,.018,.052);
+    for(let i=0;i<4;i++) oval(passingHand,skin,-.022+i*.014,-.005,.027,.0065,.008,.027-i*.002);
+    const rim=new THREE.PointLight(0x91a8ad,.25,.91,2);
+    rim.position.set(-.29,.20,-.39);port.add(rim);
+    const cool=new THREE.Color(0x91a8ad),warm=new THREE.Color(0xd2ac77);
+    const wrist=new THREE.Vector3();
+    let state:ShenViewportState={activeDialogueId:null,bulkheadChoice:'none',shenTrust:0};
+    let mode=shenReaction(state),age=0,breathClock=0,settled=false;
+    let handBack=0,grip=.79;
+    function update(player:THREE.Vector3,dt:number) {
+      const reaction=shenReaction(state);
+      // Give the silent withdrawal time to finish if the player puts the handset down early.
+      const holding=mode==='confronted' && age<2.75 && state.bulkheadChoice==='none' && !settled;
+      if(reaction!==mode && !holding) {mode=reaction;age=0;}
+      age=settled?8:age+dt;breathClock+=dt;
+      const pose=sampleShenViewport(state,player,age,breathClock,mode);
+      // On returning to the bar, keep the fingers extended until the wrist
+      // has cleared the steel. This also handles interrupting a confrontation.
+      const returning=!settled && pose.handBack<handBack;
+      handBack=returning?damp(handBack,pose.handBack,4.8,dt):pose.handBack;
+      const desiredGrip=returning?pose.grip*(1-smoothstep(handBack,.0001,.003)):pose.grip;
+      grip=settled || desiredGrip<grip?desiredGrip:damp(grip,desiredGrip,12,dt);
+      const damping=settled?1:1-Math.exp(-dt*9);
+      settled=false;
+      shen.actor.position.z=THREE.MathUtils.lerp(shen.actor.position.z,pose.bodyZ,damping);
+      shen.body.position.y=pose.breath;
+      if(mode!=='confronted') {
+        shen.head.rotation.set(damp(shen.head.rotation.x,.035+pose.pitch+pose.nod,7,dt),
+          damp(shen.head.rotation.y,pose.yaw,6,dt),-.034+.055*pose.withdraw,'YXZ');
+      }
+      bars.position.z=pose.rattle;
+      const squeeze=1-.11*grip;
+      hand.scale.set(squeeze,1,squeeze);
+      hand.position.set(.216,-.054+.082*pose.raise-.105*Math.max(pose.withdraw,handBack),.089+pose.rattle-.51*handBack);
+      for(const [i,joint] of fingerJoints.entries()) joint.rotation.y=(1-grip)*(i%2?1.10:1.48);
+      reachBar(hand.localToWorld(wrist.set(-.049,-.031,-.102)));
+      cassette.visible=mode==='release';cassette.position.z=-.34+.487*pose.cassette;
+      const leave=mode==='release'?smoothstep(age,2.45,3.42):1;
+      passingHand.position.set(-.288,-.167-.16*leave,cassette.position.z-.075-.25*leave-.32*pose.withdraw);
+      reachSlot(passingHand.localToWorld(wrist.set(0,-.012,-.053)));
+      rim.color.lerpColors(cool,warm,pose.relief);rim.intensity=.16+.19*pose.near+.39*pose.relief-.13*pose.withdraw;
+    }
+    return {update,set(value:ShenViewportState){state=value;},restore(){settled=true;},
+      setPresent(present:boolean){figure.visible=present;},
+      reset(){age=breathClock=handBack=0;grip=.79;mode='idle';settled=false;shen.head.rotation.set(.035,0,-.034);
+        shen.actor.position.z=-.415;bars.position.z=0;cassette.visible=false;}};
+  }
+
   function buildDuct() {
     const room=group(root,'DUCT-07 · 地下检修暗室与双闸枢纽');
     for(const [i,x] of [12.40,12.70,15.08].entries())
@@ -1457,21 +1742,7 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
     smear(room,'DUCT-07',13.53,-10.03,9.27,-9.96,.77);
     smear(room,'DUCT-07',9.30,-9.96,5.05,-10.03,.86);
 
-    const port=group(room,'Barred inspection viewport',15.50,1.585,-5.825,-halfPi);
-    box(port,black,0,0,-.49,.93,.46,.05);
-    for(const x of [-.454,.454]) box(port,steel,x,0,-.18,.039,.455,.60);
-    for(const y of [-.220,.220]) box(port,steel,0,y,-.18,.935,.033,.60);
-    for(let i=0;i<6;i++) rod(port,steel,[-.36+i*.144,-.212,.089],[-.36+i*.144,.212,.089],.013);
-    const faceShade=matte(0x675848,.91);
-    oval(port,black,-.072,.037,-.31,.132,.172,.097);
-    oval(port,faceShade,-.071,.004,-.239,.095,.130,.052);
-    oval(port,black,-.07,.105,-.207,.102,.045,.045);
-    const eyes=matte(0x94826b,.27); eyes.emissive.setHex(0x776950); eyes.emissiveIntensity=.16;
-    for(const dx of [-.033,.033]) {
-      oval(port,rubber,-.071+dx,.048,-.192,.024,.011,.008);
-      oval(port,eyes,-.071+dx,.048,-.182,.009,.0045,.004);
-    }
-    for(let i=0;i<3;i++) oval(port,faceShade,.184+i*.026,-.18,-.012,.013,.039,.026);
+    const viewport=buildShenViewport(room);
     const phone=register(group(room,'Wall handset',15.33,1.42,-4.83,-halfPi),
       {id:'intercom_shen',kind:'intercom_shen',label:'暗道内线听筒（沈岚）',roomId:'DUCT-07'});
     box(phone,steel,0,0,0,.41,.59,.14); bolts(phone,.33,.50,.073);
@@ -1552,7 +1823,7 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
       leaf.visible=distance<1.67;
       lamp.emissive.setHex(powered?0x72c68e:0xc76637); lamp.emissiveIntensity=1.1;
     }
-    return {stash,locks,updateDoor};
+    return {stash,locks,updateDoor,viewport};
   }
 
   function buildIsolation() {
@@ -1675,7 +1946,60 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
     geom.setAttribute('uv',new THREE.Float32BufferAttribute(uv,2));
     geom.setIndex(indices);geom.computeVertexNormals();return geom;
   }
-  function buildHuman(name:string,patrol:boolean,parent:Parent=root) {
+  function dressShenHead(head:Parent) {
+    const pores=painted(160,160,g=>{
+      const r=seededRandom(4097),img=g.createImageData(160,160);
+      for(let i=0;i<img.data.length;i+=4) {
+        const s=(r()+r()-1)*24;
+        img.data[i]=203+s;img.data[i+1]=181+s;img.data[i+2]=163+s;img.data[i+3]=255;
+      }
+      g.putImageData(img,0,0);
+    });
+    const skin=matte(0xb59883,.82);skin.map=skin.bumpMap=pores;skin.bumpScale=.00065;
+    const lip=matte(0x88675d,.79), crease=matte(0x514239,.96), pupil=matte(0x221e1c,.28);
+    const hair=matte(0x292925,.87);hair.bumpMap=clothMap;hair.bumpScale=.00075;
+    const cornea=new THREE.MeshPhysicalMaterial({color:0x877d6c,roughness:.38,clearcoat:.57,clearcoatRoughness:.16});
+    const iris=matte(0x362e27,.28);
+    // Chin, mandibular angle, cheekbones and temples in horizontal sections.
+    mesh(head,coatGeometry([[-.092,.018,.026,.037],[-.084,.040,.048,.029],[-.062,.056,.061,.024],
+      [-.033,.074,.074,.013],[-.005,.082,.083,.011],[.027,.089,.086,.012],
+      [.052,.091,.082,.012],[.076,.087,.080,.012],[.099,.089,.087,.008],
+      [.13,.086,.082,.004],[.16,.073,.072,-.001],[.180,.051,.056,-.006],[.19,.004,.010,-.006]],.004),skin);
+    for(const side of [-1,1]) {
+      oval(head,skin,side*.085,.033,-.002,.014,.029,.016);
+      oval(head,lip,side*.096,.035,.001,.004,.016,.009);
+      const eye=group(head,'Recessed eye',side*.036,.061,.085,-side*.29);
+      oval(eye,crease,0,.001,0,.024,.0095,.0065);
+      oval(eye,cornea,0,0,.005,.0198,.0066,.0065);
+      oval(eye,iris,-side*.001,0,.0108,.0057,.0058,.0021);
+      oval(eye,pupil,-side*.001,0,.0127,.0028,.0034,.001);
+      cable(eye,skin,[[-.021,-.001,.005],[-.011,.0058,.009],[.002,.0079,.011],[.014,.0046,.008],[.021,0,.004]],.0034);
+      cable(eye,skin,[[-.021,-.001,.004],[0,-.0062,.010],[.020,-.001,.006]],.0021);
+      oval(eye,skin,0,.013,-.001,.028,.011,.010).rotation.z=side*.12;
+      cable(eye,hair,[[-side*.020,.020,.009],[side*.003,.025,.009],[side*.021,.021,.004]],.0028);
+    }
+    oval(head,skin,-.001,.035,.096,.010,.034,.016).rotation.x=-.25;
+    oval(head,skin,-.001,.009,.114,.014,.012,.013);
+    for(const side of [-1,1]) {
+      oval(head,skin,side*.014,.005,.105,.009,.007,.009);
+      oval(head,crease,side*.011,.001,.111,.004,.002,.003);
+    }
+    cable(head,lip,[[-.024,-.027,.084],[-.009,-.023,.092],[0,-.025,.094],[.010,-.023,.092],[.023,-.026,.085]],.0032);
+    oval(head,lip,.001,-.031,.090,.016,.004,.0039);
+    // A swept, close-to-the-skull hairline leaves the brow and both ears exposed.
+    const scalp=new THREE.PlaneGeometry(1,1,40,18), pos=scalp.attributes.position,uv=scalp.attributes.uv;
+    for(let i=0;i<pos.count;i++) {
+      const a=tau*uv.getX(i), front=(1+Math.cos(a))*.5;
+      const end=2.54-1.29*front**2+.09*Math.sin(a*3+.5)*front;
+      const b=.012+uv.getY(i)*end, strand=1+.012*Math.sin(a*19+b*2.1);
+      pos.setXYZ(i,.099*strand*Math.sin(a)*Math.sin(b),.057+.139*Math.cos(b),-.007+.110*Math.cos(a)*Math.sin(b));
+    }
+    scalp.computeVertexNormals();hair.side=THREE.DoubleSide;mesh(head,scalp,hair);
+    oval(head,hair,.014,.002,-.106,.063,.055,.049);
+    for(const s of [-1,1]) cable(head,hair,[[s*.075,.123,.052],[s*.088,.088,.030],[s*.093,.043,.016],[s*.084,.010,.022]],.004);
+  }
+
+  function buildHuman(name:string,patrol:boolean,parent:Parent=root,shen=false) {
     const actor=group(parent,name);
     const body=group(actor,'Body weight');
     const coat=matte(patrol?0x343a33:0x252c29,.85), folds=matte(0x42483c,.88);
@@ -1701,6 +2025,16 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
     box(torso,boots,.012,.443,.175,.012,.042,.008).rotation.z=-.18;
     const head=group(torso,'Bowed head',-.012,.620,.076);
     head.rotation.x=.13;
+    if (shen) {
+      coat.color.setHex(0x424944); folds.color.setHex(0x50574d);
+      mesh(torso,coatGeometry([[.51,.124,.10,.05],[.58,.083,.073,.066],[.62,.072,.070,.072]],.023),folds);
+      for(const side of [-1,1]) {
+        const lapel=cushion(torso,coat,side*.067,.520,.151,.089,.113,.019,.009);
+        lapel.rotation.z=-side*.54;
+        cable(torso,folds,[[side*.109,.551,.145],[side*.056,.474,.169],[side*.029,.511,.172]],.003);
+      }
+      dressShenHead(head);
+    } else {
     mesh(head,coatGeometry([[-.080,.042,.045,.009],[-.055,.055,.056,.023],[-.040,.044,.066,.032],
       [-.022,.061,.071,.029],[.010,.074,.076,.023],[.043,.085,.080,.020],
       [.073,.088,.074,.021],[.099,.085,.080,.021],[.145,.079,.068,.014],
@@ -1727,6 +2061,7 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
     }
     hood.computeVertexNormals();mesh(head,hood,coat);
     for(const edge of lip) cable(head,folds,edge,.0045,25);
+    }
     function sleeve(p:Parent,a:XYZ,b:XYZ,top:number,bottom:number,m:Finish) {
       const delta=new THREE.Vector3(...b).sub(new THREE.Vector3(...a)), h=delta.length();
       const part=mesh(p,coatGeometry([[0,top*.80,top*.77,0],[h*.10,top,top*.98,0],
@@ -1753,12 +2088,34 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
       const knee=group(hip,'Knee',0,-.378,.016);
       sleeve(knee,[0,.025,.002],[side*.011,-.286,-.012],.084,.067,trousers);
       sleeve(knee,[side*.011,-.246,-.015],[side*.012,-.397,-.018],.068,.068,boots);
-      oval(knee,boots,side*.012,-.399,.046,.077,.055,.137);
-      cushion(knee,dark,side*.012,-.443,.041,.150,.033,.240,.014);
-      return {hip,knee};
+      const ankle=group(knee,'Boot at the ankle',side*.012,-.397,-.018);
+      oval(ankle,boots,0,-.002,.064,.077,.055,.137);
+      cushion(ankle,dark,0,-.046,.059,.150,.033,.240,.014);
+      return {hip,knee,ankle};
     });
     actor.visible=false;
     return {actor,body,torso,head,arms,legs,finishes};
+  }
+
+  // Solve the actual rig's two sleeve lengths. The wrist can stay against a fixed
+  // steel bar (or the recorder) while the body moves behind it.
+  function armReach(person:ReturnType<typeof buildHuman>, index:number) {
+    const {upper,lower,hand}=person.arms[index], side=index?1:-1;
+    const upperRest=lower.position.clone().normalize(), lowerRest=hand.position.clone().normalize();
+    const a=lower.position.length(), b=hand.position.length();
+    const target=new THREE.Vector3(),axis=new THREE.Vector3(),elbow=new THREE.Vector3(),bend=new THREE.Vector3();
+    const inverse=new THREE.Quaternion();
+    return (worldPoint:THREE.Vector3)=>{
+      upper.parent!.worldToLocal(target.copy(worldPoint)).sub(upper.position);
+      const length=clamp(target.length(),Math.abs(a-b)+.001,a+b-.0001);
+      axis.copy(target).normalize();target.copy(axis).multiplyScalar(length);
+      bend.set(side*.38,-1,-.18).addScaledVector(axis,-bend.dot(axis)).normalize();
+      const projection=(length*length+a*a-b*b)/(2*length);
+      elbow.copy(axis).multiplyScalar(projection).addScaledVector(bend,Math.sqrt(Math.max(0,a*a-projection*projection)));
+      upper.quaternion.setFromUnitVectors(upperRest,bend.copy(elbow).normalize());
+      inverse.copy(upper.quaternion).invert();
+      lower.quaternion.setFromUnitVectors(lowerRest,target.sub(elbow).applyQuaternion(inverse).normalize());
+    };
   }
 
   function dustBeam(parent: Parent, angle: number, length: number, density: number) {
@@ -1944,6 +2301,7 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
     const spill=new THREE.PointLight(0xf6b170,1.32,2.4,2);
     spill.position.set(-.04,.092,.094);beam.add(spill);
     const beamDensity = dustBeam(beam,spot.angle,12,.19);
+    const towardsLens=armReach(man,1), lensPoint=new THREE.Vector3();
     const destination=new THREE.Vector3(), localAim=new THREE.Vector3();
     function turn(part: Parent, peek: RoomId | null | undefined, pitch: number, yaw: number,
       height: number, limit: number, dt: number) {
@@ -2014,10 +2372,49 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
       breached = preWarned = false;
       loftCues.length = 0;
       man.actor.visible = false;
+      bar.visible=true;man.body.position.set(0,0,0);man.torso.rotation.set(0,0,0);
+      for(const arm of man.arms) {arm.upper.rotation.set(0,0,0);arm.lower.rotation.set(0,0,0);}
+      for(const leg of man.legs) leg.ankle.rotation.x=0;
+      beam.rotation.set(0,0,0);window.actor.visible=false;
       loft.set(0, 0, 0, false, 0);
     }
     return {
       reset,
+      ending(frame:EndingFrame) {
+        window.actor.visible=false;
+        const pose=frame.chen;
+        man.actor.visible=!!pose;
+        if(!pose) return;
+        const {stride,crouch,reach}=pose;
+        man.actor.position.set(pose.x,0,pose.z);man.actor.rotation.y=pose.yaw;
+        // Lower the pelvis by the folded leg lengths so the soles stay planted.
+        const thigh=-1.37*crouch-.14*reach,knee=2.31*crouch+.21*reach;
+        const shin=thigh+knee;
+        const drop=.378*(1-Math.cos(thigh))-.016*Math.sin(thigh)+.397*(1-Math.cos(shin))+.018*Math.sin(shin);
+        man.body.position.set(.021*stride,-.0115-drop+.016*Math.abs(stride),-.085*crouch);
+        man.torso.rotation.set(.09+.72*crouch+.53*reach,-.18*reach,.055*reach);
+        man.head.rotation.set(.04+.19*crouch-.18*reach,.04*Math.sin(frame.seconds*1.4),-.06,'YXZ');
+        for(const [i,leg] of man.legs.entries()) {
+          const step=i?stride:-stride;
+          leg.hip.rotation.x=thigh-.45*step;leg.knee.rotation.x=knee+.48*Math.max(0,step);
+          leg.ankle.rotation.x=-shin;
+        }
+        man.arms[0].upper.rotation.set(-.08-.35*crouch+.12*stride,0,-.19*crouch);
+        man.arms[0].lower.rotation.set(-.12-.24*crouch,0,0);
+        man.arms[1].upper.rotation.set(.10-.28*stride-.45*crouch,0,.04);
+        man.arms[1].lower.rotation.set(-.13-.30*crouch,0,0);
+        bar.visible=false;
+        if(reach>0) {
+          // Reach from the posed wrist rather than snapping the glove onto the lens.
+          const camera=frame.camera;
+          man.arms[1].hand.getWorldPosition(lensPoint);
+          const ahead=.10*Math.cos(camera.pitch);
+          localAim.set(camera.x-ahead*Math.sin(camera.yaw),camera.y+.10*Math.sin(camera.pitch),camera.z-ahead*Math.cos(camera.yaw));
+          towardsLens(lensPoint.lerp(localAim,reach));
+        }
+        beam.rotation.set(-.17-.84*crouch,.28+.31*crouch,.04);
+        spot.intensity=17+7*crouch;spill.intensity=1.7+1.4*crouch;beamDensity.value=.074;
+      },
       consumeLoftAudioCues() { return loftCues.splice(0, loftCues.length); },
       update(h: HorrorState, dt: number, time: number) {
         const alpha = clamp(h.windowFigureAlpha, 0, 1), silhouette = window.actor;
@@ -2323,13 +2720,13 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
         practical(f,f.level*(f===pump?pumpGain:1));
       }
     }
-    return {power, horror(h: HorrorState, time: number) {
+    return {power, horror(h: HorrorState, time: number, ending: EndingFrame|null) {
       const remaining=h.pumpBlackoutSec ?? 0, age=HORROR_TIMING.pumpBlackoutSec-remaining;
       const arc=age<.09 || (age>.17 && age<.24) || (age>.37 && age<.41);
       pumpGain=remaining>0 ? (arc?1.55:0) : 1;
       pumpBounce.value=pumpGain===0 ? .025 : 1;
       practical(pump,pump.level*pumpGain);
-      alarm=h.escapeAlarmActive===true;
+      alarm=ending ? ending.alarm>.03 : h.escapeAlarmActive===true;
       beacons(time);
     }};
   }
@@ -2339,11 +2736,23 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
   const power=buildPower(), dorm=buildDorm(), archive=buildArchive(), duct=buildDuct();
   buildIsolation();
   const northLoft=buildNorthLoft(), actors=buildActors(northLoft), lanternPass=buildLanternPass(), lights=buildLights(power.room);
+  const runner=buildHuman('Shen Lan on the surface steps',true,exit.exterior,true);
+  runner.actor.scale.set(.92,.99,.95);
+  const rainFinishes=new Set<THREE.MeshStandardMaterial>();
+  runner.actor.traverse(o=>{
+    if(o instanceof THREE.Mesh && o.material instanceof THREE.MeshStandardMaterial) {
+      o.material.alphaHash=true;rainFinishes.add(o.material);
+    }
+  });
+  const stationFog=scene.fog instanceof THREE.FogExp2 ? scene.fog : null;
+  const nightColor=stationFog?.color.clone(),nightDensity=stationFog?.density??0;
+  const morningColor=new THREE.Color(0x99afb6);
   bakeContactDecals();
   batchHardware(root);
   root.updateWorldMatrix(true,true);
   const invalidatePick=installPickOcclusion(root);
   let clock=0, choice:BulkheadChoice='none';
+  let endingFrame:EndingFrame|null=null;
   const sightline=new THREE.Ray(), coverHit=new THREE.Vector3();
   let patrolling=false, disposed=false;
 
@@ -2480,10 +2889,41 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
       lock.bar.position.x=lock.x-.16+.16*smoothstep(lock.travel,.69,1);
     }
   }
+  function setEndingFrame(frame:EndingFrame|null) {
+    if(frame?.ending==='none') frame=null;
+    endingFrame=frame;
+    exit.set(frame?.door??0);exit.trap(frame);
+    duct.viewport.setPresent(!(frame?.ending==='true_dawn_escape' && frame.seconds>=2.6));
+    if(frame) actors.ending(frame);else actors.reset();
+    const run=frame?.shenRun;
+    runner.actor.visible=run!=null;
+    if(run!=null) {
+      // Start on the hinge side, pass the rain hood, then leave the landing for the trees.
+      const x=22.11+7.89*run,z=-.92+.56*smoothstep(run,0,.26)-2.94*smoothstep(run,.50,1);
+      const stride=Math.sin(run*34), fade=smoothstep(run,.78,1);
+      runner.actor.position.set(x,stairHeight(x)+.035*Math.abs(stride),z);
+      runner.actor.rotation.y=halfPi+.64*smoothstep(run,.45,.90);
+      runner.torso.rotation.set(.26,-.055*stride,.045*Math.cos(run*34));
+      for(const [i,leg] of runner.legs.entries()) {
+        const step=i?stride:-stride;
+        leg.hip.rotation.x=-.58*step;leg.knee.rotation.x=.12+.70*Math.max(0,step);
+        runner.arms[i].upper.rotation.x=.44*step;runner.arms[i].lower.rotation.x=-.71;
+      }
+      // Distance haze also softens her coat as she passes behind the first trees.
+      runner.finishes[0].color.setHex(0x424944).lerp(morningColor,fade*.75);
+      for(const finish of rainFinishes) finish.opacity=smoothstep(run,0,.045)*(1-fade);
+    }
+    if(stationFog && nightColor) {
+      const outside=frame?smoothstep(frame.camera.x,19.4,23.35)*frame.door:0;
+      stationFog.color.lerpColors(nightColor,morningColor,outside);
+      stationFog.density=THREE.MathUtils.lerp(nightDensity,.119,outside);
+    }
+  }
   function updatePowerVisuals(zones: Record<PowerZoneId,boolean>, blackoutActive: boolean, overloaded: boolean, dt: number) {
     invalidatePick();
     const elapsed = Math.max(0, dt);
     clock += elapsed;
+    exit.update(elapsed);
     lights.power(zones, blackoutActive, overloaded, clock);
     control.power(!blackoutActive && zones.ZONE_CORRIDOR ? 1 : .006);
     const deckOn = zones.ZONE_DORM_ARC && !blackoutActive;
@@ -2521,18 +2961,20 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
       beamOrigin.value.copy(playerPos);beamAim.value.copy(playerForward).normalize();
       for(const patch of traces) patch.mesh.visible=flashlightMode==='uv' && patch.rooms.includes(room);
       dorm.rattle(horror.dormRattleSec ?? 0);
-      lanternPass(horror.corridorLanternSec ?? 0);
-      lights.horror(horror,nowSec);
-      corridor.update(horror,elapsed,nowSec);actors.update(horror,elapsed,nowSec);
+      lanternPass(endingFrame?0:horror.corridorLanternSec ?? 0);
+      lights.horror(horror,nowSec,endingFrame);
+      corridor.update(horror,elapsed,nowSec);
+      duct.viewport.update(playerPos,elapsed);
+      if(!endingFrame) actors.update(horror,elapsed,nowSec);
       control.update(horror,room==='CR-01',nowSec,shiftElapsedSec);
     },
-    consumeLoftAudioCues:actors.consumeLoftAudioCues,
+    consumeLoftAudioCues:actors.consumeLoftAudioCues,setEndingFrame,setShenViewportState:duct.viewport.set,
     resetTransientVisuals() {
-      actors.reset();
+      setEndingFrame(null);exit.reset();duct.viewport.reset();
       for(const mount of control.mounts) mount.camera.rotation.y=mount.baseYaw;
     },
     setDormLockerOpened:dorm.set,setArchiveCabinetOpened:archive.cabinet.set,setSecretStashOpened:duct.stash.set,
-    setBulkheadChoice(value,immediate=false) {choice=value; if(immediate) moveInterlocks(1);},
+    setBulkheadChoice(value,immediate=false) {choice=value; if(immediate) {moveInterlocks(1);duct.viewport.restore();}},
     setExitWheelMounted(mounted) {exit.wheel.visible=mounted;},
     setExitDoorOpenProgress:exit.set,
     setExitCrankProgress:exit.crank,setPumpGrateOpened:power.setGrate,
@@ -2565,6 +3007,7 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
     dispose() {
       if(disposed) return;
       disposed=true;
+      setEndingFrame(null);
       root.removeFromParent();
       if (scene.environment===environment) {
         scene.environment=priorEnvironment; scene.environmentIntensity=priorIntensity;
@@ -2572,7 +3015,7 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
       environment.dispose(); hidingSpots.clear();
       control.dispose();corridor.dispose();consoleTarget?.dispose();
       if(recordings) root.add(recordings.reel);
-      root.traverse(o=>{if(o instanceof THREE.SpotLight || o instanceof THREE.PointLight) o.dispose();});
+      root.traverse(o=>{if(o instanceof THREE.SpotLight || o instanceof THREE.PointLight || o instanceof THREE.DirectionalLight) o.dispose();});
       disposeMeshResources(root);root.clear();
       items.clear();collected.clear();interactables.length=colliders.length=traces.length=0;
     },
