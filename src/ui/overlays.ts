@@ -43,7 +43,10 @@ import type {
   PlayableRoomId,
   StoryAct,
   TapePlaybackMode,
+  UserSettings,
 } from '../types';
+import { DEFAULT_USER_SETTINGS, SETTING_RANGES } from '../types';
+export type { UserSettings } from '../types';
 
 export type InspectTarget = InspectDocumentId | DeckTapeId | ExpansionInspectId | 'wheel';
 export type PhoneMode = FeaturePhonePanelProps['mode'];
@@ -122,17 +125,11 @@ function dialogueChoices(state: GameState) {
 }
 export type ToastTone = 'default' | 'amber' | 'crimson' | 'uv' | 'green';
 
-export interface UserSettings {
-  sensitivity: number;
-  volume: number;
-  muted: boolean;
-  ttsEnabled: boolean;
-}
-
 export interface OverlayCallbacks {
   onStartNew: () => void;
   onContinue: () => void;
   onResume: () => void;
+  onReturnTitle: () => void;
   onSave: () => void;
   onReset: () => void;
   onCloseOverlay: () => void;
@@ -221,7 +218,6 @@ function formatDuration(sec: number): string {
 
 interface ToastEntry {
   text: string;
-  tone: ToastTone;
   node: HTMLDivElement;
   fadeTimer: number;
   removeTimer: number;
@@ -233,6 +229,7 @@ class CctvMonitor {
   private readonly caption = el('figcaption', 'cctv-caption');
   private readonly selector = el('div', 'cctv-selector');
   private readonly panKeys = el('div', 'cctv-pan');
+  private readonly panAngle = el('output', 'cctv-pan-angle', 'PAN +00°');
   private readonly live = el('button', 'cctv-key', '实时信号 LIVE');
   private readonly archive = el('button', 'cctv-key', '硬盘回放 ARCHIVE');
   private readonly held = new Map<string, number>();
@@ -260,7 +257,9 @@ class CctvMonitor {
     const tube = el('figure', 'cctv-tube');
     const bezel = el('div', 'cctv-bezel');
     this.screen.canvas.setAttribute('role', 'img');
-    bezel.append(this.screen.canvas);
+    this.panAngle.setAttribute('aria-label', '镜头水平偏角');
+    this.panAngle.setAttribute('aria-live', 'off');
+    bezel.append(this.screen.canvas, this.panAngle);
     this.caption.setAttribute('aria-live', 'polite');
     tube.append(bezel, this.caption);
     const controls = el('div', 'cctv-controls');
@@ -298,6 +297,7 @@ class CctvMonitor {
     this.live.setAttribute('aria-pressed', String(live));
     this.archive.setAttribute('aria-pressed', String(!live));
     this.panKeys.hidden = !live;
+    this.panAngle.hidden = !live;
     this.caption.hidden = live;
     this.caption.textContent = live ? '' : this.clip.caption;
     for (const i of CCTV_INPUTS) {
@@ -370,15 +370,43 @@ class CctvMonitor {
     const source: CctvSource = this.mode === 'live' ? { mode: 'live', channel: this.channel, pan: this.pans[this.channel] }
       : { mode: 'archive', clip: this.clip, playhead: this.playhead };
     this.cb.onCctvFrame(source, state, this.screen);
-    if (source.mode==='live' && !getLoftSurveillance(state.expansion?.loft ?? untouchedLoft).northMonitorLive) {
-      const canvas=this.screen.canvas, g=canvas.getContext('2d')!;
-      // Replace the return-circuit legend in the CRT field, preserving the local camera and clock.
-      g.save();
-      g.fillStyle='#17201b'; g.fillRect(canvas.width-149,canvas.height-33,137,22);
-      g.fillStyle='#c3c7ac'; g.font='bold 14px monospace'; g.textAlign='right'; g.textBaseline='top';
-      g.fillText('北阁信号已切断',canvas.width-18,canvas.height-30);
-      g.restore();
+    if (source.mode === 'live') {
+      const degrees = Math.round(source.pan * 180 / Math.PI);
+      const angle = 'PAN ' + (degrees < 0 ? '−' : '+') + String(Math.abs(degrees)).padStart(2, '0') + '°';
+      if (this.panAngle.textContent !== angle) this.panAngle.textContent = angle;
+      this.drawLiveTelemetry(state);
     }
+  }
+
+  private drawLiveTelemetry(state: GameState): void {
+    const canvas = this.screen.canvas, g = canvas.getContext('2d')!;
+    const width = canvas.width, bottom = canvas.height - 30;
+    g.save();
+    g.font = 'bold 14px "Courier New", "Noto Sans Mono CJK SC", "Microsoft YaHei", monospace';
+    g.textBaseline = 'top';
+    const badge = (text: string, x: number, y: number, align: 'left' | 'right', cut = false) => {
+      const w = g.measureText(text).width;
+      const left = align === 'right' ? x - w : x;
+      g.shadowBlur = 0;
+      g.fillStyle = cut ? '#17201b' : 'rgba(8, 17, 12, .76)';
+      g.beginPath();
+      g.roundRect(left - 5, y - 3, w + 10, 22, 5);
+      g.fill();
+      g.fillStyle = '#e2eddf';
+      g.shadowColor = '#07100b';
+      g.shadowBlur = 2;
+      g.textAlign = align;
+      g.fillText(text, x, y);
+    };
+    const station = CCTV_CHANNELS[this.channel];
+    badge(station.code + ' · ' + station.title + ' // LIVE', 18, 15, 'left');
+    badge(Math.floor(state.elapsedSec * 2) % 2 ? 'REC  ' : 'REC ●', width - 18, 15, 'right');
+    badge(stationClock(state.elapsedSec), 18, bottom, 'left');
+    const cut = !getLoftSurveillance(state.expansion?.loft ?? untouchedLoft).northMonitorLive;
+    if (cut || (state.bulkheadChoice !== 'SEAL_CHEN' && state.bulkheadChoice !== 'SEAL_BOTH')) {
+      badge(cut ? '北阁信号已切断' : '北阁联机监看', width - 18, bottom, 'right', cut);
+    }
+    g.restore();
   }
   dispose(): void { this.stopPan(); }
 }
@@ -425,7 +453,9 @@ export class OverlayManager {
   private readonly toasts: ToastEntry[] = [];
   private activeOverlay: OverlayType = 'title';
   private lastState: GameState | null = null;
-  private lastSettings: UserSettings = { sensitivity: 0.0022, volume: 0.78, muted: false, ttsEnabled: false };
+  private lastSettings: UserSettings = { ...DEFAULT_USER_SETTINGS };
+  private ductVisited = false;
+  private syncPauseControls?: () => void;
   private hasSave = false;
 
   private inspectTarget: InspectTarget | null = null;
@@ -518,6 +548,8 @@ export class OverlayManager {
     this.actBanner.append(this.actKicker, this.actTitle, el('div', 'act-banner-rule'));
 
     this.toastStack = el('div', 'toast-stack');
+    this.toastStack.setAttribute('role', 'status');
+    this.toastStack.setAttribute('aria-relevant', 'additions text');
     this.dialogueMount = el('div');
     this.modalLayer = el('div', 'modal-layer');
 
@@ -570,6 +602,8 @@ export class OverlayManager {
 
   setSettings(settings: UserSettings): void {
     this.lastSettings = { ...settings };
+    this.root.classList.toggle('sub07-large-subtitles', settings.largeSubtitles);
+    this.syncPauseControls?.();
   }
 
   setHidingOverlay(style: 'locker' | 'bunk' | 'desk' | null, dangerNear: boolean, label?: string,
@@ -604,8 +638,11 @@ export class OverlayManager {
     this.calloutTimer = window.setTimeout(() => this.clearRoomCallout(), 5500);
   }
 
-  resetFieldNotes(): void {
+  get hasVisitedDuct(): boolean { return this.ductVisited; }
+
+  resetFieldNotes(ductVisited = false): void {
     this.clearRoomCallout();
+    this.ductVisited = ductVisited;
     this.caseScroll.clear();
     this.renderedModalKey = '';
     this.caseTab = 'evidence';
@@ -636,24 +673,30 @@ export class OverlayManager {
   }
 
   toast(text: string, tone: ToastTone = 'default'): void {
-    const existing = this.toasts.find((t) => t.text === text);
-    if (existing) {
+    const index = this.toasts.findIndex(t => t.text === text);
+    if (index >= 0) {
+      const existing = this.toasts[index];
       window.clearTimeout(existing.fadeTimer);
       window.clearTimeout(existing.removeTimer);
       existing.node.className = `toast-item tone-${tone}`;
+      if (index !== this.toasts.length - 1) {
+        this.toasts.splice(index, 1);
+        this.toasts.push(existing);
+        this.toastStack.append(existing.node);
+      }
       this.scheduleToastRemoval(existing);
       return;
     }
-    const node = el('div', `toast-item tone-${tone}`, text);
-    this.toastStack.append(node);
-    const entry: ToastEntry = { text, tone, node, fadeTimer: 0, removeTimer: 0 };
-    this.toasts.push(entry);
-    while (this.toasts.length > 4) {
+    if (this.toasts.length >= 2) {
       const oldest = this.toasts.shift()!;
       window.clearTimeout(oldest.fadeTimer);
       window.clearTimeout(oldest.removeTimer);
       oldest.node.remove();
     }
+    const node = el('div', `toast-item tone-${tone}`, text);
+    this.toastStack.append(node);
+    const entry: ToastEntry = { text, node, fadeTimer: 0, removeTimer: 0 };
+    this.toasts.push(entry);
     this.scheduleToastRemoval(entry);
   }
 
@@ -677,6 +720,11 @@ export class OverlayManager {
     this.root.hidden = false;
     this.cleanupTransientModal();
     this.activeOverlay = overlay;
+    if (overlay === 'title') {
+      window.clearTimeout(this.actBannerTimer);
+      this.actBanner.classList.remove('is-visible');
+      this.clearToasts();
+    }
     if (overlay !== 'none') this.clearRoomCallout();
     this.lastState = state;
     if (opts?.phone) this.phoneView = opts.phone;
@@ -753,6 +801,7 @@ export class OverlayManager {
   ): void {
     this.lastState = state;
     const showHud = this.activeOverlay === 'none' && state.started && state.ending === 'none';
+    if (state.started && (state.currentRoom === 'DUCT-07' || state.zones.ZONE_ISO)) this.ductVisited = true;
     this.hudLayer.classList.toggle('is-hidden', !showHud);
     const dialogue = showHud && !!dockDialogue(state);
     this.hudLayer.classList.toggle('has-dialogue', dialogue);
@@ -879,6 +928,7 @@ export class OverlayManager {
 
     this.dialogueMount.innerHTML = '';
     const dock = el('section', `dialogue-dock chan-${node.channel}`);
+    dock.setAttribute('aria-label', node.speakerLabel + '的对话');
 
     const head = el('div', 'dialogue-head');
     const chanName =
@@ -918,6 +968,7 @@ export class OverlayManager {
   }
 
   private cleanupTransientModal(): void {
+    this.syncPauseControls = undefined;
     this.cctv?.dispose();
     this.cctv = null;
     if (this.inspectViewer) {
@@ -1675,6 +1726,10 @@ export class OverlayManager {
     const context=getCaseDiscoveries(state);
     const act5=state.expansion?.act5;
     const found=context.evidence;
+    const ductKnown = this.ductVisited || state.currentRoom === 'DUCT-07' || state.zones.ZONE_ISO || state.act === 4
+      || state.bulkheadChoice !== 'none' || state.secretStashOpened || state.seenDialogues.includes('ACT3_SHEN_HANDSET')
+      || found.includes('CLUE-SCRATCH-STASH') || found.some(id => evidenceRoom(state, id) === 'DUCT-07');
+    const roomLabel = (id: PlayableRoomId) => id === 'DUCT-07' && !ductKnown ? '???' : id;
     const rooms: PlayableRoomId[]=[...baseRooms];
     const expanded=!!act5?.active || loftFileOpen(state);
     if (expanded) rooms.push('LOFT-08');
@@ -1771,8 +1826,9 @@ export class OverlayManager {
         const roomCards = allCards.filter(c => evidenceRoom(state,c.id) === rId);
         const foundCount = roomCards.filter((c) => found.includes(c.id)).length;
         const done = foundCount >= roomCards.length;
-        const chip = el('span', `room-chip${done ? ' is-complete' : ' is-missing'}`, `${done ? '✓ ' : ''}${rId} ${foundCount}/${roomCards.length}`);
-        chip.title = `${ROOM_TITLES[rId]}：已收集 ${foundCount}/${roomCards.length} 条物证`;
+        const label = roomLabel(rId);
+        const chip = el('span', `room-chip${done ? ' is-complete' : ' is-missing'}`, `${done ? '✓ ' : ''}${label} ${foundCount}/${roomCards.length}`);
+        chip.title = `${label === '???' ? '未知区域' : ROOM_TITLES[rId]}：已收集 ${foundCount}/${roomCards.length} 条物证`;
         roomGrid.append(chip);
       }
       left.append(roomGrid);
@@ -1848,7 +1904,7 @@ export class OverlayManager {
         left.append(card);
       }
 
-      const center = el('div', 'case-pane');
+      const center = el('div', 'case-pane case-comparisons');
       const instructions = el('div', 'hud-meta', '成对证物会自动归档。选取两条线索可');
       instructions.append(el('span', 'keep-phrase', '手动核对。'));
       center.append(
@@ -1865,7 +1921,7 @@ export class OverlayManager {
       const linkActions = el('div');
       linkActions.style.display = 'flex';
       linkActions.style.gap = '8px';
-      const compareBtn = el('button', 'btn btn-primary', '交叉比对，戳穿破绽');
+      const compareBtn = el('button', 'btn btn-primary case-compare', '交叉比对，戳穿破绽');
       compareBtn.type = 'button';
       compareBtn.disabled = !(this.pickA && this.pickB && this.pickA !== this.pickB);
       compareBtn.addEventListener('click', () => {
@@ -1905,9 +1961,9 @@ export class OverlayManager {
           const box = el('div', 'contradiction-pending');
           const ownedCount = Number(hasA) + Number(Boolean(ownedB));
           const missingRooms = new Set<string>();
-          if (!hasA) missingRooms.add(CASE_CARDS[c.evidenceA].roomId);
+          if (!hasA) missingRooms.add(roomLabel(CASE_CARDS[c.evidenceA].roomId));
           if (!ownedB) {
-            for (const bid of bCandidates) missingRooms.add(CASE_CARDS[bid].roomId);
+            for (const bid of bCandidates) missingRooms.add(roomLabel(CASE_CARDS[bid].roomId));
           }
           const ownedTitle = hasA
             ? CASE_CARDS[c.evidenceA].title
@@ -1988,78 +2044,95 @@ export class OverlayManager {
 
   private renderPauseModal(): void {
     const backdrop = el('div', 'modal-backdrop');
-    const shell = el('div', 'modal-shell is-narrow');
+    const shell = el('section', 'modal-shell is-narrow');
+    shell.setAttribute('role', 'dialog');
+    shell.setAttribute('aria-modal', 'true');
+    shell.setAttribute('aria-labelledby', 'sub07-pause-title');
     const header = el('div', 'modal-header');
     const tg = el('div', 'modal-title-group');
-    tg.append(el('span', 'modal-kicker', 'CAM-04 // RECORDING PAUSED'), el('h2', 'modal-title', '调查已暂停'));
+    const title = el('h2', 'modal-title', '调查已暂停');
+    title.id = 'sub07-pause-title';
+    tg.append(el('span', 'modal-kicker', 'CAM-04 // RECORDING PAUSED'), title);
     header.append(tg);
 
-    const body = el('div', 'modal-body');
+    const body = el('div', 'modal-body pause-settings');
+    const updates: (() => void)[] = [];
+    const change = (patch: Partial<UserSettings>) => {
+      this.setSettings({ ...this.lastSettings, ...patch });
+      this.cb.onSettingsChange(patch);
+    };
+    const slider = (key: keyof typeof SETTING_RANGES, label: string, format: (value: number) => string) => {
+      const row = el('div', 'setting-row');
+      const name = el('label', '', label);
+      const input = el('input');
+      input.type = 'range';
+      input.id = name.htmlFor = 'sub07-' + key;
+      const { min, max, step } = SETTING_RANGES[key];
+      input.min = String(min);
+      input.max = String(max);
+      input.step = String(step);
+      const readout = el('output', 'setting-value');
+      readout.setAttribute('for', input.id);
+      readout.setAttribute('aria-hidden', 'true');
+      updates.push(() => {
+        const value = this.lastSettings[key];
+        input.value = String(value);
+        readout.textContent = format(value);
+        input.setAttribute('aria-valuetext', readout.textContent);
+        if (key === 'volume') row.classList.toggle('is-muted', this.lastSettings.muted);
+      });
+      input.addEventListener('input', () => change({ [key]: Number(input.value) }));
+      row.append(name, input, readout);
+      body.append(row);
+      return input;
+    };
 
-    const sensRow = el('div', 'setting-row');
-    sensRow.append(el('span', '', '视角灵敏度'));
-    const sens = el('input');
-    sens.type = 'range';
-    sens.min = '0.0008';
-    sens.max = '0.0045';
-    sens.step = '0.0001';
-    sens.value = String(this.lastSettings.sensitivity);
-    sens.addEventListener('input', () => this.cb.onSettingsChange({ sensitivity: Number(sens.value) }));
-    sensRow.append(sens);
+    const toggle = (key: 'muted' | 'ttsEnabled' | 'reduceMotion' | 'largeSubtitles', label: string) => {
+      const row = el('div', 'setting-row');
+      const badge = el('button', 'btn setting-badge');
+      badge.type = 'button';
+      badge.setAttribute('aria-label', label);
+      updates.push(() => {
+        const enabled = key === 'muted' ? !this.lastSettings.muted : this.lastSettings[key];
+        badge.setAttribute('aria-pressed', String(enabled));
+        badge.textContent = key === 'muted' ? (enabled ? '声音已开' : '已静音') : (enabled ? '已开启' : '已关闭');
+      });
+      badge.addEventListener('click', () => change({ [key]: !this.lastSettings[key] }));
+      row.append(el('span', '', label), badge);
+      body.append(row);
+    };
 
-    const volRow = el('div', 'setting-row');
-    volRow.append(el('span', '', '主音量'));
-    const vol = el('input');
-    vol.type = 'range';
-    vol.min = '0';
-    vol.max = '1';
-    vol.step = '0.02';
-    vol.value = String(this.lastSettings.volume);
-    vol.addEventListener('input', () => this.cb.onSettingsChange({ volume: Number(vol.value) }));
-    volRow.append(vol);
+    const first = slider('sensitivity', '视角灵敏度', v => Math.round(100 * v / DEFAULT_USER_SETTINGS.sensitivity) + '%');
+    slider('volume', '主音量', v => Math.round(100 * v) + '%');
+    toggle('muted', '音频输出');
+    toggle('ttsEnabled', '对讲机朗读');
+    toggle('reduceMotion', '减弱镜头晃动');
+    slider('brightness', '画面亮度', v => v.toFixed(2) + '×');
+    toggle('largeSubtitles', '大号高对比字幕');
+    this.syncPauseControls = () => updates.forEach(update => update());
+    this.syncPauseControls();
 
-    const muteRow = el('div', 'setting-row');
-    muteRow.append(el('span', '', '静音'));
-    const muteBtn = el('button', 'btn btn-ghost', this.lastSettings.muted ? '已静音' : '开启声音');
-    muteBtn.type = 'button';
-    muteBtn.addEventListener('click', () => {
-      this.lastSettings.muted = !this.lastSettings.muted;
-      this.cb.onSettingsChange({ muted: this.lastSettings.muted });
-      this.renderModal(this.lastState!);
-    });
-    muteRow.append(muteBtn);
-
-    const ttsRow = el('div', 'setting-row');
-    ttsRow.append(el('span', '', '对讲机系统语音朗读（可选，默认关闭）'));
-    const ttsBtn = el('button', 'btn btn-ghost', this.lastSettings.ttsEnabled ? '已开启' : '已关闭');
-    ttsBtn.type = 'button';
-    ttsBtn.addEventListener('click', () => {
-      this.lastSettings.ttsEnabled = !this.lastSettings.ttsEnabled;
-      this.cb.onSettingsChange({ ttsEnabled: this.lastSettings.ttsEnabled });
-      this.renderModal(this.lastState!);
-    });
-    ttsRow.append(ttsBtn);
-
-    const btns = el('div');
-    btns.style.display = 'flex';
-    btns.style.flexWrap = 'wrap';
-    btns.style.gap = '10px';
-    btns.style.marginTop = '18px';
-    const resBtn = el('button', 'btn btn-primary', '继续调查');
-    resBtn.type = 'button';
-    resBtn.addEventListener('click', () => this.cb.onResume());
-    const saveBtn = el('button', 'btn', '立即存档');
-    saveBtn.type = 'button';
-    saveBtn.addEventListener('click', () => this.cb.onSave());
-    const resetBtn = el('button', 'btn btn-danger', '重开本夜班');
-    resetBtn.type = 'button';
-    resetBtn.addEventListener('click', () => this.cb.onReset());
-    btns.append(resBtn, saveBtn, resetBtn);
-
-    body.append(sensRow, volRow, muteRow, ttsRow, btns);
-    shell.append(header, body);
+    const footer = el('footer', 'pause-actions');
+    const primary = el('div', 'pause-primary-actions');
+    const action = (label: string, cls: string, press: () => void) => {
+      const button = el('button', cls, label);
+      button.type = 'button';
+      button.addEventListener('click', press);
+      return button;
+    };
+    const resume = action('继续调查', 'btn btn-primary', this.cb.onResume);
+    primary.append(resume, action('立即存档', 'btn', this.cb.onSave), action('返回标题', 'btn', this.cb.onReturnTitle));
+    const reset = action('重开本夜班', 'btn btn-danger', this.cb.onReset);
+    footer.append(primary, reset);
+    shell.append(header, body, footer);
     backdrop.append(shell);
     this.modalLayer.append(backdrop);
+    shell.addEventListener('keydown', e => {
+      if (e.key !== 'Tab') return;
+      if (e.shiftKey && e.target === first) { e.preventDefault(); reset.focus(); }
+      if (!e.shiftKey && e.target === reset) { e.preventDefault(); first.focus(); }
+    });
+    resume.focus?.({ preventScroll: true });
   }
 
   private renderEndingScreen(state: GameState): void {
@@ -2104,10 +2177,10 @@ export class OverlayManager {
       ['峰值惊悸度', `${Math.round(state.horror.peakDread)} / 100`],
     ];
     if (outdoor) {
-      for (const room of ['LOFT-08', 'SUR-08', 'GATE-09'] as const) {
+      for (const [room, label] of [['LOFT-08', '夹层线索'], ['SUR-08', '院落线索'], ['GATE-09', '值班亭线索']] as const) {
         const cards = Object.values(CASE_CARDS).filter(card => evidenceRoom(state,card.id) === room);
         if (!cards.length) continue;
-        rows.push([ROOM_TITLES[room], cards.filter(card => outdoor.evidence.includes(card.id)).length+' / '+cards.length]);
+        rows.push([room + ' ' + label, cards.filter(card => outdoor.evidence.includes(card.id)).length+' / '+cards.length]);
       }
       rows.push(['院落遇袭', outdoor.vanPatrol.catches+' 次'],
         ['110 接警', outdoor.policeCall === 'gate_phone' ? '值班亭外线' : outdoor.policeCall ? '松脊手机' : '未拨通']);
@@ -2130,16 +2203,21 @@ export class OverlayManager {
     }
   }
 
+  private clearToasts(): void {
+    for (const t of this.toasts) {
+      window.clearTimeout(t.fadeTimer);
+      window.clearTimeout(t.removeTimer);
+      t.node.remove();
+    }
+    this.toasts.length = 0;
+  }
+
   dispose(): void {
     this.expansionHud.dispose();
     this.cleanupTransientModal();
     window.clearTimeout(this.actBannerTimer);
     this.clearRoomCallout();
-    for (const t of this.toasts) {
-      window.clearTimeout(t.fadeTimer);
-      window.clearTimeout(t.removeTimer);
-    }
-    this.toasts.length = 0;
+    this.clearToasts();
     this.root.remove();
   }
 }

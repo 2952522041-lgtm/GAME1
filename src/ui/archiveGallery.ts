@@ -19,7 +19,8 @@ const galleryCss = `
   --serif: var(--font-serif, "Songti SC", SimSun, serif);
   --mono: var(--font-mono, "Courier New", monospace);
   position: fixed; inset: 0; z-index: 41; display: grid; place-items: center; overflow: auto;
-  padding: clamp(8px, 3vw, 32px); pointer-events: auto; background: rgb(5 8 10 / 86%);
+  padding: clamp(8px, 3vw, 32px); pointer-events: auto; background: rgb(4 7 9 / 94%);
+  backdrop-filter: blur(6px);
   color: var(--bone); font: 14px/1.55 var(--font-sans, "Microsoft YaHei", sans-serif);
 }
 .sub07-archive, .sub07-archive * { box-sizing: border-box; }
@@ -73,13 +74,14 @@ const galleryCss = `
 .sub07-archive .ag-tab[aria-selected="true"] { background: var(--paper); border-color: var(--paper); color: var(--ink); }
 .sub07-archive .ag-pages {
   min-height: 4rem; overflow: auto; overscroll-behavior: contain; scrollbar-gutter: stable;
-  padding: 12px clamp(10px, 2.8vw, 26px) 34px; background: #181d1f;
-  mask-image: linear-gradient(to bottom, black calc(100% - 34px), transparent calc(100% - 15px));
+  padding: 10px clamp(10px, 2.8vw, 26px) 28px; background: #181d1f;
+  mask-image: linear-gradient(to bottom, black calc(100% - 28px), transparent);
 }
+.sub07-archive .ag-pages:has(.ag-card) { max-height: 56dvh; }
 .sub07-archive ol { list-style: none; padding: 0; margin: 0; }
 .sub07-archive .ag-card {
   display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 12px;
-  padding: 12px 14px; border-left: 3px solid #625f51; border-bottom: 1px solid #474b46; background: #262b2d;
+  padding: 9px 14px; border-left: 3px solid #625f51; border-bottom: 1px solid #474b46; background: #262b2d;
 }
 .sub07-archive .ag-card + .ag-card { margin-top: 4px; }
 .sub07-archive h3 { margin: 0; font: 600 16px/1.5 var(--serif); letter-spacing: .04em; }

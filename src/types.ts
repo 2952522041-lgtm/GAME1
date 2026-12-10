@@ -60,6 +60,28 @@ export type BulkheadChoice = 'none' | 'SEAL_SHEN' | 'SEAL_CHEN' | 'SEAL_BOTH';
 
 export type FlashlightMode = 'off' | 'white' | 'uv';
 
+/** Player preferences are stored independently of the playable V2 checkpoint. */
+export interface UserSettings {
+  sensitivity: number;
+  volume: number;
+  muted: boolean;
+  ttsEnabled: boolean;
+  reduceMotion: boolean;
+  brightness: number;
+  largeSubtitles: boolean;
+}
+
+export const DEFAULT_USER_SETTINGS: Readonly<UserSettings> = {
+  sensitivity: 0.0022, volume: 0.78, muted: false, ttsEnabled: false,
+  reduceMotion: false, brightness: 1, largeSubtitles: false,
+};
+
+export const SETTING_RANGES = {
+  sensitivity: { min: 0.0008, max: 0.0045, step: 0.0001 },
+  volume: { min: 0, max: 1, step: 0.02 },
+  brightness: { min: 0.8, max: 1.35, step: 0.05 },
+} as const;
+
 export type EndingType =
   | 'none'
   | 'true_dawn_escape'

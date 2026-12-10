@@ -222,6 +222,7 @@ export function renderGateCabinetPanel(container: HTMLElement, props: GateCabine
   const digits = wheels.map(() => '');
   const refresh = () => {
     wheels.forEach((wheel, i) => {
+      wheel.className = digits[i] === '' ? 'is-undialed' : '';
       wheel.textContent = digits[i] || '·';
       wheel.setAttribute('data-next', digits[i] && String((Number(digits[i]) + 1) % 10));
       wheel.setAttribute('data-prev', digits[i] && String((Number(digits[i]) + 9) % 10));
