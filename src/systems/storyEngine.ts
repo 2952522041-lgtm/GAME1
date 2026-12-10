@@ -1,5 +1,5 @@
 import {
-  CONTRADICTIONS, DIALOGUES, DOCUMENTS, HINT_TIERS, POWER_ZONES, STORY_CONSTANTS, TAPES,
+  CONTRADICTIONS, DIALOGUES, DOCUMENTS, HINT_TIERS, ORDER_BACK_READING_ID, POWER_ZONES, STORY_CONSTANTS, TAPES,
   type StoryDialogueChoice,
 } from '../data/storyData';
 import type {
@@ -118,7 +118,12 @@ export function discoverDocument(state: GameState, docId: DocumentId): GameState
 
 export function inspectDocumentBack(state: GameState, docId: DocumentId): GameState {
   if (state.ending !== 'none' || !state.discoveredDocuments.includes(docId)) return state;
-  return withEvidence(state, ...DOCUMENTS[docId].backUnlocksEvidence ?? []);
+  const next = withEvidence(state, ...DOCUMENTS[docId].backUnlocksEvidence ?? []);
+  // The inspector shows the same passage as turning the sheet over during a call.
+  if (docId === 'DOC-ORDER' && !state.seenDialogues.includes(ORDER_BACK_READING_ID)) {
+    return { ...next, seenDialogues: [...next.seenDialogues, ORDER_BACK_READING_ID] };
+  }
+  return next;
 }
 export function uvScanDocument(state: GameState, docId: DocumentId): GameState {
   if (state.ending !== 'none' || !state.discoveredDocuments.includes(docId) || state.uvScannedDocuments.includes(docId)) return state;
@@ -211,6 +216,9 @@ export function getAvailableDialogueChoices(state: GameState): StoryDialogueChoi
     (!choice.requiresEvidence || state.discoveredEvidence.includes(choice.requiresEvidence))
     && (!choice.requiresAnyEvidence || choice.requiresAnyEvidence.some(id => state.discoveredEvidence.includes(id)))
     && (!choice.requiresContradiction || state.solvedContradictions.includes(choice.requiresContradiction))
+    && (!choice.requiresSeenDialogue || state.seenDialogues.includes(choice.requiresSeenDialogue))
+    && state.chenTrust >= (choice.minChenTrust ?? -100) && state.chenTrust <= (choice.maxChenTrust ?? 100)
+    && state.shenTrust >= (choice.minShenTrust ?? -100) && state.shenTrust <= (choice.maxShenTrust ?? 100)
     && (!choice.triggersBlackout || canUnmaskChen(state)));
 }
 export function chooseDialogueOption(state: GameState, choiceId: string): {

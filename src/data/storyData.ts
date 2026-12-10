@@ -204,6 +204,11 @@ export const CORE_TRUTHS: {
 export interface StoryDialogueChoice extends DialogueChoice {
   requiresAnyEvidence?: EvidenceId[];
   requiresContradiction?: string;
+  requiresSeenDialogue?: string;
+  minChenTrust?: number;
+  maxChenTrust?: number;
+  minShenTrust?: number;
+  maxShenTrust?: number;
 }
 interface StoryDialogueNode extends DialogueNode {
   act: StoryAct;
@@ -212,6 +217,10 @@ interface StoryDialogueNode extends DialogueNode {
 }
 
 const releaseMic: StoryDialogueChoice[] = [{ id: 'end', text: '松开通话键。' }];
+export const ORDER_BACK_READING_ID = 'ACT2_ORDER_BACK';
+const askAboutRide: StoryDialogueChoice = {
+  id: 'ask_ride', text: '周师傅，回去能搭送饭的车吗？', minChenTrust: 5, nextNodeId: 'ACT2_CHEN_VAN',
+};
 function chen(act: StoryAct, id: string, lines: string[], choices = releaseMic): StoryDialogueNode {
   return { id, act, speaker: 'CHEN', speakerLabel: act < 3 ? '“周海”' : '陈默', channel: 'pa_intercom', lines, choices };
 }
@@ -228,7 +237,11 @@ const dialogueNodes: StoryDialogueNode[] = [
     { id: 'demand', text: '谁锁的门？', chenTrustDelta: -8, nextNodeId: 'ACT1_CHEN_LOCK' },
     { id: 'silence', text: '等他先说。', nextNodeId: 'ACT1_CHEN_WATCH' },
   ]),
-  chen(1, 'ACT1_CHEN_WELCOME', ['上一个也叫我周师傅。东南焊门要是响，别应。']),
+  chen(1, 'ACT1_CHEN_WELCOME', ['上一个也叫我周师傅。东南焊门要是响，别应。'], [
+    { id: 'last_key', text: '上一个把钥匙交在哪儿？', nextNodeId: 'ACT1_CHEN_KEY' },
+    ...releaseMic,
+  ]),
+  chen(1, 'ACT1_CHEN_KEY', ['桌角那个搪瓷缸。你也把钥匙放进去，我听一声。']),
   chen(1, 'ACT1_CHEN_LOCK', [
     '沈岚打坏了我的右手，我拿左手插的栓。',
     '小许，你又回头看什么？',
@@ -241,7 +254,11 @@ const dialogueNodes: StoryDialogueNode[] = [
     { id: 'knock_back', text: '回敲三下。', shenTrustDelta: 6, unlocksEvidence: 'DOC-SLOT-NOTE', nextNodeId: 'ACT1_SHEN_ANSWER' },
     { id: 'take_note', text: '踩住纸条，收好。', unlocksEvidence: 'DOC-SLOT-NOTE' },
   ]),
-  shen(1, 'ACT1_SHEN_ANSWER', ['第一个也回敲了三下。第二个只敲了两下。'], [{ id: 'end', text: '离开门缝。' }]),
+  shen(1, 'ACT1_SHEN_ANSWER', ['第一个也回敲了三下。第二个只敲了两下。'], [
+    { id: 'cover_slot', text: '用鞋跟挡一挡，等她收回手。', shenTrustDelta: 3, nextNodeId: 'ACT1_SHEN_SLEEVE' },
+    { id: 'end', text: '离开门缝。' },
+  ]),
+  shen(1, 'ACT1_SHEN_SLEEVE', ['好了。往边上让一点，我袖口挂在焊缝上了。'], [{ id: 'end', text: '等布松了再挪脚。' }]),
   chen(2, 'ACT2_CHEN_PUMP_CALL', [
     '把格栅盖好，小许。',
     '我用左手插着门栓，等你呢。',
@@ -249,16 +266,44 @@ const dialogueNodes: StoryDialogueNode[] = [
     { id: 'play_dumb', text: '底下全是烂布。', chenTrustDelta: 10, nextNodeId: 'ACT2_CHEN_RELIEVED' },
     { id: 'test_asthma', text: '哮喘药还在吗？', chenTrustDelta: -15, nextNodeId: 'ACT2_CHEN_EXCUSE' },
     { id: 'accuse', text: '周海在我脚下。陈默，开门。', chenTrustDelta: -40, angerBurst: true, nextNodeId: 'ACT2_CHEN_THREAT' },
+    askAboutRide,
   ]),
-  chen(2, 'ACT2_CHEN_RELIEVED', ['烂布就留在底下。我替你填返程那一栏。']),
+  chen(2, 'ACT2_CHEN_VAN', ['每月十九号前后，山腰那辆面包车停十分钟。', '你怎么问起回去的车了？'], [
+    { id: 'wait_for_me', text: '十分钟，够等一个人上井吗？', nextNodeId: 'ACT2_CHEN_DRIVER' },
+    { id: 'zhao_receipt', text: '九月那张回执空着。赵师傅也没搭上车？', requiresEvidence: 'DOC-ORDER', requiresSeenDialogue: ORDER_BACK_READING_ID, nextNodeId: 'ACT2_CHEN_ZHAO' },
+    ...releaseMic,
+  ]),
+  chen(2, 'ACT2_CHEN_DRIVER', ['饭盒一放下，司机就看表。顾先生坐他旁边。']),
+  chen(2, 'ACT2_CHEN_RELIEVED', ['烂布就留在底下。我替你填返程那一栏。'], [
+    { id: 'turn_order', text: '把派工单翻过来。', requiresEvidence: 'DOC-ORDER', nextNodeId: ORDER_BACK_READING_ID },
+    askAboutRide,
+    ...releaseMic,
+  ]),
+  { id: ORDER_BACK_READING_ID, act: 2, speaker: 'SYSTEM', speakerLabel: '派工单背面', channel: 'narration',
+    lines: DOCUMENTS['DOC-ORDER'].backText, choices: [
+    { id: 'zhao', text: '赵师傅那张，怎么没人来领？', nextNodeId: 'ACT2_CHEN_ZHAO' },
+    askAboutRide,
+    ...releaseMic,
+  ] },
+  chen(2, 'ACT2_CHEN_ZHAO', ['他那串车钥匙还压在窗台上。钥匙圈上有个指甲刀。']),
   chen(2, 'ACT2_CHEN_EXCUSE', [
     '井下潮，哮喘早好了。',
     '她还在纸上写了我什么？',
+  ], [
+    { id: 'medical_signature', text: '领哮喘药的字，是右手签的。', requiresEvidence: 'DOC-MEDICAL', nextNodeId: 'ACT2_CHEN_CHART' },
+    ...releaseMic,
   ]),
+  chen(2, 'ACT2_CHEN_CHART', ['护士替我签的。那本簿子薄，背页都印上了。'], [
+    { id: 'pump_writing', text: '交班卡上那个“海”字，也是护士写的？', requiresEvidence: 'DOC-PUMP-LOG', nextNodeId: 'ACT2_CHEN_WRITING' },
+    ...releaseMic,
+  ]),
+  chen(2, 'ACT2_CHEN_WRITING', ['卡是我替他挂的，字是他自己写的。', '喂，小许？格栅盖好了没有？']),
   chen(2, 'ACT2_CHEN_THREAT', ['饭盒会说话？举高点，让我也听听。'], [
     { id: 'show_hand', text: '门栓上是你的左手血印。', requiresEvidence: 'CLUE-CHEN-LEFT-HAND', triggersBlackout: true, angerBurst: true, nextNodeId: 'ACT3_CHEN_UNMASKED' },
+    { id: 'read_lunchbox', text: '盒底那个字，你念。', requiresEvidence: 'ITEM-ZHOU-REMAINS', maxChenTrust: -20, nextNodeId: 'ACT2_CHEN_LUNCHBOX' },
     { id: 'end', text: '扣上格栅，放开通话键。' },
   ]),
+  chen(2, 'ACT2_CHEN_LUNCHBOX', ['拇指挪开。那个“爸”字，你压了一半。']),
   { ...chen(3, 'ACT3_CHEN_UNMASKED', [
     '省得我再学他咳了。',
     '小许，熄灯吧。我亲自来接你。',
@@ -271,12 +316,32 @@ const dialogueNodes: StoryDialogueNode[] = [
     { id: 'ask_2001', text: '那晚你为什么没开门？', shenTrustDelta: -5, nextNodeId: 'ACT3_SHEN_MEMORY' },
     { id: 'confront', text: '说说04号。', requiresAnyEvidence: ['CLUE-PHOTO-REFLECTION', 'DOC-LEDGER'], shenTrustDelta: -30, angerBurst: true, nextNodeId: 'ACT3_SHEN_ICE' },
   ]),
-  shen(3, 'ACT3_SHEN_HELP', ['封北阁，我就能开门。主手轮在隔离椅背后。']),
+  shen(3, 'ACT3_SHEN_HELP', ['封北阁，我就能开门。主手轮在隔离椅背后。'], [
+    { id: 'hear_him_stop', text: '我跑的时候，他怎么就不走了？', minShenTrust: 6, nextNodeId: 'ACT3_SHEN_FOOTSTEPS' },
+    ...releaseMic,
+  ]),
+  shen(3, 'ACT3_SHEN_FOOTSTEPS', ['他停下来听你鞋底。没声了，他才挨扇门往里照。', '要是东头的管子响了，等他的灯跟过去。'], [
+    { id: 'wang_mark', text: '王磊躲到哪儿了？', nextNodeId: 'ACT3_SHEN_NAIL' },
+    ...releaseMic,
+  ]),
+  shen(3, 'ACT3_SHEN_NAIL', ['他留的字在椅底。手顺着椅脚往里摸，站着看不见。']),
   shen(3, 'ACT3_SHEN_MEMORY', [
     '周海一直喊秀珍。我两只手都占着。',
     '一只手拿勺子。另一只……',
+  ], [
+    { id: 'letter', text: '周海写给秀珍，说你还替姑娘摘了眼镜。', requiresEvidence: 'DOC-LETTER', nextNodeId: 'ACT3_SHEN_LENSES' },
+    { id: 'lin_glasses', text: '旧带子里响了两下。林博士的眼镜呢？', requiresEvidence: 'CLUE-2001-TAPE', nextNodeId: 'ACT3_SHEN_GLASSES' },
+    { id: 'three_years', text: '这道门，你等了三年？', nextNodeId: 'ACT3_SHEN_THREE_WINTERS' },
+    ...releaseMic,
   ]),
-  shen(3, 'ACT3_SHEN_ICE', ['她叫小梅。鞋是我捡的，带子也是我扣的。']),
+  shen(3, 'ACT3_SHEN_LENSES', ['眼镜叠好搁在窗台上。我怕她一挣，碎片扎进我手心。']),
+  shen(3, 'ACT3_SHEN_GLASSES', ['扫起来只剩半边。镜腿上缠的黑线，挂在簸箕边上。']),
+  shen(3, 'ACT3_SHEN_THREE_WINTERS', ['头一年我还把被子叠好，怕来接的时候手慢。', '后来送饭的口又焊过一回。刚够推个饭盒。']),
+  shen(3, 'ACT3_SHEN_ICE', ['她叫小梅。鞋是我捡的，带子也是我扣的。'], [
+    { id: 'mei_surname', text: '我要记名字。她姓什么？', maxShenTrust: -20, nextNodeId: 'ACT3_SHEN_REGISTER' },
+    ...releaseMic,
+  ]),
+  shen(3, 'ACT3_SHEN_REGISTER', ['我只听人叫过她小梅。签领鞋袜那页，我填的是零四。']),
   chen(4, 'ACT4_FINAL_STANDOFF_CHEN', [
     '封她那道闸，小许。',
     '你领手机的半张票，还在我手里。',
@@ -287,19 +352,61 @@ const dialogueNodes: StoryDialogueNode[] = [
     { id: 'monthly', text: '下个月顾先生送谁？', requiresContradiction: 'monthly-bait', angerBurst: true, nextNodeId: 'ACT4_CHEN_MONTHLY' },
     { id: 'third_name', text: '派工单前两个人呢？', requiresContradiction: 'fresh-blood-trap', nextNodeId: 'ACT4_CHEN_ORDER' },
   ]),
-  chen(4, 'ACT4_CHEN_BARGAIN', ['你只用拉一道闸。你跟她沾亲吗？']),
-  chen(4, 'ACT4_CHEN_WATCH', ['表是他敲格栅敲碎的。最后那几下，我听着呢。']),
-  chen(4, 'ACT4_CHEN_SIGNATURE', ['右手压纸角，左手签周海。你也要一张？']),
-  chen(4, 'ACT4_CHEN_MONTHLY', ['录着呢？带给顾承安。山口铁柜第三格有他的底联。']),
-  chen(4, 'ACT4_CHEN_ORDER', ['赵师傅有辆车，王师傅有个儿子。你给谁留话？']),
+  chen(4, 'ACT4_CHEN_BARGAIN', ['你只用拉一道闸。你跟她沾亲吗？'], [
+    { id: 'yellow_hat', text: '床底下那顶黄帽子，你也叫他戴着去拉闸？', requiresEvidence: 'ITEM-HARDHAT', nextNodeId: 'ACT4_CHEN_HAT' },
+    { id: 'meal_money', text: '你记了王磊四十一小时。饭钱扣几顿？', requiresEvidence: 'DOC-EXP-LOG', nextNodeId: 'ACT4_CHEN_MEALS' },
+    ...releaseMic,
+  ]),
+  chen(4, 'ACT4_CHEN_HAT', ['他摘帽子总用两只手，怕把里头画的小车蹭掉。'], [
+    { id: 'wang_tape', text: '带子里，他最后叫的是谁？', requiresEvidence: 'CLUE-WANG-TAPE', nextNodeId: 'ACT4_CHEN_TAPE_END' },
+    ...releaseMic,
+  ]),
+  chen(4, 'ACT4_CHEN_TAPE_END', ['放到头也没用。他最后动了动嘴，隔着玻璃我没听见。']),
+  chen(4, 'ACT4_CHEN_MEALS', ['碗一摆就得记钱。第三顿，盖子都没揭。']),
+  chen(4, 'ACT4_CHEN_WATCH', ['表是他敲格栅敲碎的。最后那几下，我听着呢。'], [
+    { id: 'last_knock', text: '隔着格栅，也听得清？', nextNodeId: 'ACT4_CHEN_LAST_KNOCK' },
+    ...releaseMic,
+  ]),
+  chen(4, 'ACT4_CHEN_LAST_KNOCK', ['前头是表扣碰铁。后来他拿手掌拍，我得贴着门才听得见。']),
+  chen(4, 'ACT4_CHEN_SIGNATURE', ['右手压纸角，左手签周海。你也要一张？'], [
+    { id: 'wrong_name', text: '签错过自己的名字吗？', nextNodeId: 'ACT4_CHEN_ERASURE' },
+    ...releaseMic,
+  ]),
+  chen(4, 'ACT4_CHEN_ERASURE', ['拿刀片刮过一次。把那页对着灯举，薄的地方是个陈字。']),
+  chen(4, 'ACT4_CHEN_MONTHLY', ['录着呢？带给顾承安。山口铁柜第三格有他的底联。'], [
+    { id: 'your_copy', text: '你自己那一联呢？', nextNodeId: 'ACT4_CHEN_CARBON' },
+    ...releaseMic,
+  ]),
+  chen(4, 'ACT4_CHEN_CARBON', ['垫过烟缸。有个焦印，不碍着认名字。']),
+  chen(4, 'ACT4_CHEN_ORDER', ['赵师傅有辆车，王师傅有个儿子。你给谁留话？'], [
+    { id: 'write_home', text: '我留的号码，你记在哪儿？', nextNodeId: 'ACT4_CHEN_NUMBER' },
+    ...releaseMic,
+  ]),
+  chen(4, 'ACT4_CHEN_NUMBER', ['你念慢点。前两个人的号码还在，下面有个空行。']),
   shen(4, 'ACT4_FINAL_STANDOFF_SHEN', ['把听筒拿近点。我给你的头一张纸，哪句骗了你？'], [
     { id: 'promise', text: '封了北阁，你带我出去？', nextNodeId: 'ACT4_SHEN_PROMISE' },
     { id: 'purge', text: '看到自己的名字才怕了？', requiresEvidence: 'CLUE-2001-TAPE', nextNodeId: 'ACT4_SHEN_LIST' },
     { id: 'paid_guard', text: '十四张收据，你签了几张？', requiresContradiction: 'shen-blood-hands', shenTrustDelta: -25, angerBurst: true, nextNodeId: 'ACT4_SHEN_RECEIPT' },
   ]),
-  shen(4, 'ACT4_SHEN_PROMISE', ['算数。出了井口往雨里走，别回头找我。']),
+  shen(4, 'ACT4_SHEN_PROMISE', ['算数。出了井口往雨里走，别回头找我。'], [
+    { id: 'one_shoe', text: '相片里少了一只鞋。你见过另一只？', requiresEvidence: 'DOC-PHOTO', nextNodeId: 'ACT4_SHEN_SHOE' },
+    { id: 'burn_photo', text: '椅底刻着，你叫王磊烧什么？', requiresEvidence: 'DOC-SCRATCH', nextNodeId: 'ACT4_SHEN_ASH' },
+    { id: 'gu_promise', text: '你按下头一个手印时，顾承安怎么说的？', requiresEvidence: 'DOC-LEDGER', nextNodeId: 'ACT4_SHEN_REMITTANCE' },
+    ...releaseMic,
+  ]),
+  shen(4, 'ACT4_SHEN_SHOE', ['白布的，脚尖拿蓝线补过。扫地的时候我绕着它走。']),
+  shen(4, 'ACT4_SHEN_ASH', ['那张相片。他拿的是半截粉笔，我当他在摸火柴。']),
+  shen(4, 'ACT4_SHEN_REMITTANCE', ['他说钱给我妈捎去，开春就接我回家。'], [
+    { id: 'did_it_arrive', text: '你妈回过信吗？', nextNodeId: 'ACT4_SHEN_THUMB' },
+    ...releaseMic,
+  ]),
+  shen(4, 'ACT4_SHEN_THUMB', ['信一封没来。印泥倒换过两盒。']),
   shen(4, 'ACT4_SHEN_LIST', ['前头那些名字都是我念的。念到自己，我才喊。']),
-  shen(4, 'ACT4_SHEN_RECEIPT', ['十四张都是我签的。别跟小梅她妈提那双鞋。']),
+  shen(4, 'ACT4_SHEN_RECEIPT', ['十四张都是我签的。别跟小梅她妈提那双鞋。'], [
+    { id: 'keep_receipts', text: '那我带哪一张给她？', maxShenTrust: -20, nextNodeId: 'ACT4_SHEN_FOURTEENTH' },
+    ...releaseMic,
+  ]),
+  shen(4, 'ACT4_SHEN_FOURTEENTH', ['随你。最后一张的指印浅，我在裤缝上擦过手。']),
   chen(4, 'ACT4_SEALED_SHEN', [
     '勺柄都夹弯了，她推不开。',
     '听见泵响就往前走，我给你留了门。',
