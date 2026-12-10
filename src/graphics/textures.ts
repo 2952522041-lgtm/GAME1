@@ -639,6 +639,15 @@ function breathPrint(g: Ink, random: Random) {
       const dx = (random()-.5)*8.6;
       stroke(g,[[dx,-length+2],[dx+1,-length*.48],[dx+4,4+random()*11]],'rgba(0,0,0,.25)',.6);
     }
+    // The pad pushes moisture ahead of its wipe. Broken groups of beads
+    // pick out the pressure edge while the wiped channel stays clear.
+    g.globalCompositeOperation = 'source-over';
+    for (let j=0; j<18; j++) {
+      const a = 2.9 + random()*3.9, radius = .32 + random()**2*.83;
+      const bx = -1 + Math.cos(a)*(5.4+random()*1.8), by = -length + Math.sin(a)*(8.4+random()*2.8);
+      ellipse(g,bx,by,radius,radius*1.18,'rgba(96,125,124,.21)');
+      ellipse(g,bx-radius*.23,by-radius*.42,radius*.58,radius*.37,'rgba(221,235,226,.49)');
+    }
     g.restore();
   }
   g.globalCompositeOperation = 'source-atop';
@@ -659,9 +668,11 @@ export function createGlassCondensationHandprintTexture() {
       const dx=(x-490+eddy*19)/270, dy=(y-254+mottle*8+eddy*17)/134;
       const plume=clamp(1-dx*dx-dy*dy);
       const density=plume*plume*(.62+eddy*.26+mottle*.13);
+      // At the drying front the continuous film breaks into small islands.
+      const fringe=ramp(.025,.17,plume)*(1-ramp(.24,.54,plume))*ramp(.20,.74,dew+mottle*.24);
       const grain=random(), i=(y*w+x)*4;
-      a[i]=196+dew*10; a[i+1]=211+dew*9; a[i+2]=207+dew*8;
-      a[i+3]=255*density*(.75+grain*.24+ramp(.40,.81,dew)*.34);
+      a[i]=196+dew*10+fringe*12; a[i+1]=211+dew*9+fringe*12; a[i+2]=207+dew*8+fringe*10;
+      a[i+3]=255*(density*(.75+grain*.24+ramp(.40,.81,dew)*.34)+fringe*(.034+grain*grain*.12));
     }
     g.putImageData(film,0,0);
     g.save();
@@ -753,6 +764,21 @@ export function createSignageTexture(code:string, zhTitle:string, enTitle:string
         stroke(g,[[px,py],[px+1.1,py-.6],[px+2+r()*2,py+.7]],k%3?'#939583':'#ac683c',.7+r());
       }
       fastener(g,x,y,4.8,r);
+    }
+    // Runoff dries against the folded bottom lip. Chalk grains gather at the
+    // foot of each damp streak, below the lowest line of lettering.
+    for (let i=0; i<9; i++) {
+      const cx=48+r()*(w-96), base=h-12-r()*5;
+      softSpot(g,cx,base-2,15+r()*18,4,'rgba(22,36,31,.20)');
+      for (let j=0; j<6; j++) {
+        const x=cx+(r()+r()-1)*26, foot=base+r()*3, rise=4+r()**2*29, lean=(r()-.5)*3;
+        stroke(g,[[x+lean,foot-rise],[x-.7,foot-rise*.38],[x,foot]],'#182f2940',1.4+r()*2);
+        stroke(g,[[x+lean+1,foot-rise*.86],[x+.6,foot-3],[x+1.7,foot]],'#c0c3a735',.7+r());
+        for (let k=0; k<5; k++) {
+          const offset=(r()-.5)*7;
+          ellipse(g,x+offset,foot-.17*offset*offset+r()*2,.5+r()*1.4,.4+r()*.72,'#d2d0b450');
+        }
+      }
     }
     printGrain(g,w,h,.58);
     return g;
@@ -1589,13 +1615,13 @@ export function createCctvFeedTexture(camCode: string, roomName: string) {
 }
 
 function handwriting(g: Ink, lines: string[], x: number, y: number, w: number, h: number,
-                     maxSize: number, color: string, r: Random, hurried=false) {
+                     maxSize: number, color: string, r: Random, hurried=false, inkSpread=1) {
   const margin=Math.min(maxSize*.42,h*.12), jitter=hurried?.12:.047;
   const {rows,size,leading}=fitText(g,lines,w-2*margin,h-2*margin,maxSize,scriptFont);
   g.save();
   g.fillStyle=color;
   g.shadowColor=color;
-  g.shadowBlur=hurried ? 1.4 : .85;
+  g.shadowBlur=(hurried ? 1.4 : .85)*inkSpread;
   rows.forEach((row,i)=>{
     // Real handwritten lines never align to an identical pixel left-margin or uniform slope
     let pen=x+margin+(r()-.5)*margin*.65;
@@ -1611,12 +1637,13 @@ function handwriting(g: Ink, lines: string[], x: number, y: number, w: number, h
       g.translate(pen,gy);
       g.rotate((r()-.5)*(hurried?.20:.065));
       g.transform(sx, (r()-.5)*(hurried?.06:.02), skew, sy, 0, 0);
-      g.globalAlpha=.72+r()*.26;
+      const pressure=.72+r()*.26;
+      g.globalAlpha=1-(1-pressure)*inkSpread;
       g.fillText(glyph,0,0);
       // Subtle ballpoint/graphite double-pressure overstrike on hurried writing
       if (hurried && r()<.32) {
         g.globalAlpha=.28;
-        g.fillText(glyph,.7,-.5);
+        g.fillText(glyph,.7*inkSpread,-.5*inkSpread);
       }
       g.restore();
       pen+=advance;
@@ -1736,6 +1763,7 @@ function cardEnamel(g: Ink,w:number,h:number,back:boolean,detail:boolean) {
 function paperRecord(g: Ink, spec: DocumentSpec, side: ArtifactSide, r: Random) {
   const {width:w,height:h}=g.canvas, back=side==='back', lines=back?spec.backText:spec.frontText;
   const pump=spec.id==='DOC-PUMP-LOG';
+  const order=spec.id==='DOC-ORDER';
   if (pump) cardEnamel(g,w,h,back,false);
   else paperStock(g,w,h,false,back,spec.id);
   handlingMarks(g,w,h,spec,side,false);
@@ -1786,15 +1814,15 @@ function paperRecord(g: Ink, spec: DocumentSpec, side: ArtifactSide, r: Random) 
     }
     fingerPad(g,0,0,36,52,.07,'#471611d4',r); g.restore();
     g.save(); g.translate(78,back?148:118); g.rotate(back?.028:-.038);
-    handwriting(g,lines,0,0,w-162,bottom-180,46,'#24231e',r,true); g.restore();
+    handwriting(g,lines,0,0,w-162,bottom-180,46,'#24221d',r,true,.52); g.restore();
   } else if (spec.kind==='diary') {
     ruled(g,39,116,w-77,h-163,40,'#718b8d77');
     stroke(g,[[77,51],[77,h-33]],'#ae645b83',1.6);
-    print(g,back?'续页':spec.title,89,86,34,'#4d5557',scriptFont,'500',w-153);
-    handwriting(g,lines,96,138,w-155,bottom-145,37,'#384854',r);
+    print(g,back?'续页':spec.title,89,86,34,'#424b4d',scriptFont,'500',w-153);
+    handwriting(g,lines,96,138,w-155,bottom-145,38,'#2e3e4a',r,false,.60);
     for (let i=0; i<13; i++) softSpot(g,93+r()*29,202+r()*16,4+r()*14,1+r()*2,'#36445831',-.16);
   } else if (spec.kind==='medical') {
-    const red='#924c46', edge=54;
+    const red='#85433e', edge=54;
     print(g,'七号站职工医务室',edge,91,39,red,songFont,'700');
     print(g,back?'病历续页':spec.title,edge,154,back?39:46,red,songFont,'700',w-edge*2);
     print(g,'病案室留存联     '+spec.roomId,edge,195,23,red,songFont);
@@ -1807,7 +1835,7 @@ function paperRecord(g: Ink, spec: DocumentSpec, side: ArtifactSide, r: Random) 
       if (i<2) stroke(g,[[x-2,313],[x+7,321],[x+24,299]],'#3a4753',2.8);
     }
     ruled(g,edge,390,w-edge*2,bottom-382,43,'#b2756d8c');
-    handwriting(g,lines,edge+11,367,w-edge*2-20,bottom-368,30,'#364554',r);
+    handwriting(g,lines,edge+11,367,w-edge*2-20,bottom-368,32,'#2d3c49',r,false,.60);
     fingerPad(g,102,h-112,23,31,-.47,'#973b333e',r);
     seal(g,'职工医务室病案专用章',w-143,h-97,69,r);
   } else {
@@ -1820,16 +1848,16 @@ function paperRecord(g: Ink, spec: DocumentSpec, side: ArtifactSide, r: Random) 
     print(g,'登记号  '+spec.id+'      '+spec.roomId,62,262,21,'#5b6470',mono,'500',w-116);
     ruled(g,60,322,w-115,bottom-311,43,'#83867867');
     if (pump && back) handwriting(g,lines,66,282,w-128,bottom-283,35,'#3b4544',r);
-    else prose(g,lines,66,282,w-128,bottom-283,31,'#353c3a');
+    else prose(g,lines,66,282,w-128,bottom-283,order ? 34 : 31,order ? '#2a302e' : '#353c3a');
     archiveStamp(g,w-251,h-117,r);
-    if (!back && spec.id==='DOC-ORDER') seal(g,'清源托管',w-130,h*.64,65,r);
+    if (!back && order) seal(g,'清源托管',w-130,h*.64,65,r);
   }
   // Micro paper-fiber texture overlaid over ink so typography looks physically absorbed into paper stock
   g.save();
   g.fillStyle='rgba(218,205,176,.22)';
   for (let i=0; i<900; i++) g.fillRect(r()*w,r()*h,.7+r()*1.8,.6+r()*1.3);
   g.restore();
-  printGrain(g,w,h,.56);
+  printGrain(g,w,h,pump ? .56 : .39);
 }
 
 export const photoArea = { x:42, y:47, w:684, h:684, width:768, height:936 } as const;
