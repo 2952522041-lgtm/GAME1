@@ -214,6 +214,10 @@ export interface StalkerState {
   doorBangTimerSec: number;
   nextWaveSec?: number;
   peekingRoom?: RoomId | null;
+  /** Live patrol intent, reconstructed from the V2 pose, cue and clocks on load. */
+  investigateRoom?: Exclude<RoomId, 'COR-02' | 'ISO-06'> | null;
+  investigationPhase?: 'approach' | 'sweep' | 'back_out' | 'diverted' | null;
+  distractedWaveMs?: number | null;
 }
 
 export interface HorrorEvent {

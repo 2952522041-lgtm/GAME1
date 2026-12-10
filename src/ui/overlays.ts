@@ -5,7 +5,6 @@ import {
   DIALOGUES,
   DOCUMENTS,
   EVIDENCE_CATALOG,
-  ENDING_SCENES,
   HINT_TIERS,
   POWER_ZONE_LIST,
   TAPES,
@@ -13,6 +12,8 @@ import {
 import { InspectViewer } from '../graphics/inspectViewer';
 import { CctvScreen, type CctvSource, type MonitorState } from '../graphics/cctvScreen';
 import { CCTV_CHANNELS, CCTV_INPUTS, clampCctvPan, getCctvArchiveClip, stationClock, type CctvIndex } from '../systems/cctv';
+import { HELD_BREATH_DB } from '../systems/horrorDirector';
+import { getDynamicCharacterDossier, getEndingSceneForState, getTrustProfile, type ReactiveRoomCallout } from '../systems/trustEffects';
 import {
   canSealBoth,
   evaluateTapePlayback,
@@ -283,6 +284,14 @@ export class OverlayManager {
   private readonly modalLayer: HTMLDivElement;
   private readonly hideFrame: HTMLDivElement;
   private readonly hidePill: HTMLDivElement;
+  private readonly hideLocation = el('span', 'hide-location');
+  private readonly lungGauge = el('div', 'lung-gauge');
+  private readonly lungFill = el('span', 'lung-fill');
+  private readonly lungStatus = el('span', 'lung-status');
+  private readonly roomCallout = el('div', 'room-callout');
+  private readonly calloutSource = el('span', 'callout-source');
+  private readonly calloutText = el('span', 'callout-text');
+  private calloutTimer = 0;
   private readonly crankWrap: HTMLDivElement;
   private readonly crankFg: SVGCircleElement;
   private readonly crankLabel: HTMLDivElement;
@@ -328,7 +337,9 @@ export class OverlayManager {
   private hintsExpanded = false;
 
   private renderedDialogueKey = '';
+  private statusBadgeKey = '';
   private renderedModalKey = '';
+  private readonly caseScroll = new Map<string, { body: number; panes: number[] }>();
   private actBannerTimer = 0;
 
   constructor(container: HTMLElement, cb: OverlayCallbacks) {
@@ -381,7 +392,11 @@ export class OverlayManager {
     prompt.append(this.promptTitle, this.promptSub);
     this.reticleWrap.append(el('div', 'reticle-dot'), prompt);
 
-    this.hudLayer.append(tl, tr, bl, br, this.reticleWrap);
+    this.roomCallout.setAttribute('role', 'status');
+    this.roomCallout.setAttribute('aria-live', 'polite');
+    this.roomCallout.setAttribute('aria-atomic', 'true');
+    this.roomCallout.append(el('i', 'callout-mic'), this.calloutSource, this.calloutText);
+    this.hudLayer.append(tl, tr, bl, br, this.reticleWrap, this.roomCallout);
 
     this.actBanner = el('div', 'act-banner');
     this.actKicker = el('div', 'act-banner-kicker');
@@ -394,6 +409,14 @@ export class OverlayManager {
 
     this.hideFrame = el('div', 'hide-frame');
     this.hidePill = el('div', 'hide-pill');
+    const track = el('span', 'lung-track');
+    track.setAttribute('role', 'meter');
+    track.setAttribute('aria-label', '剩余气息');
+    track.setAttribute('aria-valuemin', '0');
+    track.setAttribute('aria-valuemax', '100');
+    track.append(this.lungFill);
+    this.lungGauge.append(this.lungStatus, track);
+    this.hidePill.append(this.hideLocation, el('span', 'hide-controls', '[鼠标] 轻微探视 · [按住 空格] 屏息 · [E / Esc] 离开藏身处'), this.lungGauge);
     this.hideFrame.append(this.hidePill);
 
     this.crankWrap = el('div', 'crank-ring-wrap');
@@ -435,16 +458,44 @@ export class OverlayManager {
     this.lastSettings = { ...settings };
   }
 
-  setHidingOverlay(style: 'locker' | 'bunk' | 'desk' | null, dangerNear: boolean, label?: string): void {
+  setHidingOverlay(style: 'locker' | 'bunk' | 'desk' | null, dangerNear: boolean, label?: string,
+    reserve = 1, holding = false, gasping = false): void {
     if (!style) {
       this.hideFrame.className = 'hide-frame';
       return;
     }
     this.hideFrame.className = `hide-frame is-active style-${style}`;
     this.hidePill.className = `hide-pill${dangerNear ? ' is-near' : ''}`;
-    this.hidePill.textContent = dangerNear
-      ? '屏住呼吸 · 外面有动静 · [E / C] 钻出掩体'
-      : `正在躲藏：${label ?? '暗处'} · 拖动/移动视角张望 · [E / C] 出来`;
+    this.hideLocation.textContent = dangerNear ? `${label ?? '暗处'} · 外面有动静` : label ?? '暗处';
+    this.lungGauge.hidden = !(dangerNear || holding || gasping || reserve < 0.99);
+    this.lungGauge.classList.toggle('is-low', reserve <= 0.28);
+    this.lungStatus.textContent = gasping ? '急吸' : holding ? (reserve <= 0.28 ? '快松手' : '屏息') : '呼吸';
+    const percent = Math.round(100 * reserve);
+    this.lungFill.style.transform = `scaleX(${reserve})`;
+    this.lungFill.parentElement!.setAttribute('aria-valuenow', String(percent));
+  }
+
+  clearRoomCallout(): void {
+    window.clearTimeout(this.calloutTimer);
+    this.roomCallout.classList.remove('is-live');
+  }
+
+  showRoomCallout(line: ReactiveRoomCallout): void {
+    window.clearTimeout(this.calloutTimer);
+    const whisper = line.channel === 'slot_whisper';
+    this.roomCallout.classList.toggle('is-whisper', whisper);
+    this.calloutSource.textContent = `${whisper ? '通风管' : '站内广播'} / ${line.speakerLabel}`;
+    this.calloutText.textContent = line.text;
+    this.roomCallout.classList.add('is-live');
+    this.calloutTimer = window.setTimeout(() => this.clearRoomCallout(), 5500);
+  }
+
+  resetFieldNotes(): void {
+    this.clearRoomCallout();
+    this.caseScroll.clear();
+    this.renderedModalKey = '';
+    this.caseTab = 'evidence';
+    this.pickA = this.pickB = null;
   }
 
   setCrankProgress(progress: number | null): void {
@@ -511,6 +562,7 @@ export class OverlayManager {
     this.root.hidden = false;
     this.cleanupTransientModal();
     this.activeOverlay = overlay;
+    if (overlay !== 'none') this.clearRoomCallout();
     this.lastState = state;
     if (overlay === 'inspect' && opts?.inspectTarget) {
       this.inspectTarget = opts.inspectTarget;
@@ -578,12 +630,14 @@ export class OverlayManager {
     state: GameState,
     target: InteractableDef | null,
     isCrouching: boolean,
-    opts?: { hidingLabel?: string | null; canCrankExit?: boolean },
+    opts?: { hidingLabel?: string | null; canCrankExit?: boolean; holdingBreath?: boolean },
   ): void {
     this.lastState = state;
     const showHud = this.activeOverlay === 'none' && state.started && state.ending === 'none';
     this.hudLayer.classList.toggle('is-hidden', !showHud);
     this.hudLayer.classList.toggle('has-dialogue', Boolean(showHud && state.activeDialogueId));
+    this.hideFrame.classList.toggle('with-dialogue', Boolean(showHud && state.activeDialogueId));
+    this.hideFrame.hidden = !showHud;
     this.renderDialogueDock(state);
 
     if (this.tapeWaveCanvas && this.activeOverlay === 'tape_deck') {
@@ -609,35 +663,32 @@ export class OverlayManager {
     if (state.flashlightMode === 'uv') this.hudBatFill.classList.add('is-uv');
     else if (pct <= 18) this.hudBatFill.classList.add('is-low');
 
-    const badges: string[] = [];
+    const badges: [string, string][] = [];
     if (state.horror.escapeAlarmActive) {
-      badges.push(`<span class="hud-status-badge is-danger">撤离警报 · 冲向东头 EXIT-00！</span>`);
+      badges.push(['danger', '撤离警报 · 冲向东头 EXIT-00！']);
     }
     if (state.horror.blackoutActive) {
-      badges.push(
-        `<span class="hud-status-badge is-danger">全站断电 · ${state.horror.stalker.alertReason || '有人进了走廊'}</span>`,
-      );
+      badges.push(['danger', `全站断电 · ${state.horror.stalker.alertReason || '有人进了走廊'}`]);
     } else if (state.horror.stalker.active) {
-      badges.push(
-        `<span class="hud-status-badge is-danger">${state.horror.stalker.alertReason || '主廊亮起一盏手提灯'}</span>`,
-      );
+      badges.push(['danger', state.horror.stalker.alertReason || '主廊亮起一盏手提灯']);
     } else if (isPowerOverloaded(state.zones)) {
-      badges.push(`<span class="hud-status-badge is-danger">柴油机剧烈过载 · 电压骤降！</span>`);
+      badges.push(['danger', '柴油机剧烈过载 · 电压骤降！']);
     }
     if (opts?.hidingLabel) {
-      badges.push(`<span class="hud-status-badge is-stealth">掩体潜伏 · 屏息熄灯</span>`);
+      badges.push(['stealth', `掩体潜伏 · ${opts.holdingBreath ? '屏息' : '熄灯'}`]);
     } else if (isCrouching && state.flashlightMode === 'off') {
-      badges.push(`<span class="hud-status-badge is-stealth">蹲伏熄灯 · 低暴露</span>`);
+      badges.push(['stealth', '蹲伏熄灯 · 低暴露']);
     }
     if (state.horror.injuries > 0) {
-      badges.push(`<span class="hud-status-badge is-warn">记录仪镜片裂损 · 已负伤</span>`);
+      badges.push(['warn', '记录仪镜片裂损 · 已负伤']);
     }
-    const badgeHtml = badges.join('');
-    if (this.hudStatusBadges.innerHTML !== badgeHtml) {
-      this.hudStatusBadges.innerHTML = badgeHtml;
+    const badgeKey = badges.join('|');
+    if (badgeKey !== this.statusBadgeKey) {
+      this.statusBadgeKey = badgeKey;
+      this.hudStatusBadges.replaceChildren(...badges.map(([tone, label]) => el('span', `hud-status-badge is-${tone}`, label)));
     }
 
-    const db = Math.round(state.horror.noiseDb);
+    const db = opts?.holdingBreath ? HELD_BREATH_DB : Math.round(state.horror.noiseDb);
     this.hudMicLabel.textContent = `收音 ${db} dB`;
     this.hudMicBars.classList.toggle('is-loud', db >= 65);
     const level = Math.max(0, Math.min(1, (db - 20) / 72));
@@ -690,6 +741,7 @@ export class OverlayManager {
     const choices = getAvailableDialogueChoices(state);
     const key = `${node.id}:${choices.map((c) => c.id).join(',')}`;
     if (this.renderedDialogueKey === key) return;
+    this.clearRoomCallout();
     this.renderedDialogueKey = key;
 
     this.dialogueMount.innerHTML = '';
@@ -755,10 +807,13 @@ export class OverlayManager {
         : this.activeOverlay
       : '';
     const sameView = open && nextKey === this.renderedModalKey;
-    const prevBodyScroll = sameView ? (this.modalLayer.querySelector<HTMLElement>('.modal-body')?.scrollTop ?? 0) : 0;
-    const prevPaneScrolls = sameView
-      ? Array.from(this.modalLayer.querySelectorAll<HTMLElement>('.case-pane')).map((n) => n.scrollTop)
-      : [];
+    const leavingCase = this.renderedModalKey.startsWith('case_board:');
+    let scroll;
+    if (sameView || leavingCase) {
+      scroll = { body: this.modalLayer.querySelector<HTMLElement>('.modal-body')?.scrollTop ?? 0,
+        panes: Array.from(this.modalLayer.querySelectorAll<HTMLElement>('.case-pane'), pane => pane.scrollTop) };
+      if (leavingCase) this.caseScroll.set(this.renderedModalKey, scroll);
+    }
 
     this.modalLayer.innerHTML = '';
     this.modalLayer.classList.toggle('is-open', open);
@@ -801,11 +856,12 @@ export class OverlayManager {
         break;
     }
 
-    if (sameView) {
+    const restore = this.caseScroll.get(nextKey) ?? (sameView ? scroll : undefined);
+    if (restore) {
       const nextBody = this.modalLayer.querySelector<HTMLElement>('.modal-body');
-      if (nextBody && prevBodyScroll > 0) nextBody.scrollTop = prevBodyScroll;
+      if (nextBody) nextBody.scrollTop = restore.body;
       const nextPanes = this.modalLayer.querySelectorAll<HTMLElement>('.case-pane');
-      prevPaneScrolls.forEach((top, i) => {
+      restore.panes.forEach((top, i) => {
         if (nextPanes[i] && top > 0) nextPanes[i].scrollTop = top;
       });
     }
@@ -846,6 +902,7 @@ export class OverlayManager {
       ['鼠标 / 拖拽', '转动视角（支持指针锁定或左键拖拽）'],
       ['F / U', '白光手电 / 365nm 紫外检漏灯'],
       ['E', '检视实物、钻入掩体躲藏、按住摇闸、操作设备'],
+      ['空格', '在藏身处按住屏息，松开换气'],
       ['Tab', '打开案件卷宗、人物档案与拆谎台'],
       ['1 - 5', '对讲机对话分支快速回应'],
       ['Esc', '关闭界面 / 暂停与音量设置'],
@@ -1438,14 +1495,21 @@ export class OverlayManager {
       );
 
       const grid = el('div', 'dossier-grid');
-      for (const person of CHARACTER_DOSSIERS) {
-        const card = el('div', 'dossier-card');
-        card.append(
-          el('h4', '', person.name),
-          el('div', 'dossier-role', `${person.role} · ${person.claimedStatus}`),
-          el('p', 'evidence-card-desc', person.knownTraits),
-          el('p', 'hud-meta', `细节印象：${person.portraitHint}`),
-        );
+      const profile = getTrustProfile(state);
+      for (const char of CHARACTER_DOSSIERS) {
+        const person = getDynamicCharacterDossier(state, char.id);
+        const card = el('article', 'dossier-card');
+        const head = el('div', 'dossier-head');
+        head.append(el('h4', '', person.name), el('span', 'dossier-role', person.role));
+        card.append(head, el('p', 'dossier-status', person.claimedStatus));
+        const remark = char.id === 'CHEN' ? profile.chenRemark : char.id === 'SHEN' ? profile.shenRemark : null;
+        if (person.knownTraits !== remark) card.append(el('p', 'evidence-card-desc', person.knownTraits));
+        card.append(el('p', 'dossier-detail', person.portraitHint));
+        if (remark) {
+          const stance = el('aside', 'dossier-stance');
+          stance.append(el('span', '', char.id === 'CHEN' ? profile.chenLabel : profile.shenLabel), el('p', '', remark));
+          card.append(stance);
+        }
         grid.append(card);
       }
       body.append(itemsBar, grid);
@@ -1762,9 +1826,9 @@ export class OverlayManager {
   }
 
   private renderEndingScreen(state: GameState): void {
-    if (state.ending === 'none') return;
+    const scene = getEndingSceneForState(state);
+    if (!scene || state.ending === 'none') return;
     const meta = ENDING_META[state.ending];
-    const scene = ENDING_SCENES[state.ending];
     const screen = el('div', 'ending-screen');
     const card = el('div', `ending-card ${meta.tone}`);
 
@@ -1774,7 +1838,7 @@ export class OverlayManager {
       el('h1', 'ending-title', scene.title),
     );
     for (const line of scene.lines) {
-      left.append(el('p', '', line));
+      left.append(el('p', line === scene.coda ? 'ending-coda' : '', line));
     }
 
     const right = el('div', 'ending-stats');
@@ -1816,6 +1880,7 @@ export class OverlayManager {
   dispose(): void {
     this.cleanupTransientModal();
     window.clearTimeout(this.actBannerTimer);
+    this.clearRoomCallout();
     for (const t of this.toasts) {
       window.clearTimeout(t.fadeTimer);
       window.clearTimeout(t.removeTimer);

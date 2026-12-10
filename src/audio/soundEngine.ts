@@ -391,6 +391,7 @@ export class SoundEngine {
   private heartAudible = false;
   private nextBreathAt = 0;
   private inhale = true;
+  private holdingBreath = false;
   private hideStyle?: 'locker' | 'bunk' | 'desk';
   private generator?: {
     motor: AudioBufferSourceNode; level: GainNode; wall: GainNode; muffle: BiquadFilterNode; emergencyHum: GainNode;
@@ -640,14 +641,14 @@ export class SoundEngine {
       ramp(body.heartLevel.gain, this.heartAudible ? 1 : 0, now, 0.012);
     }
     if (this.heartAudible && now >= this.nextBeatAt) {
-      const weight = 0.26 * Math.sqrt(pulse) * between(0.88, 1);
+      const weight = (this.holdingBreath ? 0.14 : 0.26) * Math.sqrt(pulse) * between(0.88, 1);
       this.tone(58, 0.16, weight, { output: body.heart, endHz: 36, attack: 0.023 });
       this.tone(48, 0.125, weight * between(0.48, 0.61),
         { output: body.heart, delay: 0.19, endHz: 32, attack: 0.016 });
       this.nextBeatAt = now + 60 / (62 + 54 * pulse) * between(0.96, 1.05);
     }
 
-    if (now < this.nextBreathAt) return;
+    if (this.holdingBreath || now < this.nextBreathAt) return;
     const [x, eye, z] = this.location;
     const stalker = horror.stalker;
     const inCover = this.hideStyle !== undefined || eye < 1.24;
@@ -928,6 +929,7 @@ export class SoundEngine {
     this.inhale = false;
     this.nextBreathAt = Math.max(this.nextBreathAt, now + seconds);
     ramp(breath.gain, 0, now, 0.025);
+    if (this.holdingBreath) return;
     breath.gain.setValueAtTime(0, this.nextBreathAt);
     breath.gain.linearRampToValueAtTime(1, this.nextBreathAt + 0.08);
   }
@@ -1025,6 +1027,8 @@ export class SoundEngine {
   setCinematicMix(mode: 'game' | 'ending' | 'debrief'): void {
     this.stopRainAmbience();
     this.stopSpeech();
+    this.holdingBreath = false;
+    this.hideStyle = undefined;
     const ctx = this.ctx;
     if (!ctx || !this.field) return;
     const now = ctx.currentTime;
@@ -1040,7 +1044,10 @@ export class SoundEngine {
       ramp(this.strings.roomReturn.gain, 0, now, .12);
     }
     if (mode === 'game') {
-      this.hideStyle = undefined;
+      if (this.body) {
+        ramp(this.body.breathLevel.gain, 1, now, .09);
+        ramp(this.body.heart.frequency, 98, now, .12);
+      }
       this.applyRoom(.08);
     } else if (this.body) ramp(this.body.level.gain, 0, now, .11);
     ramp(this.field.micFilter.frequency, Math.min(18000, ctx.sampleRate * .46), now, .09);
@@ -1179,7 +1186,7 @@ export class SoundEngine {
     this.tone(76, .24, .20, { at: EXIT, delay: .025, endHz: 41 });
   }
 
-  playHideEnter(style: 'locker' | 'bunk' | 'desk'): void {
+  playHideEnter(style: 'locker' | 'bunk' | 'desk' = 'desk'): void {
     this.hideStyle = style;
     if (!this.isUnlocked()) return;
     const at = scatter(this.location, 0.29, 0.11);
@@ -1193,18 +1200,50 @@ export class SoundEngine {
       this.tone(bunk ? 172 : 99, bunk ? 0.39 : 0.21, 0.084,
         { at, delay: 0.15, shape: 'triangle', attack: 0.064, endHz: bunk ? 131 : 71 });
     }
-    this.holdBreath(between(1.35, 1.81));
-    this.breathStroke(true, between(0.22, 0.32), 0.25, { output: this.body!.level, delay: 0.13 });
+    this.burst(420, 0.22, 0.06, { output: this.body!.level, attack: 0.05, endHz: 250, delay: 0.07 });
   }
 
-  playHideExit(): void {
+  playHideExit(silent = false): void {
     const locker = this.hideStyle === 'locker';
     this.hideStyle = undefined;
-    if (!this.isUnlocked()) return;
+    if (silent || !this.isUnlocked()) return;
     const at = scatter(this.location, 0.25);
     this.burst(between(510, 810), between(0.21, 0.34), 0.19, { at, attack: 0.058, endHz: 340 });
     if (locker) this.steelHit(at, 0.052, 0.13, 286, 0.083);
     else this.burst(410, 0.14, 0.13, { at, delay: 0.12, endHz: 260 });
+  }
+
+  playBreathHoldStart(): void {
+    this.holdingBreath = true;
+    if (!this.body || !this.isUnlocked()) return;
+    const now = this.body.level.context.currentTime;
+    ramp(this.body.breathLevel.gain, 0, now, 0.055);
+    ramp(this.body.heart.frequency, 63, now, 0.16);
+    this.breathStroke(true, 0.16, 0.075, { output: this.body.level });
+    this.burst(360, 0.08, 0.034, { output: this.body.level, endHz: 210, delay: 0.12 });
+  }
+
+  playBreathRelease(): void {
+    this.holdingBreath = false;
+    if (!this.body || !this.isUnlocked()) return;
+    const now = this.body.level.context.currentTime;
+    ramp(this.body.breathLevel.gain, 1, now, 0.12);
+    ramp(this.body.heart.frequency, 98, now, 0.18);
+    this.breathStroke(false, 0.46, 0.105, { output: this.body.level });
+    this.inhale = true;
+    this.nextBreathAt = now + 0.75;
+  }
+
+  playBreathGasp(): void {
+    this.holdingBreath = false;
+    if (!this.body || !this.isUnlocked()) return;
+    const output = this.body.level, now = output.context.currentTime;
+    ramp(this.body.breathLevel.gain, 1, now, 0.12);
+    ramp(this.body.heart.frequency, 98, now, 0.09);
+    this.burst(980, 0.32, 0.37, { output, attack: 0.027, hold: 0.046, endHz: 1630 });
+    this.breathStroke(true, 0.44, 0.23, { output, delay: 0.11 });
+    this.inhale = false;
+    this.nextBreathAt = now + 0.72;
   }
   playBulkheadSeal(choice: BulkheadChoice): void {
     if (choice === 'none') return;
@@ -1277,7 +1316,19 @@ export class SoundEngine {
     }
   }
 
-  playIntercomStart(channel: IntercomChannel): void {
+  playIntercomStart(channel: IntercomChannel, brief = false): void {
+    if (brief) {
+      if (channel === 'pa_intercom') {
+        const at = PA[this.room];
+        this.burst(1980, 0.16, 0.21, { at, attack: 0.014, endHz: 760 });
+        this.tone(190, 0.055, 0.06, { at, endHz: 99 });
+      } else {
+        // Air reaches the isolation-side vent even with the handset off-hook.
+        const at: Point = this.room === 'ISO-06' ? [4.58, 1.72, -9.8] : SLOT;
+        this.breathStroke(false, 0.55, 0.19, { at });
+      }
+      return;
+    }
     this.stopSpeech();
     const at = this.intercomAt = channel === 'pa_intercom' ? PA[this.room] : channel === 'duct_handset' ? HANDSET : SLOT;
     if (channel === 'slot_whisper') { this.paperSlide(at, 0.66); return; }

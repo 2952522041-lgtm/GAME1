@@ -22,6 +22,9 @@ export class BodycamOverlay {
   private readonly ctx: CanvasRenderingContext2D;
   private readonly grainTiles: HTMLCanvasElement[] = [];
   private readonly lensMask = document.createElement('canvas');
+  private readonly breathMask = document.createElement('canvas');
+  private breathFocus = 0;
+  private lastFocusTime = 0;
   private readonly crackMask = document.createElement('canvas');
   private readonly defocus = document.createElement('canvas');
   private readonly created: boolean;
@@ -129,6 +132,16 @@ export class BodycamOverlay {
     g.strokeStyle = 'rgba(72, 118, 128, 0.08)';
     g.lineWidth = Math.max(2, w * 0.006);
     g.strokeRect(0, 0, w, h);
+
+    this.breathMask.width = w;
+    this.breathMask.height = h;
+    const cold = this.breathMask.getContext('2d')!;
+    const focus = cold.createRadialGradient(cx, cy, Math.min(w, h) * 0.22, cx, cy, outerR);
+    focus.addColorStop(0, 'rgba(12,27,34,0)');
+    focus.addColorStop(0.57, 'rgba(12,27,34,0.13)');
+    focus.addColorStop(1, 'rgba(7,19,27,0.67)');
+    cold.fillStyle = focus;
+    cold.fillRect(0, 0, w, h);
   }
 
   private bakeCrackMask(w: number, h: number): void {
@@ -192,6 +205,7 @@ export class BodycamOverlay {
     >,
     frame: EndingFrame | null,
     nowSec: number,
+    holdingBreath = false,
   ): void {
     if (this.disposed) return;
     const g = this.ctx;
@@ -201,6 +215,15 @@ export class BodycamOverlay {
 
     // 1. Base optical vignette + subtle CMOS scanlines
     g.drawImage(this.lensMask, 0, 0);
+    if (frame) this.breathFocus = 0;
+    else this.breathFocus = THREE.MathUtils.damp(this.breathFocus, holdingBreath ? 1 : 0, 7,
+      Math.min(0.1, Math.max(0, nowSec - this.lastFocusTime)));
+    this.lastFocusTime = nowSec;
+    if (this.breathFocus > 0.01) {
+      g.globalAlpha = this.breathFocus;
+      g.drawImage(this.breathMask, 0, 0);
+      g.globalAlpha = 1;
+    }
 
     // 2. Low-light sensor grain (refreshes at ~24fps film cadence for authentic bodycam feel)
     if (nowSec - this.lastGrainSwitch > 0.042) {
@@ -223,7 +246,7 @@ export class BodycamOverlay {
     }
 
     // 3. Adrenaline heartbeat & dread periphery darkening
-    const beat = Math.max(0, horror.heartbeatIntensity);
+    const beat = Math.max(0, horror.heartbeatIntensity) * (1 - 0.48 * this.breathFocus);
     if (!frame && (beat > 0.08 || horror.injuries > 0)) {
       const pulse = Math.pow(Math.max(0, Math.sin(nowSec * (4.4 + beat * 4.2))), 4);
       const redAlpha = Math.min(0.55, beat * 0.22 * (0.4 + 0.6 * pulse) + (horror.injuries > 0 ? 0.16 + 0.1 * pulse : 0));

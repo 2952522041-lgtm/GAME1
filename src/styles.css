@@ -92,6 +92,7 @@ canvas.webgl-stage {
 .hud-layer {
   position: fixed;
   inset: 0;
+  z-index: 13;
   pointer-events: none;
   transition: opacity 280ms ease;
 }
@@ -396,6 +397,43 @@ canvas.webgl-stage {
 .toast-item.tone-green { border-left-color: var(--phosphor); color: #c9f2da; }
 .toast-item.is-fading { opacity: 0; transform: translateY(-6px); }
 
+.room-callout {
+  --mic-color: #d59b67;
+  position: absolute;
+  top: clamp(18px, 3.2vh, 34px);
+  left: 50%;
+  width: max-content;
+  max-width: min(40vw, 500px);
+  display: grid;
+  grid-template-columns: 6px 1fr;
+  gap: 2px 10px;
+  align-items: center;
+  padding: 7px 15px 9px 12px;
+  background: rgba(8, 12, 13, 0.89);
+  border-left: 2px solid var(--mic-color);
+  font-family: var(--font-mono);
+  opacity: 0;
+  visibility: hidden;
+  transform: translate(-50%, -3px);
+  transition: opacity 260ms, transform 260ms, visibility 260ms;
+  pointer-events: none;
+}
+.room-callout.is-live { opacity: 1; visibility: visible; transform: translate(-50%, 0); }
+.room-callout.is-whisper { --mic-color: #96abb2; }
+.callout-mic { width: 6px; height: 6px; border-radius: 50%; background: var(--mic-color); }
+.is-live .callout-mic { animation: micSignal 1.6s ease-in-out infinite alternate; }
+.is-whisper .callout-mic { animation: none; }
+.callout-source { color: var(--mic-color); font-size: 10px; letter-spacing: 0.12em; }
+.callout-text { grid-column: 2; color: #e1ddd4; font-size: 13px; line-height: 1.55; }
+@keyframes micSignal { to { opacity: 0.48; } }
+@media (max-width: 900px) {
+  .room-callout { top: auto; bottom: 19vh; max-width: calc(100vw - 32px); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .room-callout { transition: none; }
+  .is-live .callout-mic { animation: none; }
+}
+
 /* ---------- Live Intercom / Handset Dialogue Theater (Slim Walk-While-Listening) ---------- */
 .dialogue-dock {
   position: fixed;
@@ -453,23 +491,28 @@ canvas.webgl-stage {
   left: 50%;
   bottom: clamp(58px, 8.5vh, 86px);
   transform: translateX(-50%);
+  width: max-content;
   max-width: calc(100vw - 32px);
   text-align: center;
-  padding: 8px 18px;
-  background: rgba(6, 9, 11, 0.88);
-  border: 1px solid rgba(111, 201, 150, 0.45);
+  padding: 8px 15px;
+  background: rgba(6, 9, 11, 0.85);
+  border-top: 1px solid #586462;
   font-family: var(--font-mono);
   font-size: 12px;
-  letter-spacing: 0.12em;
-  color: var(--phosphor);
+  letter-spacing: 0.035em;
+  color: #d5d9d3;
   text-shadow: 0 1px 6px rgba(0, 0, 0, 0.95);
 }
-.hide-pill.is-near {
-  border-color: rgba(194, 57, 50, 0.75);
-  color: #ffb8b3;
-  background: rgba(28, 7, 8, 0.9);
-  animation: dangerPulse 0.8s infinite ease-in-out;
-}
+.hide-location { display: block; color: #a4b5af; font-size: 10px; margin-bottom: 2px; }
+.hide-pill.is-near { border-color: #ad825d; }
+.hide-pill.is-near .hide-location { color: #e4c3a1; }
+.hide-frame.with-dialogue .hide-pill { bottom: auto; top: 29vh; }
+.lung-gauge { display: flex; justify-content: center; align-items: center; gap: 8px; margin-top: 5px; color: #acc1c0; }
+.lung-gauge[hidden] { display: none; }
+.lung-gauge.is-low { color: #e7c38b; }
+.lung-status { min-width: 3em; font-size: 10px; }
+.lung-track { display: block; width: 90px; height: 3px; background: #3a403f; }
+.lung-fill { display: block; height: 100%; background: currentColor; transform-origin: left; }
 
 /* ---------- Hold [E] Exit Wheel Crank Ring ---------- */
 .crank-ring-wrap {
@@ -1429,16 +1472,20 @@ canvas.webgl-stage {
 
 .dossier-grid {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(270px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(270px, 100%), 1fr));
   gap: 12px;
 }
 .dossier-card {
   padding: 14px 16px;
   background: var(--bg-card);
   border: 1px solid var(--border-iron);
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
 }
+.dossier-head { display: flex; flex-wrap: wrap; gap: 4px 10px; align-items: baseline; }
 .dossier-card h4 {
-  margin: 0 0 4px;
+  margin: 0;
   font-family: var(--font-serif);
   font-size: 16px;
   font-weight: 400;
@@ -1448,8 +1495,13 @@ canvas.webgl-stage {
   font-family: var(--font-mono);
   font-size: 11px;
   color: var(--rust-amber);
-  margin-bottom: 8px;
 }
+.dossier-card p { margin: 0; line-height: 1.65; }
+.dossier-status { color: var(--ink-bone); font-size: 13px; }
+.dossier-detail { color: var(--ink-dim); font-size: 12px; }
+.dossier-stance { margin-top: auto; padding-top: 9px; border-top: 1px solid var(--border-iron); }
+.dossier-stance span { font: 11px var(--font-mono); color: #ceae84; letter-spacing: 0.09em; }
+.dossier-stance p { color: #d6cbb8; font-family: var(--font-serif); }
 
 .notes-area {
   width: 100%;
@@ -1496,6 +1548,7 @@ canvas.webgl-stage {
   background: rgba(8, 10, 12, 0.94);
   border: 1px solid var(--border-strong);
   box-shadow: var(--shadow-deep);
+  margin-block: auto;
 }
 .ending-kicker {
   font-family: var(--font-mono);
@@ -1520,6 +1573,7 @@ canvas.webgl-stage {
   line-height: 1.88;
   color: #d5d0c4;
 }
+.ending-story .ending-coda { padding-top: 12px; margin-bottom: 0; border-top: 1px solid var(--border-iron); color: #e4d4bc; }
 .ending-stats {
   display: flex;
   flex-direction: column;

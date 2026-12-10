@@ -9,6 +9,7 @@ import { FpsController, type TargetedInteractable } from '../player/fpsControlle
 import { cctvInterruption, cctvObservation } from '../systems/cctv';
 import { stepHorrorDirector } from '../systems/horrorDirector';
 import { clearGameState, hasSavedGame, loadGameState, saveGameState } from '../systems/saveSystem';
+import { getReactiveRoomCallout } from '../systems/trustEffects';
 import {
   applyTapeDecode,
   attemptExitEscape,
@@ -48,6 +49,41 @@ import type {
 import { OverlayManager, type InspectTarget, type UserSettings } from '../ui/overlays';
 
 const SETTINGS_KEY = 'station_sub07_v2_settings';
+
+/** The reserve follows the player between hiding places. Releasing Space rearms
+ * it after a gasp, so a held or repeating key cannot produce a chain of gasps. */
+export class HidingBreath {
+  reserve = 1;
+  holding = false;
+  gaspSec = 0;
+  private needsRelease = false;
+
+  step(pressed: boolean, dt: number): 'hold' | 'release' | 'gasp' | null {
+    if (!pressed) this.needsRelease = false;
+    if (this.gaspSec > 0) {
+      const spent = Math.min(dt, this.gaspSec);
+      this.gaspSec = Math.max(0, this.gaspSec - spent);
+      dt -= spent;
+    }
+    const wasHolding = this.holding;
+    this.holding = pressed && !this.needsRelease && this.gaspSec === 0 && (wasHolding || this.reserve >= 0.2);
+    if (this.holding) {
+      const pastEmpty = dt - this.reserve * 7.5;
+      if (pastEmpty >= -1e-8) {
+        this.reserve = Math.min(1, Math.max(0, pastEmpty - 0.6) / 4.5);
+        this.holding = false;
+        this.needsRelease = true;
+        this.gaspSec = Math.max(0, 0.6 - Math.max(0, pastEmpty));
+        return 'gasp';
+      }
+      this.reserve -= dt / 7.5;
+    } else {
+      this.reserve = Math.min(1, this.reserve + dt / 4.5);
+    }
+    if (this.holding !== wasHolding) return this.holding ? 'hold' : 'release';
+    return null;
+  }
+}
 
 interface EndingSequence {
   ending: CinematicEnding;
@@ -92,6 +128,10 @@ export class GameApp {
   private lastFrameMs = 0;
   private disposed = false;
   private hidingSpot: HidingSpotPose | null = null;
+  private lungs = new HidingBreath();
+  private breathKeyDown = false;
+  private readonly heardCalloutIds = new Set<string>();
+  private roomCalloutPending = true;
   private hideLerp = 0;
   private readonly hideFromPos = new THREE.Vector3();
   private readonly hideInsideVec = new THREE.Vector3();
@@ -138,8 +178,7 @@ export class GameApp {
       onContinue: () => this.continueSavedInvestigation(),
       onResume: () => this.resumeGameplay(),
       onSave: () => {
-        const ok = saveGameState(this.state);
-        this.ui.setHasSave(hasSavedGame());
+        const ok = this.persist();
         this.ui.toast(ok ? '已保存当前调查进度。' : '存档失败，浏览器存储受限。', ok ? 'green' : 'amber');
       },
       onReset: () => {
@@ -278,17 +317,20 @@ export class GameApp {
 
     window.addEventListener('keyup', (e) => {
       if (e.code === 'KeyE') { this.eHeld = false; this.releaseCrank(); }
+      if (e.code === 'Space') this.releaseBreath();
       this.ui.handleCctvKey(e.code, false);
     }, opts);
 
     window.addEventListener('blur', () => {
       this.eHeld = false;
+      this.releaseBreath();
       this.releaseCrank();
       this.ui.stopCctvPan();
       this.hideDragPoint = null;
     }, opts);
     document.addEventListener('visibilitychange', () => {
       this.lastFrameMs=performance.now();
+      if (document.hidden) this.releaseBreath();
     }, opts);
 
     window.addEventListener('keydown', (e) => {
@@ -305,7 +347,8 @@ export class GameApp {
         if (this.ui.current === 'title' || this.ui.current === 'ending' || this.endingSeq) return;
         e.preventDefault();
         if (this.ui.current === 'none') {
-          this.openOverlay('pause');
+          if (this.hidingSpot) this.exitHidingSpot();
+          else if (!e.repeat) this.openOverlay('pause');
         } else if (this.ui.current === 'pause') {
           this.resumeGameplay();
         } else {
@@ -340,6 +383,11 @@ export class GameApp {
           return;
         }
         if (this.hidingSpot) {
+          if (e.code === 'Space') {
+            e.preventDefault();
+            if (!e.repeat) this.breathKeyDown = true;
+            return;
+          }
           if ((e.code === 'KeyE' || e.code === 'KeyC') && !e.repeat) {
             e.preventDefault();
             this.exitHidingSpot();
@@ -372,6 +420,8 @@ export class GameApp {
         startNew: () => this.startNewInvestigation(),
         teleport: (pos: [number, number, number], yaw = 0, pitch = 0) => {
           this.player.setPose(pos, yaw, pitch);
+          this.roomCalloutPending = true;
+          this.ui.clearRoomCallout();
           this.state = {
             ...this.state,
             playerPos: [...pos],
@@ -392,6 +442,7 @@ export class GameApp {
     void this.sound.unlock().catch(() => {});
     this.endingSeq = null;
     this.hidingSpot = null;
+    this.resetRunFeedback();
     this.hideDragPoint = null;
     this.eHeld = false;
     this.exitCrankProgress = 0;
@@ -420,6 +471,7 @@ export class GameApp {
     void this.sound.unlock().catch(() => {});
     this.endingSeq = null;
     this.hidingSpot = null;
+    this.resetRunFeedback();
     this.hideDragPoint = null;
     this.eHeld = false;
     this.exitCrankProgress = 0;
@@ -427,6 +479,7 @@ export class GameApp {
     this.ui.setCrankProgress(null);
     this.lastSpokenDialogueId = saved.activeDialogueId;
     this.state = { ...saved, started: true };
+    this.lastSaveAt = saved.elapsedSec;
     this.lastActBanner = this.state.act;
     this.player.setPose(this.state.playerPos, this.state.playerYaw, this.state.playerPitch);
     this.player.setFlashlightMode(this.state.flashlightMode);
@@ -461,6 +514,8 @@ export class GameApp {
     }
     this.eHeld = false;
     this.releaseCrank();
+    this.releaseBreath();
+    this.roomCalloutPending = true;
     this.ui.show(overlay, this.state);
     this.player.setEnabled(
       overlay === 'none' && !this.hidingSpot && this.state.started && !this.endingSeq && this.state.ending === 'none',
@@ -522,7 +577,7 @@ export class GameApp {
     }
   }
 
-  private persist(): void {
+  private persist(): boolean {
     const pose = this.player.getPose();
     const safePos: [number, number, number] = this.hidingSpot
       ? [...this.hidingSpot.exitPos]
@@ -535,9 +590,41 @@ export class GameApp {
       flashlightMode: this.player.flashlightMode,
       battery: this.player.battery,
     };
-    saveGameState(this.state);
-    this.ui.setHasSave(true);
+    const saved = saveGameState(this.state);
+    this.ui.setHasSave(saved || hasSavedGame());
     this.lastSaveAt = this.state.elapsedSec;
+    this.roomCalloutPending = true;
+    return saved;
+  }
+
+  private resetRunFeedback(): void {
+    this.breathKeyDown = false;
+    this.lungs = new HidingBreath();
+    this.heardCalloutIds.clear();
+    this.roomCalloutPending = true;
+    this.ui.resetFieldNotes();
+  }
+
+  private deliverRoomCallout(): void {
+    if (!this.roomCalloutPending || this.ui.current !== 'none') return;
+    this.roomCalloutPending = false;
+    const line = getReactiveRoomCallout(this.state, this.state.currentRoom, [...this.heardCalloutIds]);
+    if (!line) return;
+    this.heardCalloutIds.add(line.id);
+    this.ui.showRoomCallout(line);
+    this.sound.playIntercomStart(line.channel, true);
+  }
+
+  private updateBreath(dt: number): void {
+    const cue = this.lungs.step(this.breathKeyDown && this.hidingSpot !== null, dt);
+    if (cue === 'hold') this.sound.playBreathHoldStart();
+    if (cue === 'release') this.sound.playBreathRelease();
+    if (cue === 'gasp') this.sound.playBreathGasp();
+  }
+
+  private releaseBreath(): void {
+    this.breathKeyDown = false;
+    this.updateBreath(0);
   }
 
   private canCrankExitDoor(): boolean {
@@ -597,6 +684,7 @@ export class GameApp {
   private exitHidingSpot(silent = false): void {
     const spot = this.hidingSpot;
     if (!spot) return;
+    this.releaseBreath();
     this.hidingSpot = null;
     this.hideDragPoint = null;
     this.ui.setHidingOverlay(null, false);
@@ -604,9 +692,7 @@ export class GameApp {
     if (this.ui.current === 'none' && !this.endingSeq && this.state.ending === 'none') {
       this.player.setEnabled(true);
     }
-    if (!silent) {
-      this.sound.playHideExit();
-    }
+    this.sound.playHideExit(silent);
   }
 
   private announceAutoDeductions(prevSolved: readonly string[]): void {
@@ -1031,6 +1117,7 @@ export class GameApp {
   }
 
   private beginEndingSequence(ending: CinematicEnding): void {
+    this.ui.clearRoomCallout();
     this.exitHidingSpot(true);
     this.eHeld = false;
     this.cranking = false;
@@ -1134,6 +1221,7 @@ export class GameApp {
     let roomId = this.state.currentRoom;
     let hiding = false;
 
+    if (this.ui.current === 'none' && !document.hidden) this.updateBreath(dt);
     if (this.hidingSpot) {
       this.hideLerp = Math.min(1, this.hideLerp + dt * 5.2);
       const ease = 1 - (1 - this.hideLerp) ** 3;
@@ -1144,7 +1232,7 @@ export class GameApp {
       );
       this.camera.position.lerpVectors(this.hideFromPos, this.hideInsideVec, ease);
       const breath = Math.sin(nowSec * (1.8 + this.state.horror.heartbeatIntensity * 2.2)) * 0.004;
-      this.camera.position.y += breath;
+      this.camera.position.y += breath * (this.lungs.holding ? 0.23 : 1);
       this.camera.rotation.set(
         this.hidePeekPitch,
         this.hidingSpot.insideYaw + this.hidePeekYaw,
@@ -1157,11 +1245,6 @@ export class GameApp {
       isCrouching = true;
       roomId = this.hidingSpot.roomId;
       hiding = true;
-      this.ui.setHidingOverlay(
-        this.hidingSpot.style,
-        this.state.horror.stalker.active || (this.state.horror.dormRattleSec ?? 0) > 0,
-        this.hidingSpot.label,
-      );
     } else {
       const motion = this.player.update(
         dt,
@@ -1187,6 +1270,7 @@ export class GameApp {
     const watching = this.ui.current === 'cctv_monitor';
     if ((this.ui.current === 'none' || (watching && !this.interruptCctvIfUnsafe())) && this.state.ending === 'none') {
       const prevInjuries = this.state.horror.injuries;
+      const prev = this.state;
       const result = stepHorrorDirector(
         this.state,
         watching ? cctvObservation(activePos, activeForward, this.ui.watchingCctvGlass) : {
@@ -1199,6 +1283,9 @@ export class GameApp {
           playerForward: activeForward,
           lookingAtObservationGlass: lookingGlass,
           inHidingSpot: hiding,
+          holdingBreath: this.lungs.holding,
+          breathGasp: this.lungs.gaspSec > 0,
+          sightBlocked: this.world.sightBlocked,
         },
         dt,
       );
@@ -1207,16 +1294,22 @@ export class GameApp {
         battery: this.player.battery,
       };
       if (watching) this.interruptCctvIfUnsafe();
+      if (prev.currentRoom !== this.state.currentRoom || prev.activeDialogueId !== this.state.activeDialogueId
+        || prev.act !== this.state.act || prev.horror.stalker.active !== this.state.horror.stalker.active) {
+        this.roomCalloutPending = true;
+        this.ui.clearRoomCallout();
+      }
 
       // Sync knockback position if stalker just grabbed & injured player
       if (this.state.horror.injuries > prevInjuries) {
-        if (this.hidingSpot) this.exitHidingSpot(true);
+        const shelter = this.hidingSpot;
+        if (shelter) this.exitHidingSpot(true);
         if (this.state.ending === 'bad_killed_underground') {
           this.persist();
           this.beginEndingSequence('bad_killed_underground');
         } else {
           const pose = this.player.getPose();
-          this.player.setPose(this.state.playerPos, pose.yaw, pose.pitch);
+          this.player.setPose(shelter?.exitPos ?? this.state.playerPos, pose.yaw, pose.pitch);
           this.ui.toast('你被陈默抓伤了！镜片开裂——立刻熄灯躲进掩体，再被抓到就完了！', 'crimson');
         }
       }
@@ -1266,6 +1359,7 @@ export class GameApp {
     if(this.endingSeq) {this.renderEnding(0,nowSec);return;}
 
     this.sound.updateListener(activePos, activeForward, this.camera.up);
+    this.deliverRoomCallout();
     this.sound.updateAmbience(this.state.zones, this.state.horror, dt);
     this.world.updatePowerVisuals(
       this.state.zones,
@@ -1291,10 +1385,17 @@ export class GameApp {
       this.ui.updateCctvMonitor(this.state, dt, nowSec);
     } else {
       this.renderer.render(this.scene, this.camera);
-      this.bodycam.update(this.state.horror, null, nowSec);
+      this.bodycam.update(this.state.horror, null, nowSec, this.lungs.holding);
+    }
+    if (this.hidingSpot) {
+      const s = this.state.horror.stalker;
+      const near = s.active && Math.hypot(s.position[0] - activePos.x, s.position[2] - activePos.z) < 7;
+      this.ui.setHidingOverlay(this.hidingSpot.style, near || (this.state.horror.dormRattleSec ?? 0) > 0,
+        this.hidingSpot.label, this.lungs.reserve, this.lungs.holding, this.lungs.gaspSec > 0);
     }
     this.ui.updateHud(this.state, this.target?.def ?? null, isCrouching, {
       hidingLabel: this.hidingSpot?.label ?? null,
+      holdingBreath: this.lungs.holding,
       canCrankExit: this.canCrankExitDoor(),
     });
   };

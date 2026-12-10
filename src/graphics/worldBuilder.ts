@@ -4,6 +4,7 @@ import { Reflector } from 'three/addons/objects/Reflector.js';
 import { DOCUMENTS, POWER_ZONE_LIST, TAPES } from '../data/storyData';
 import { CCTV_CHANNELS, CCTV_HEIGHT, CCTV_WIDTH, clampCctvPan, type CctvClip } from '../systems/cctv';
 import { HORROR_TIMING } from '../systems/storyEngine';
+import { getInvestigationRoom, nextPatrolWaypoint, SEARCH_ROUTES, WORK_LAMP_HALF_ANGLE } from '../systems/horrorDirector';
 import type {
   BulkheadChoice, DocumentId, FlashlightMode, HorrorState, InteractableDef, KeyItemId,
   PowerZoneId, RoomId, TapeId,
@@ -60,6 +61,7 @@ export interface BunkerWorld {
   consumeLoftAudioCues(): ('open' | 'breach' | 'close')[];
   resetTransientVisuals(): void;
   getRoomAt(x: number, z: number): RoomId;
+  sightBlocked(from: XYZ, to: XYZ): boolean;
   getHidingSpotPose(id: string): HidingSpotPose | null;
   isLookingAtObservationGlass(playerPos: THREE.Vector3, playerForward: THREE.Vector3): boolean;
   isPlayerInHidingSpot(playerPos: THREE.Vector3, roomId: RoomId, isCrouching: boolean): boolean;
@@ -94,9 +96,10 @@ const itemLabels: Record<ItemId, string> = {
 };
 const { clamp, damp, smoothstep } = THREE.MathUtils;
 const halfPi = Math.PI / 2, tau = 2 * Math.PI;
-const doorways: Record<RoomId, [number, number]> = {
-  'CR-01':[5,0], 'PWR-03':[7.8,2.2], 'DOR-04':[14,2.2], 'ARC-05':[7.8,-2.2],
-  'DUCT-07':[14,-2.2], 'ISO-06':[5,-10], 'COR-02':[19,0],
+const doorways: Record<RoomId, readonly [number, number]> = {
+  'CR-01':SEARCH_ROUTES['CR-01'].door, 'PWR-03':SEARCH_ROUTES['PWR-03'].door,
+  'DOR-04':SEARCH_ROUTES['DOR-04'].door, 'ARC-05':SEARCH_ROUTES['ARC-05'].door,
+  'DUCT-07':SEARCH_ROUTES['DUCT-07'].door, 'ISO-06':[5,-10], 'COR-02':[19,0],
 };
 
 function getRoomAt(x: number, z: number): RoomId {
@@ -2293,7 +2296,7 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
     const lens=matte(0xffda98,.21);lens.emissive.setHex(0xffbd66);lens.emissiveIntensity=2.7;
     rod(beam,lens,[0,0,.087],[0,0,.095],.068);
     for(const x of [-.035,.035]) rod(beam,alloy,[x,-.056,.102],[x,.056,.102],.005);
-    const spot=new THREE.SpotLight(0xffb567,46,23,.30,.48,1.62);
+    const spot=new THREE.SpotLight(0xffb567,46,23,WORK_LAMP_HALF_ANGLE,.48,1.62);
     spot.name='Stalker work-lamp'; spot.castShadow=true;spot.shadow.mapSize.set(512,512);
     spot.shadow.camera.near=.12; spot.shadow.bias=-.00024; spot.shadow.normalBias=.014;
     spot.position.z=.113;spot.target.position.set(0,0,12);
@@ -2302,12 +2305,11 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
     spill.position.set(-.04,.092,.094);beam.add(spill);
     const beamDensity = dustBeam(beam,spot.angle,12,.19);
     const towardsLens=armReach(man,1), lensPoint=new THREE.Vector3();
-    const destination=new THREE.Vector3(), localAim=new THREE.Vector3();
-    function turn(part: Parent, peek: RoomId | null | undefined, pitch: number, yaw: number,
+    const destination=new THREE.Vector3(), localAim=new THREE.Vector3(), lampAim=new THREE.Vector3();
+    function turn(part: Parent, aim: THREE.Vector3 | null, pitch: number, yaw: number,
       height: number, limit: number, dt: number) {
-      if (peek) {
-        const [x,z]=doorways[peek];
-        part.parent!.worldToLocal(localAim.set(x,height,z)).sub(part.position);
+      if (aim) {
+        part.parent!.worldToLocal(localAim.set(aim.x,height,aim.z)).sub(part.position);
         yaw=clamp(Math.atan2(localAim.x,localAim.z),-limit,limit);
         pitch=clamp(-Math.atan2(localAim.y,Math.hypot(localAim.x,localAim.z)),-.66,.68);
       }
@@ -2347,14 +2349,14 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
       bar.rotation.z = -.12;
       turn(beam, null, .62 * blend + .12 * (1 - blend), .08 * b, .91, 1.50, dt);
     }
-    function poseWalk(distance: number, dt: number, time: number, phaseName: HorrorState['stalker']['phase'], peek: RoomId | null | undefined) {
+    function poseWalk(distance: number, dt: number, time: number, phaseName: HorrorState['stalker']['phase'], aim: THREE.Vector3 | null) {
       walking = damp(walking, clamp(distance / Math.max(.001, dt) / 1.55, 0, 1), 9, dt);
       stride = (stride + distance * 4.25) % tau;
       const step = Math.sin(stride) * walking, sway = Math.cos(stride) * walking;
       man.body.position.set(.049 * sway, -.019 + .049 * Math.abs(step), .032 * step);
       man.torso.rotation.set(.141 + .035 * Math.abs(step), -.103 * step, .074 * sway);
       man.head.rotation.z = -.043 - .044 * sway;
-      turn(man.head, peek, .14 + .035 * step, .16 * Math.sin(time * 1.3), 1.37, 1.16, dt);
+      turn(man.head, aim, .14 + .035 * step, .16 * Math.sin(time * 1.3), 1.37, 1.16, dt);
       man.legs.forEach(({ hip, knee }, i) => {
         const v = i ? step : -step;
         hip.rotation.x = .025 - .43 * v; knee.rotation.x = .07 + .49 * Math.max(0, v);
@@ -2364,7 +2366,7 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
       man.arms[1].upper.rotation.set(.09 - .52 * step, .09 * sway, .055 + .073 * sway);
       man.arms[1].lower.rotation.x = phaseName === 'banging_door' ? -.72 - .53 * Math.cos(time * 5.8) : -.15 - .18 * Math.max(0, step);
       bar.rotation.z = -.10 - .16 * sway;
-      turn(beam, peek, .12 + .065 * Math.cos(time * 2.12), .36 * Math.sin(time * 1.8), .91, 1.50, dt);
+      turn(beam, aim, .12 + .065 * Math.cos(time * 2.12), .36 * Math.sin(time * 1.8), .91, 1.50, dt);
     }
     function reset() {
       motion = 'hidden';
@@ -2434,7 +2436,7 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
         }
         if (s.active) {
           preWarned = false;
-          const restoredMidPatrol = (motion === 'hidden' || motion === 'closing') && s.patrolTimerSec > 2.0 && !actor.visible;
+          const restoredMidPatrol = (motion === 'hidden' || motion === 'closing') && s.patrolTimerSec >= DESCENT_SEC && !actor.visible;
           if (choice === 'SEAL_BOTH' && !breached) {
             breached = true;
             breachT = restoredMidPatrol ? 1 : 0;
@@ -2534,20 +2536,26 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
             destination.fromArray(s.position);
             actor.visible = true;
             const beforeX = actor.position.x, beforeZ = actor.position.z;
-            actor.position.lerp(destination, 1 - Math.exp(-12 * dt));
-            actor.position.y = damp(actor.position.y, 0, 14, dt);
+            actor.position.copy(destination);
             const da = s.yaw - actor.rotation.y;
             actor.rotation.y += Math.atan2(Math.sin(da), Math.cos(da)) * (1 - Math.exp(-10 * dt));
             const distance = Math.hypot(actor.position.x - beforeX, actor.position.z - beforeZ);
-            poseWalk(distance, dt, time, s.phase, s.peekingRoom);
+            let aim: THREE.Vector3 | null = null;
+            if (getInvestigationRoom(s) || s.phase === 'hunting') {
+              aim = lampAim.set(destination.x + 4 * Math.sin(s.yaw), 0, destination.z + 4 * Math.cos(s.yaw));
+            } else if (s.peekingRoom) {
+              const [x,z] = doorways[s.peekingRoom];
+              aim = lampAim.set(x, 0, z);
+            }
+            poseWalk(distance, dt, time, s.phase, aim);
           }
         } else if (motion === 'returning') {
           hatchOpen = Math.min(1, hatchOpen + dt * 4);
           ladderDrop = Math.min(1, ladderDrop + dt * 4);
           loftGlow = damp(loftGlow, .65, 4, dt);
-          // Stay along corridor centerline until reaching the loft longitude, then step north to the ladder.
-          const tx = LOFT_X;
-          const tz = Math.abs(actor.position.x - LOFT_X) > .24 ? 0 : LADDER_Z;
+          // A valve choice can recall him mid-search. Retrace the same doorway
+          // and corridor waypoints before touching the north ladder.
+          const [tx,tz] = nextPatrolWaypoint(actor.position.x,actor.position.z,LOFT_X,LADDER_Z);
           const dx = tx - actor.position.x, dz = tz - actor.position.z;
           const rem = Math.hypot(dx, dz);
           const travel = Math.min(rem, 3.85 * dt);
@@ -2754,6 +2762,22 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
   let clock=0, choice:BulkheadChoice='none';
   let endingFrame:EndingFrame|null=null;
   const sightline=new THREE.Ray(), coverHit=new THREE.Vector3();
+  const obstacle = new THREE.Box3(), occlusionRay = new THREE.Ray(), obstacleHit = new THREE.Vector3();
+  function sightBlocked(from:XYZ,to:XYZ): boolean {
+    // The same floor footprints that stop boots also shelter a crouched witness.
+    occlusionRay.origin.set(from[0], 0, from[2]);
+    occlusionRay.direction.set(to[0]-from[0], 0, to[2]-from[2]);
+    const lengthSq = occlusionRay.direction.lengthSq();
+    if (!lengthSq) return false;
+    occlusionRay.direction.normalize();
+    return colliders.some(box => {
+      if (!box.active) return false;
+      obstacle.min.set(box.minX, -1, box.minZ);
+      obstacle.max.set(box.maxX, 1, box.maxZ);
+      return occlusionRay.intersectBox(obstacle, obstacleHit) !== null
+        && occlusionRay.origin.distanceToSquared(obstacleHit) < lengthSq;
+    });
+  }
   let patrolling=false, disposed=false;
 
   // Historical fields have their own actors, hinges and lighting. Nothing a player
@@ -2948,7 +2972,7 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
   updatePowerVisuals({ZONE_CORRIDOR:true,ZONE_DORM_ARC:false,ZONE_ISO:false,ZONE_EXIT_VALVE:false},false,false,1);
   exit.set(0); exit.crank(0);
   return {
-    colliders,interactables,getRoomAt,isLookingAtObservationGlass,updatePowerVisuals,renderCctvConsoleFrame,
+    colliders,interactables,getRoomAt,sightBlocked,isLookingAtObservationGlass,updatePowerVisuals,renderCctvConsoleFrame,
     getHidingSpotPose(id) {return hidingSpots.get(id) ?? null;},
     updateHorrorVisuals(horror,playerPos,playerForward,flashlightMode,dt,nowSec,shiftElapsedSec=nowSec) {
       invalidatePick();
