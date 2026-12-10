@@ -1169,7 +1169,7 @@ describe('campaigns across the actual floor plans', () => {
       }
       const gateStand: Foot = [40.04, 1.25];
       // Wave 7B owns this single close-stance case. Its pickup and retreat run unconditionally above.
-      if (import.meta.env.VITE_SUB07_VERIFY_WAVE7B === '1' && yardFloor(feet(W.exit_sill.position), gateStand)) {
+      if (yardFloor(feet(W.exit_sill.position), gateStand)) {
         near.push(['gate_cabinet', gateStand, [exterior.root.getObjectByName('Pressed door 3')!], exterior.colliders]);
       }
       bunker.setDormLockerOpened(true); bunker.setArchiveCabinetOpened(true);
