@@ -1,3 +1,5 @@
+import { EXPANSION_WAYPOINTS } from '../data/expansionData';
+
 export type ExpansionPosition = readonly [number, number, number];
 export type ExpansionZone = 'none' | 'loft' | 'courtyard' | 'guardhouse';
 export type ExpansionSurface = 'gravel' | 'mud' | 'tin' | 'loft_wood';
@@ -15,19 +17,54 @@ export interface ExpansionEnvironment {
 type Point = ExpansionPosition;
 type Texture = 'air' | 'drops' | 'diesel' | 'wiper';
 const HATCH: Point = [5.85, 2.92, -0.71];
-const DEFAULT_VAN: Point = [31, 2.85, -3.4];
+const DEFAULT_VAN = EXPANSION_WAYPOINTS.driver_van.position;
 const RATE = 16000;
 const TAU = 2 * Math.PI;
 const between = (lo: number, hi: number) => lo + Math.random() * (hi - lo);
 const unit = (n: number) => Number.isFinite(n) ? Math.max(0, Math.min(1, n)) : 0;
 const validPoint = (p: Point) => p.every(n => Number.isFinite(Math.fround(n)));
 
+export function scheduleValue(param: AudioParam, value: number, at: number, curve: 'step' | 'linear' | 'exp' = 'step') {
+  if (curve === 'exp' && param.exponentialRampToValueAtTime) param.exponentialRampToValueAtTime(value, at);
+  else if (curve !== 'step' && param.linearRampToValueAtTime) param.linearRampToValueAtTime(value, at);
+  else if (param.setValueAtTime) param.setValueAtTime(value, at);
+  else param.value = value;
+}
+
+/** The controller supplies the contact itself. Its stride interval carries the running speed. */
+export class FootfallPattern {
+  private seed = Math.floor(Math.random() * 0x100000000);
+  private previous = -Infinity;
+  private side = -1;
+
+  private sample() {
+    this.seed = (Math.imul(this.seed, 1664525) + 1013904223) >>> 0;
+    return this.seed / 0x100000000;
+  }
+
+  next(now: number, crouch: boolean) {
+    const interval = now - this.previous;
+    this.previous = now;
+    this.side *= -1;
+    // The normal 2.45 m/s walk lands every .47 s, a full sprint about every .34 s.
+    const run = crouch || interval < 0.16 ? 0 : unit((0.45 - interval) / 0.11);
+    return {
+      run, side: this.side * (0.12 + 0.025 * this.sample()),
+      pitch: 0.96 + 0.08 * this.sample() + 0.012 * this.side,
+      grit: 0.23 + 0.56 * this.sample(),
+      weight: (crouch ? 0.30 : 1 + 0.32 * run) * (0.93 + 0.10 * this.sample()),
+      attack: crouch ? 0.025 : 0.011 - 0.006 * run,
+      roll: (crouch ? 0.079 : 0.049 - 0.018 * run) + 0.017 * this.sample(),
+    };
+  }
+}
+
 function place(node: PannerNode | AudioListener, [x, y, z]: Point) {
-  if (node.positionX) {
+  if (node.positionX && node.positionY && node.positionZ) {
     node.positionX.value = x;
     node.positionY.value = y;
     node.positionZ.value = z;
-  } else node.setPosition(x, y, z);
+  } else node.setPosition?.(x, y, z);
 }
 
 function airTexture(ctx: BaseAudioContext) {
@@ -155,7 +192,7 @@ class Sound {
     const filter = this.own(this.ctx.createBiquadFilter());
     filter.type = type;
     filter.frequency.value = Math.min(hz, this.ctx.sampleRate * 0.46);
-    filter.Q.value = q;
+    if (filter.Q) filter.Q.value = q;
     this.params.push(filter.frequency);
     filter.connect(out);
     return filter;
@@ -205,25 +242,26 @@ class Sound {
   target(param: AudioParam, value: number, seconds: number, at = this.ctx.currentTime) {
     if (this.targets.get(param) === value) return;
     this.targets.set(param, value);
-    param.setTargetAtTime(value, at, seconds);
+    if (param.setTargetAtTime) param.setTargetAtTime(value, at, seconds);
+    else scheduleValue(param, value, at + 3 * seconds, 'linear');
   }
 
   private envelope(at: number, duration: number, level: number, stroke: Stroke) {
     const env = this.gain(0);
     const attack = Math.min(stroke.attack ?? 0.004, duration * 0.6);
     const release = duration - Math.min(0.006, duration * 0.1);
-    env.gain.setValueAtTime(0, at);
-    env.gain.linearRampToValueAtTime(level, at + attack);
-    if (stroke.hold) env.gain.setValueAtTime(level, at + Math.min(attack + stroke.hold, release));
-    env.gain.exponentialRampToValueAtTime(level * 0.008, at + release);
-    env.gain.linearRampToValueAtTime(0, at + duration);
+    scheduleValue(env.gain, 0, at);
+    scheduleValue(env.gain, level, at + attack, 'linear');
+    if (stroke.hold) scheduleValue(env.gain, level, at + Math.min(attack + stroke.hold, release));
+    scheduleValue(env.gain, level * 0.008, at + release, 'exp');
+    scheduleValue(env.gain, 0, at + duration, 'linear');
     return env;
   }
 
   private glide(param: AudioParam, at: number, duration: number, endHz?: number) {
     if (endHz === undefined) return;
-    param.setValueAtTime(param.value, at);
-    param.exponentialRampToValueAtTime(Math.min(endHz, this.ctx.sampleRate * 0.46), at + duration);
+    scheduleValue(param, param.value, at);
+    scheduleValue(param, Math.min(endHz, this.ctx.sampleRate * 0.46), at + duration, 'exp');
   }
 
   tone(hz: number, duration: number, level: number, stroke: Stroke = {}) {
@@ -231,7 +269,7 @@ class Sound {
     const osc = this.oscillator(hz, stroke.shape ?? 'sine', this.envelope(at, duration, level, stroke));
     this.glide(osc.frequency, at, duration, stroke.endHz);
     osc.start(at);
-    osc.stop(at + duration);
+    osc.stop?.(at + duration);
   }
 
   noise(hz: number, duration: number, level: number, stroke: Stroke = {}) {
@@ -241,15 +279,15 @@ class Sound {
     const source = this.source(this.ctx.createBufferSource(), band);
     source.buffer = buffer;
     source.start(at, between(0, buffer.duration - duration));
-    source.stop(at + duration);
+    source.stop?.(at + duration);
   }
 
   stopAt(time: number) {
-    for (const source of this.sources) source.stop(time);
+    for (const source of this.sources) source.stop?.(time);
   }
 
   stop() {
-    for (const param of this.params) param.cancelScheduledValues(0);
+    for (const param of this.params) param.cancelScheduledValues?.(0);
     for (const source of this.sources) source.onended = null;
     this.stopAt(this.ctx.currentTime);
     this.sources.clear();
@@ -257,7 +295,7 @@ class Sound {
   }
 
   private disconnect() {
-    for (const node of this.nodes) node.disconnect();
+    for (const node of this.nodes) node.disconnect?.();
     this.nodes.length = this.params.length = 0;
     this.targets.clear();
     this.released(this);
@@ -273,6 +311,8 @@ interface Yard {
   motor: GainNode;
   wipers: GainNode;
   van: PannerNode;
+  rain: number;
+  running: boolean;
   nextDrop: number;
 }
 
@@ -281,15 +321,16 @@ export class ExpansionAudio {
   private destination?: AudioNode;
   private readonly sounds = new Set<Sound>();
   private textures: Partial<Record<Texture, AudioBuffer>> = {};
-  private outside?: { wall: BiquadFilterNode; level: GainNode; echo: DelayNode; sound: Sound };
-  private loft?: { sound: Sound; level: GainNode; monitor: GainNode };
+  private outside?: { wall: BiquadFilterNode; level: GainNode; echo?: DelayNode; sound: Sound };
+  private loft?: { sound: Sound; level: GainNode };
+  private readonly monitors = new Map<Sound, GainNode>();
   private yard?: Yard;
   private siren?: { sound: Sound; level: GainNode };
   private zone: ExpansionZone = 'none';
   private vanPos: Point = DEFAULT_VAN;
   private position: Point = [0, 1.65, 0];
   private forward: Point = [0, 0, -1];
-  private leftBoot = false;
+  private boots = new FootfallPattern();
   private coaxPulled = false;
 
   constructor(context?: AudioContext, masterDestination: AudioNode | undefined = context?.destination) {
@@ -307,6 +348,7 @@ export class ExpansionAudio {
   private group(out: AudioNode) {
     const sound = new Sound(out, () => this.texture(out.context, 'air'), released => {
       this.sounds.delete(released);
+      this.monitors.delete(released);
       if (this.siren?.sound === released) this.siren = undefined;
     });
     this.sounds.add(sound);
@@ -328,7 +370,8 @@ export class ExpansionAudio {
       listener.forwardY.value = y;
       listener.forwardZ.value = z;
       [listener.upX.value, listener.upY.value, listener.upZ.value] = up;
-    } else listener.setOrientation(x, y, z, ...up);
+    } else listener.setOrientation?.(x, y, z, ...up);
+    if (this.yard) this.updateVan(this.yard);
   }
 
   private nearListener(side: number, height: number, reach: number): Point {
@@ -348,8 +391,9 @@ export class ExpansionAudio {
     const wall = sound.filter('lowpass', indoors ? 490 : 6400, 0.65, level);
     // The retaining wall answers first. The weaker, darker return off the
     // opposite slope arrives later and survives the end of the dry note.
-    const echo = sound.delay(0.19, sound.filter('lowpass', 1460, 0.62, sound.gain(0.20, wall)));
-    echo.connect(sound.delay(0.24, sound.filter('lowpass', 850, 0.62, sound.gain(0.095, wall))));
+    const echo = typeof sound.ctx.createDelay === 'function'
+      ? sound.delay(0.19, sound.filter('lowpass', 1460, 0.62, sound.gain(0.20, wall))) : undefined;
+    if (echo) echo.connect(sound.delay(0.24, sound.filter('lowpass', 850, 0.62, sound.gain(0.095, wall))));
     return this.outside = { wall, level, echo, sound };
   }
 
@@ -360,7 +404,7 @@ export class ExpansionAudio {
     const sound = this.group(field?.wall ?? out);
     if (at) {
       const panner = sound.pan(at);
-      if (reflects && field) panner.connect(field.echo);
+      if (reflects && field?.echo) panner.connect(field.echo);
       sound.output = panner;
     }
     return sound;
@@ -373,13 +417,20 @@ export class ExpansionAudio {
     sound.oscillator(100.3, 'sine', sound.gain(0.016, below)).start(sound.start);
     const dust = sound.filter('lowpass', 520, 0.6, sound.gain(0.023, level));
     const air = sound.loop(this.texture(sound.ctx, 'air'), dust);
-    const monitor = sound.gain(this.coaxPulled ? 0 : 1, sound.pan([6.7, 5.65, -1.3], level));
-    // PAL line transformer and the faint dry wash behind the glass.
+    const [rigX, deckY, rigZ] = EXPANSION_WAYPOINTS.pa_rig.position;
+    const cabinet = sound.filter('lowpass', 3600, 0.58, sound.pan([rigX + 0.32, deckY + 1.15, rigZ], level));
+    // A broad plywood bending mode just overhead, excited by the air through the hatch.
+    air.connect(sound.filter('bandpass', 206, 1.8, sound.gain(0.024, sound.pan([8.3, 7.48, -1.1], level))));
+    const monitor = sound.gain(this.coaxPulled ? 0 : 1, cabinet);
+    // The cabinet absorbs the PAL line carrier. The winding's quieter lower mode
+    // and the dry, narrow wash behind the glass give the monitor its audible pitch.
     if (15625 < sound.ctx.sampleRate * 0.46) {
-      sound.oscillator(15625, 'sine', sound.gain(0.0032, monitor)).start(sound.start);
+      sound.oscillator(15625, 'sine', sound.gain(0.0016, monitor)).start(sound.start);
+      sound.oscillator(15625 / 8, 'sine', sound.gain(0.0028, monitor)).start(sound.start);
     }
     air.connect(sound.filter('bandpass', 2450, 0.8, sound.gain(0.021, monitor)));
-    return { sound, level, monitor };
+    this.monitors.set(sound, monitor);
+    return { sound, level };
   }
 
   private buildYard(out: AudioNode): Yard {
@@ -398,9 +449,22 @@ export class ExpansionAudio {
     sound.loop(air, pines, 1.57);
     sound.modulate(gust.gain, 0.085, 0.32);
     sound.modulate(pines.frequency, 0.057, 105);
+    const [pineX, groundY, pineZ] = EXPANSION_WAYPOINTS.pine_shadow.position;
+    const needles = sound.filter('bandpass', 740, 0.8, sound.gain(0.23, sound.pan([pineX, groundY + 3.6, pineZ], gust)));
+    sound.loop(air, needles, 2.34);
     sound.loop(this.texture(sound.ctx, 'diesel'), sound.filter('lowpass', 720, 0.65, motor));
     sound.loop(this.texture(sound.ctx, 'wiper'), sound.filter('bandpass', 860, 0.73, wipers));
-    return { sound, wash, gravel, roof, wind, van, motor, wipers, nextDrop: 0.36 };
+    return { sound, wash, gravel, roof, wind, van, motor, wipers, rain: 0, running: false, nextDrop: 0.36 };
+  }
+
+  private updateVan({ sound, motor, wipers, running, rain }: Yard) {
+    const [x, y, z] = this.position;
+    const distance = Math.round(4 * Math.hypot(x - this.vanPos[0], y - this.vanPos[1], z - this.vanPos[2])) / 4;
+    // HRTF inverse distance carries both. Rubber on glass loses definition
+    // sooner than the engine block as the listener backs away.
+    const near = 1 / (1 + Math.max(0, distance - 1.6) / 6);
+    sound.target(motor.gain, running ? 0.25 + 0.08 * near : 0, 0.20);
+    sound.target(wipers.gain, running ? rain * (0.10 + 0.29 * near) : 0, 0.15);
   }
 
   updateEnvironment({ zone, rainIntensity, vanRunning, vanPos, dt }: ExpansionEnvironment): void {
@@ -426,20 +490,21 @@ export class ExpansionAudio {
     if (onSurface) this.yard ??= this.buildYard(out);
     if (onSurface && this.outside) {
       const { sound, wall, level } = this.outside;
-      sound.target(wall.frequency, Math.min(underRoof ? 490 : 6400, out.context.sampleRate * 0.46), 0.14);
-      sound.target(level.gain, underRoof ? 0.43 : 1, 0.17);
+      sound.target(wall.frequency, Math.min(underRoof ? 490 : 6400, out.context.sampleRate * 0.46), 0.24);
+      sound.target(level.gain, underRoof ? 0.43 : 1, 0.32);
     }
     const yard = this.yard;
     if (!yard) return;
-    const { sound, wash, gravel, roof, wind, motor, wipers } = yard;
+    const { sound, wash, gravel, roof, wind } = yard;
     const rain = unit(rainIntensity);
-    const running = onSurface && vanRunning;
-    sound.target(wash.gain, rain * (courtyard ? 0.24 : underRoof ? 0.075 : 0), 0.21);
-    sound.target(gravel.gain, courtyard ? 0.42 * rain : 0, 0.16);
-    sound.target(roof.gain, underRoof ? 0.81 * rain : 0, 0.13);
-    sound.target(wind.gain, onSurface ? 0.17 + 0.21 * rain : 0, 0.31);
-    sound.target(motor.gain, running ? 0.30 : 0, 0.23);
-    sound.target(wipers.gain, running ? 0.32 * rain : 0, 0.18);
+    // Matched envelopes trade the same continuous drop recording at the threshold.
+    sound.target(wash.gain, rain * (courtyard ? 0.24 : underRoof ? 0.085 : 0), 0.32);
+    sound.target(gravel.gain, courtyard ? 0.42 * rain : 0, 0.32);
+    sound.target(roof.gain, underRoof ? 0.81 * rain : 0, 0.32);
+    sound.target(wind.gain, onSurface ? 0.13 + 0.17 * rain : 0, 0.41);
+    yard.running = onSurface && vanRunning;
+    yard.rain = rain;
+    this.updateVan(yard);
     if (!onSurface) {
       sound.stopAt(out.context.currentTime + 2.5);
       this.yard = undefined;
@@ -479,15 +544,30 @@ export class ExpansionAudio {
     sound.tone(578, 0.075, 0.072, { delay: seat + 0.019 });
   }
 
+  setPaSabotaged(sabotaged: boolean): void {
+    this.coaxPulled = sabotaged;
+    for (const [sound, monitor] of this.monitors) {
+      const now = sound.ctx.currentTime, rail = monitor.gain;
+      if (rail.cancelAndHoldAtTime) rail.cancelAndHoldAtTime(now);
+      else {
+        const current = rail.value;
+        rail.cancelScheduledValues?.(now);
+        rail.setValueAtTime?.(current, now);
+      }
+      scheduleValue(rail, sabotaged ? 0 : 1, now + 0.008, 'linear');
+    }
+  }
+
   playPaCoaxRip(): void {
+    this.setPaSabotaged(true);
     const sound = this.cue(this.nearListener(0.17, -0.25, 0.4));
     if (!sound) return;
-    this.coaxPulled = true;
     sound.noise(1260, 0.07, 0.33, { endHz: 2610, q: 1.4, attack: 0.017 });
     sound.tone(740, 0.041, 0.105, { delay: 0.047, endHz: 289 });
     sound.tone(60, 0.11, 0.16, { delay: 0.053, hold: 0.075 });
     sound.noise(2990, 0.106, 0.39, { delay: 0.072, hold: 0.094 });
-    if (this.loft) this.loft.sound.target(this.loft.monitor.gain, 0, 0.003, sound.start + 0.17);
+    // The rail falls at the pull. The loose connector grounds at the last crackle.
+    for (const [bed, monitor] of this.monitors) bed.target(monitor.gain, 0, 0.003, sound.start + 0.17);
   }
 
   private gravel(sound: Sound, weight: number, roll: number) {
@@ -498,31 +578,30 @@ export class ExpansionAudio {
   }
 
   playSurfaceFootstep(surface: ExpansionSurface, crouching: boolean): void {
-    const side = this.leftBoot ? -0.14 : 0.14;
+    const out = this.output;
+    if (!out) return;
+    const { side, weight, roll, pitch, attack, run } = this.boots.next(out.context.currentTime, crouching);
     const sound = this.cue(this.nearListener(side, crouching ? -0.87 : -1.54, 0.16));
     if (!sound) return;
-    this.leftBoot = !this.leftBoot;
-    const weight = (crouching ? 0.36 : 1) * between(0.86, 1.04);
-    const roll = between(0.038, 0.072) + (crouching ? 0.028 : 0);
-    const heel = between(84, 102);
-    sound.tone(heel, 0.17, 0.21 * weight, { attack: crouching ? 0.025 : 0.009, endHz: heel * 0.46 });
+    const heel = (crouching ? 79 : 93 + 8 * run) * pitch;
+    sound.tone(heel, 0.17, 0.21 * weight, { attack, endHz: heel * 0.46 });
     switch (surface) {
       case 'gravel':
         this.gravel(sound, weight, roll);
         break;
       case 'mud':
-        sound.noise(345, 0.22, 0.47 * weight, { attack: 0.019, endHz: 165 });
+        sound.noise(345 * pitch, 0.22, 0.47 * weight, { attack: 0.019, endHz: 165 });
         sound.noise(390, 0.16, 0.32 * weight, { delay: roll + 0.06, attack: 0.041, q: 2.3, endHz: 1050 });
         sound.tone(between(165, 205), 0.061, 0.095 * weight, { delay: roll + 0.17, endHz: 350 });
         break;
       case 'tin':
-        sound.noise(1780, 0.048, 0.30 * weight);
+        sound.noise(1780 * pitch, 0.048, 0.30 * weight);
         sound.tone(183, 0.43, 0.19 * weight, { endHz: 176 });
         sound.tone(492, 0.25, 0.086 * weight);
         sound.tone(837, 0.12, 0.046 * weight, { delay: roll });
         break;
       case 'loft_wood':
-        sound.noise(310, 0.10, 0.37 * weight, { endHz: 190 });
+        sound.noise(310 * pitch, 0.10, 0.37 * weight, { endHz: 190 });
         sound.tone(254, 0.26, 0.063 * weight, { delay: roll, attack: 0.066, endHz: 379, shape: 'triangle' });
         sound.noise(930, 0.24, 0.22 * weight, { delay: roll, attack: 0.052, q: 3.7, endHz: 610 });
         break;
@@ -626,23 +705,23 @@ export class ExpansionAudio {
     this.siren = { sound, level };
     const swell = sound.gain(0, level), band = sound.filter('lowpass', 870, 0.62, swell);
     const at = sound.start, length = 8.4;
-    swell.gain.setValueAtTime(0, at);
-    swell.gain.linearRampToValueAtTime(0.064, at + 1.1);
-    swell.gain.linearRampToValueAtTime(0.31, at + 7.4);
-    swell.gain.linearRampToValueAtTime(0, at + length);
-    band.frequency.setValueAtTime(870, at);
-    band.frequency.linearRampToValueAtTime(1840, at + 7.4);
+    scheduleValue(swell.gain, 0, at);
+    scheduleValue(swell.gain, 0.064, at + 1.1, 'linear');
+    scheduleValue(swell.gain, 0.31, at + 7.4, 'linear');
+    scheduleValue(swell.gain, 0, at + length, 'linear');
+    scheduleValue(band.frequency, 870, at);
+    scheduleValue(band.frequency, 1840, at + 7.4, 'linear');
     const horn = sound.oscillator(526, 'triangle', band);
     let pitch = 526;
-    horn.frequency.setValueAtTime(pitch, at);
+    scheduleValue(horn.frequency, pitch, at);
     for (let i = 1; i <= 12; i++) {
       const change = at + i * 0.64;
-      horn.frequency.setValueAtTime(pitch, change);
+      scheduleValue(horn.frequency, pitch, change);
       pitch = i % 2 ? 698 : 526;
-      horn.frequency.exponentialRampToValueAtTime(pitch, change + 0.095);
+      scheduleValue(horn.frequency, pitch, change + 0.095, 'exp');
     }
     horn.start(at);
-    horn.stop(at + length);
+    horn.stop?.(at + length);
   }
 
   /** Immediately silence this instance, including fades and notes waiting to start. */
@@ -655,7 +734,7 @@ export class ExpansionAudio {
     this.textures = {};
     this.zone = 'none';
     this.coaxPulled = false;
-    this.leftBoot = false;
+    this.boots = new FootfallPattern();
     this.vanPos = DEFAULT_VAN;
   }
 
