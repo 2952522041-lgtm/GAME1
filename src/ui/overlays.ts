@@ -9,14 +9,17 @@ import {
   POWER_ZONE_LIST,
   TAPES,
 } from '../data/storyData';
-import { InspectViewer } from '../graphics/inspectViewer';
+import { EXPANSION_CONTRADICTIONS, EXPANSION_DIALOGUES, EXPANSION_DOCUMENTS, EXPANSION_ITEMS, EXPANSION_ROOMS,
+  EXPANSION_TAPES, getExpansionDialogueChoices, type ExpansionDocumentId, type ExpansionEvidenceId } from '../data/expansionData';
+import { InspectViewer, isExpansionInspectId, type ExpansionInspectId } from '../graphics/inspectViewer';
+import { canEnterLoft, createInitialLoftState, getLoftConfrontation, getLoftDialogueContext, getLoftSurveillance } from '../systems/loftEngine';
+import { createExpansionHudController, type ExpansionHudController } from './expansionOverlays';
 import { CctvScreen, type CctvSource, type MonitorState } from '../graphics/cctvScreen';
 import { CCTV_CHANNELS, CCTV_INPUTS, clampCctvPan, getCctvArchiveClip, stationClock, type CctvIndex } from '../systems/cctv';
 import { HELD_BREATH_DB } from '../systems/horrorDirector';
 import { getDynamicCharacterDossier, getEndingSceneForState, getTrustProfile, type ReactiveRoomCallout } from '../systems/trustEffects';
 import {
   canSealBoth,
-  evaluateTapePlayback,
   getActiveZoneCount,
   getAvailableDialogueChoices,
   isDocumentBackKnown,
@@ -26,19 +29,71 @@ import {
 import type {
   ArtifactSide,
   BulkheadChoice,
-  DocumentId,
-  EvidenceId,
+  DeckTapeId,
+  InspectDocumentId,
   GameState,
   InteractableDef,
   OverlayType,
   PowerZoneId,
-  RoomId,
+  PlayableRoomId,
   StoryAct,
-  TapeId,
   TapePlaybackMode,
 } from '../types';
 
-export type InspectTarget = DocumentId | TapeId | 'wheel';
+export type InspectTarget = InspectDocumentId | DeckTapeId | ExpansionInspectId | 'wheel';
+const inspectDocs = { ...DOCUMENTS, ...EXPANSION_DOCUMENTS };
+export const DECK_TAPES = { ...TAPES, ...EXPANSION_TAPES };
+const untouchedLoft = createInitialLoftState();
+export function loftHatchStatus(state: GameState): string {
+  const loft=state.expansion?.loft ?? untouchedLoft;
+  if (canEnterLoft(loft,state)) return '梯节已落稳，可以上去。';
+  if (state.bulkheadChoice==='SEAL_SHEN') return '梯口已从上面封死。';
+  if (state.act!==4 || state.horror.blackoutActive) return '铁板从上面扣着。梯节收在井里。';
+  if (state.horror.stalker.active && state.bulkheadChoice==='none') return '贴近梯脚，等提灯走开、梯节落稳。';
+  return loft.hatchUnlocked ? '拉环已经松开。走近梯脚。' : '止动销卡住了。东侧检修牌后有个拉环。';
+}
+function ownsTape(state: GameState, id: DeckTapeId) {
+  return id === 'TAPE-ZHAO' ? (state.expansion?.loft ?? untouchedLoft).zhaoTape !== 'missing' : state.collectedTapes.includes(id);
+}
+function decodedTape(state: GameState, id: DeckTapeId) {
+  return id === 'TAPE-ZHAO' ? state.expansion?.loft?.zhaoTape === 'decoded' : state.decodedTapes.includes(id);
+}
+function loftFileOpen(state: GameState) {
+  const l=state.expansion?.loft;
+  return !!l && (l.playerInLoft || l.paSabotaged || l.discoveredLoftDocs.length>0 || l.collectedLoftItems.length>0 || l.zhaoTape!=='missing');
+}
+function docCard(id: ExpansionDocumentId) {
+  const { roomId,title,summary }=EXPANSION_DOCUMENTS[id];
+  return { id,roomId,title,category:'文书',detail:summary };
+}
+function itemCard(id: keyof typeof EXPANSION_ITEMS) {
+  return { id,roomId:id==='ITEM-PLAYER-PHONE'?'GATE-09' as const:'LOFT-08' as const,category:'实物',...EXPANSION_ITEMS[id] };
+}
+const zhao=EXPANSION_TAPES['TAPE-ZHAO'];
+const CASE_CARDS = {
+  ...EVIDENCE_CATALOG,
+  'DOC-ZHAO-NOTES':docCard('DOC-ZHAO-NOTES'), 'DOC-GU-DISPATCH':docCard('DOC-GU-DISPATCH'), 'DOC-LOFT-LOG':docCard('DOC-LOFT-LOG'),
+  'DOC-GU-STUB':docCard('DOC-GU-STUB'), 'ITEM-PLAYER-PHONE':itemCard('ITEM-PLAYER-PHONE'),
+  'ITEM-GATE-KEY':itemCard('ITEM-GATE-KEY'), 'ITEM-BLUE-TICKET':itemCard('ITEM-BLUE-TICKET'),
+  'TAPE-ZHAO':{ id:zhao.id,roomId:zhao.roomId,title:'09.11 赵 · 白胶布磁带',category:'磁带',detail:zhao.normalTranscript },
+  'CLUE-ZHAO-VOICE':{ id:'CLUE-ZHAO-VOICE',roomId:'LOFT-08',title:'赵师傅留下的原声',category:'听辨',detail:zhao.decodedTranscript },
+  'CLUE-GATE-NUMBER':{ id:'CLUE-GATE-NUMBER',roomId:'LOFT-08',title:'山口值班亭的电话与平面图',category:'紫外显影',
+    detail:EXPANSION_DOCUMENTS['DOC-LOFT-LOG'].uvBackText![0] },
+} as const;
+const loftCardCount=Object.values(CASE_CARDS).filter(c=>c.roomId==='LOFT-08').length;
+type CaseLink = Omit<typeof CONTRADICTIONS[number],'evidenceA'|'evidenceB'> & { evidenceA: ExpansionEvidenceId; evidenceB: ExpansionEvidenceId };
+const allLinks: CaseLink[]=[...CONTRADICTIONS,...EXPANSION_CONTRADICTIONS];
+const baseRooms: PlayableRoomId[]=['CR-01','COR-02','PWR-03','DOR-04','ARC-05','ISO-06','DUCT-07'];
+function dialogueChoices(state: GameState) {
+  const id=state.activeDialogueId, loft=state.expansion?.loft ?? untouchedLoft;
+  if (id && EXPANSION_DIALOGUES[id]) return getExpansionDialogueChoices(id,getLoftDialogueContext(loft,state));
+  const choices=getAvailableDialogueChoices(state);
+  if (id==='ACT4_FINAL_STANDOFF_CHEN' || id==='ACT4_FINAL_STANDOFF_SHEN') {
+    const branch=getLoftConfrontation(loft,state,id==='ACT4_FINAL_STANDOFF_CHEN'?'CHEN':'SHEN');
+    if (branch && !loft.playerInLoft) return [...choices,{ id:'ask_loft',text:'说说北阁留下的东西。',nextNodeId:branch }];
+  }
+  return choices;
+}
 export type ToastTone = 'default' | 'amber' | 'crimson' | 'uv' | 'green';
 
 export interface UserSettings {
@@ -57,28 +112,30 @@ export interface OverlayCallbacks {
   onCloseOverlay: () => void;
   onOpenCaseBoard: () => void;
   onOpenInspect: (target: InspectTarget, returnToBoard?: boolean) => void;
-  onInspectBack: (docId: DocumentId) => GameState;
-  onInspectUvReveal: (docId: DocumentId, side: ArtifactSide) => GameState;
+  onInspectBack: (docId: InspectDocumentId) => GameState;
+  onInspectUvReveal: (docId: InspectDocumentId, side: ArtifactSide) => GameState;
   onInspectUvToggle: (enabled: boolean) => void;
   onToggleZone: (zoneId: PowerZoneId) => void;
   onCctvFrame: (source: CctvSource, state: MonitorState, screen: CctvScreen) => void;
   onCctvSwitch: () => void;
   onCctvServo: (active: boolean) => void;
-  onStartTape: (tapeId: TapeId, mode: TapePlaybackMode) => void;
-  onUpdateTapeMode: (tapeId: TapeId, mode: TapePlaybackMode) => void;
+  onStartTape: (tapeId: DeckTapeId, mode: TapePlaybackMode) => void;
+  onUpdateTapeMode: (tapeId: DeckTapeId, mode: TapePlaybackMode) => void;
   onStopTape: () => void;
   getTapeWave: (out: Uint8Array) => void;
   onUnlockDormLocker: (code: string) => boolean;
   onUnlockArchiveCabinet: (code?: string) => boolean;
   onChooseBulkhead: (choice: BulkheadChoice) => void;
   onChooseDialogue: (choiceId: string) => void;
-  onLinkContradiction: (a: EvidenceId, b: EvidenceId) => { matched: boolean; alreadySolved?: boolean; title?: string };
+  onLinkContradiction: (a: ExpansionEvidenceId, b: ExpansionEvidenceId) => { matched: boolean; alreadySolved?: boolean; title?: string };
   onUnlockHint: (hintId: string) => void;
   onNotesChange: (notes: string) => void;
   onSettingsChange: (patch: Partial<UserSettings>) => void;
 }
 
-const ROOM_TITLES: Record<RoomId, string> = {
+const ROOM_TITLES: Record<PlayableRoomId | 'GATE-09', string> = {
+  'LOFT-08': 'LOFT-08 · '+EXPANSION_ROOMS['LOFT-08'].name,
+  'GATE-09': 'GATE-09 · '+EXPANSION_ROOMS['GATE-09'].name,
   'CR-01': 'CR-01 · 值班总控室',
   'COR-02': 'COR-02 · 中央主廊',
   'PWR-03': 'PWR-03 · 配电与旧泵房',
@@ -215,8 +272,9 @@ class CctvMonitor {
       key.setAttribute('aria-pressed', String(i === (live ? this.channel : this.recording)));
     }
     const station = CCTV_CHANNELS[live ? this.channel : this.clip.channel];
-    this.screen.canvas.setAttribute('aria-label', station.code + ' · ' + station.title
-      + (live ? ' · 实时信号' : ' · 硬盘回放'));
+    const northLive = getLoftSurveillance(this.state.expansion?.loft ?? untouchedLoft).northMonitorLive;
+    const status = live ? (northLive ? '实时信号' : '北阁信号已切断') : '硬盘回放';
+    this.screen.canvas.setAttribute('aria-label', station.code + ' · ' + station.title + ' · ' + status);
   }
 
   private select(mode: 'live' | 'archive', index: CctvIndex): void {
@@ -256,7 +314,12 @@ class CctvMonitor {
     return true;
   }
   update(state: GameState, dt: number, now: number): void {
+    const oldCut = this.state.expansion?.loft?.paSabotaged;
     this.state = state;
+    if (oldCut !== state.expansion?.loft?.paSabotaged) {
+      this.labelControls();
+      this.lastField = -1;
+    }
     let dir = 0;
     for (const value of this.held.values()) dir += value;
     this.targetPan = clampCctvPan(this.targetPan + Math.sign(dir) * dt * .47);
@@ -271,6 +334,15 @@ class CctvMonitor {
     const source: CctvSource = this.mode === 'live' ? { mode: 'live', channel: this.channel, pan: this.pans[this.channel] }
       : { mode: 'archive', clip: this.clip, playhead: this.playhead };
     this.cb.onCctvFrame(source, state, this.screen);
+    if (source.mode==='live' && !getLoftSurveillance(state.expansion?.loft ?? untouchedLoft).northMonitorLive) {
+      const canvas=this.screen.canvas, g=canvas.getContext('2d')!;
+      // Replace the return-circuit legend in the CRT field, preserving the local camera and clock.
+      g.save();
+      g.fillStyle='#17201b'; g.fillRect(canvas.width-149,canvas.height-33,137,22);
+      g.fillStyle='#c3c7ac'; g.font='bold 14px monospace'; g.textAlign='right'; g.textBaseline='top';
+      g.fillText('北阁信号已切断',canvas.width-18,canvas.height-30);
+      g.restore();
+    }
   }
   dispose(): void { this.stopPan(); }
 }
@@ -278,6 +350,7 @@ class CctvMonitor {
 export class OverlayManager {
   private readonly root: HTMLDivElement;
   private readonly hudLayer: HTMLDivElement;
+  private readonly expansionHud: ExpansionHudController;
   private readonly actBanner: HTMLDivElement;
   private readonly actKicker: HTMLDivElement;
   private readonly actTitle: HTMLDivElement;
@@ -327,7 +400,7 @@ export class OverlayManager {
   private cctv: CctvMonitor | null = null;
   private readonly cctvPans = [0, 0, 0, 0];
 
-  private selectedTape: TapeId | null = null;
+  private selectedTape: DeckTapeId | null = null;
   private tapeMode: TapePlaybackMode = { speed: 'normal', reverse: false };
   private tapePlaying = false;
   private tapeWaveCanvas: HTMLCanvasElement | null = null;
@@ -335,8 +408,8 @@ export class OverlayManager {
 
   private keypadCode = '';
   private caseTab: 'evidence' | 'dossier' = 'evidence';
-  private pickA: EvidenceId | null = null;
-  private pickB: EvidenceId | null = null;
+  private pickA: ExpansionEvidenceId | null = null;
+  private pickB: ExpansionEvidenceId | null = null;
   private hintsExpanded = false;
 
   private renderedDialogueKey = '';
@@ -350,6 +423,7 @@ export class OverlayManager {
     this.root = el('div', 'ui-root');
 
     this.hudLayer = el('div', 'hud-layer is-hidden');
+    this.expansionHud=createExpansionHudController(this.hudLayer);
 
     const tl = el('div', 'hud-corner hud-tl');
     const recRow = el('div', 'rec-row');
@@ -576,8 +650,8 @@ export class OverlayManager {
       this.keypadCode = '';
     }
     if (overlay === 'tape_deck') {
-      if (!this.selectedTape || !state.collectedTapes.includes(this.selectedTape)) {
-        this.selectedTape = state.collectedTapes[0] ?? null;
+      if (!this.selectedTape || !ownsTape(state,this.selectedTape)) {
+        this.selectedTape = state.collectedTapes[0] ?? (ownsTape(state,'TAPE-ZHAO')?'TAPE-ZHAO':null);
       }
       this.tapePlaying = false;
       this.tapeMode = { speed: 'normal', reverse: false };
@@ -618,7 +692,7 @@ export class OverlayManager {
     const match = code.match(/^Digit([1-9])$/);
     if (!match) return false;
     const index = Number(match[1]) - 1;
-    const choices = getAvailableDialogueChoices(state);
+    const choices = dialogueChoices(state);
     const chosen = choices[index];
     if (!chosen) return false;
     this.cb.onChooseDialogue(chosen.id);
@@ -651,6 +725,7 @@ export class OverlayManager {
     if (!showHud) return;
 
     this.hudRoom.textContent = ROOM_TITLES[state.currentRoom] ?? state.currentRoom;
+    this.expansionHud.update({ roomId:state.currentRoom, loft:state.expansion?.loft });
     this.hudClock.textContent = stationClock(state.elapsedSec);
     this.hudActPill.textContent = ACT_META[state.act].title;
 
@@ -703,7 +778,10 @@ export class OverlayManager {
       (bars[i] as HTMLElement).style.height = `${h}px`;
     }
 
-    this.hudCaseCount.textContent = `${state.discoveredEvidence.length}/${TOTAL_EVIDENCE}`;
+    const loft=state.expansion?.loft;
+    const extra=loft ? loft.discoveredLoftDocs.length+loft.collectedLoftItems.length+Number(loft.zhaoTape!=='missing')
+      +Number(loft.zhaoTape==='decoded')+Number(loft.logReadUnderUv) : 0;
+    this.hudCaseCount.textContent = `${state.discoveredEvidence.length+extra}/${TOTAL_EVIDENCE+(loftFileOpen(state)?loftCardCount:0)}`;
 
     if (opts?.hidingLabel) {
       this.reticleWrap.classList.remove('is-active');
@@ -715,8 +793,8 @@ export class OverlayManager {
         this.promptSub.style.display = 'block';
       } else {
         this.promptTitle.textContent = `[E] ${target.label}`;
-        const sub =
-          target.requiresZone && !isZonePowered(state, target.requiresZone)
+        const sub = target.id==='loft_hatch_up' ? loftHatchStatus(state)
+          : target.requiresZone && !isZonePowered(state, target.requiresZone)
             ? '未通电 · 需先去配电井合闸'
             : target.sublabel ?? '';
         this.promptSub.textContent = sub;
@@ -741,9 +819,10 @@ export class OverlayManager {
       return;
     }
 
-    const node = DIALOGUES[state.activeDialogueId];
+    const node = Object.hasOwn(EXPANSION_DIALOGUES,state.activeDialogueId)
+      ? EXPANSION_DIALOGUES[state.activeDialogueId] : DIALOGUES[state.activeDialogueId];
     if (!node) return;
-    const choices = getAvailableDialogueChoices(state);
+    const choices = dialogueChoices(state);
     const key = `${node.id}:${choices.map((c) => c.id).join(',')}`;
     if (this.renderedDialogueKey === key) return;
     this.clearRoomCallout();
@@ -760,7 +839,7 @@ export class OverlayManager {
           ? '暗道内线听筒'
           : node.channel === 'slot_whisper'
             ? '焊门门缝'
-            : '现场记录';
+            : node.channel==='through_grille' ? '北阁检修网' : '现场记录';
     const speaker = el('div', 'dialogue-speaker');
     const wave = el('span', 'dialogue-wave');
     wave.innerHTML = '<i></i><i></i><i></i><i></i>';
@@ -775,7 +854,7 @@ export class OverlayManager {
     const choiceList = el('div', 'dialogue-choices');
     choices.forEach((choice, idx) => {
       const isConfront = Boolean(
-        choice.requiresEvidence || choice.requiresAnyEvidence || choice.requiresContradiction || choice.angerBurst,
+        choice.requiresEvidence || choice.requiresAnyEvidence || choice.requiresContradiction || ('angerBurst' in choice && choice.angerBurst),
       );
       const btn = el('button', `dialogue-choice-btn${isConfront ? ' is-confront' : ''}`);
       btn.type = 'button';
@@ -926,11 +1005,12 @@ export class OverlayManager {
 
   private renderInspectModal(state: GameState): void {
     if (!this.inspectTarget) return;
-    const isWheel = this.inspectTarget === 'wheel';
-    const isTape = !isWheel && this.inspectTarget in TAPES;
-    const doc = !isWheel && !isTape ? DOCUMENTS[this.inspectTarget as DocumentId] : null;
-    const tape = isTape ? TAPES[this.inspectTarget as TapeId] : null;
-    this.inspectBackRevealed = !!doc && isDocumentBackKnown(state, doc.id);
+    const target=this.inspectTarget;
+    const isWheel = target === 'wheel';
+    const doc = Object.hasOwn(inspectDocs,target) ? inspectDocs[target as InspectDocumentId] : null;
+    const tape = Object.hasOwn(DECK_TAPES,target) ? DECK_TAPES[target as DeckTapeId] : null;
+    const item = Object.hasOwn(EXPANSION_ITEMS,target) ? EXPANSION_ITEMS[target as keyof typeof EXPANSION_ITEMS] : null;
+    this.inspectBackRevealed = !!doc && (isExpansionInspectId(doc.id) ? state.viewedDocumentBacks.includes(doc.id) : isDocumentBackKnown(state, doc.id));
     const revealBack = () => {
       if (!doc || this.inspectBackRevealed) return;
       this.inspectBackRevealed = true;
@@ -942,8 +1022,8 @@ export class OverlayManager {
     const header = el('div', 'modal-header');
     const titleGroup = el('div', 'modal-title-group');
     titleGroup.append(
-      el('span', 'modal-kicker', isWheel ? 'KEY ITEM // 机械部件' : isTape ? 'AUDIO TAPE // 磁带物证' : `EVIDENCE // ${doc!.id}`),
-      el('h2', 'modal-title', isWheel ? '地表气密主闸液压手轮' : isTape ? tape!.label : doc!.title),
+      el('span', 'modal-kicker', isWheel || item ? 'KEY ITEM // 随身物品' : tape ? 'AUDIO TAPE // 磁带物证' : `EVIDENCE // ${target}`),
+      el('h2', 'modal-title', doc?.title ?? tape?.label ?? item?.title ?? '地表气密主闸液压手轮'),
     );
     const closeBtn = el('button', 'btn btn-ghost', this.inspectReturnBoard ? '返回卷宗 (Esc)' : '收起物证 (Esc)');
     closeBtn.type = 'button';
@@ -969,7 +1049,7 @@ export class OverlayManager {
     flipBtn.addEventListener('click', () => {
       const side = this.inspectViewer?.visibleSide === 'front' ? 'back' : 'front';
       this.inspectViewer?.flip(side);
-      if (side === 'back') revealBack();
+      if (side === 'back' && !isExpansionInspectId(target)) revealBack();
       this.updateInspectTranscript(this.lastState ?? state);
     });
     const uvBtn = el(
@@ -1002,9 +1082,9 @@ export class OverlayManager {
       if (side === 'back') revealBack();
       this.updateInspectTranscript(this.lastState ?? state);
     };
-    if (isWheel) this.inspectViewer.setItem('wheel');
-    else if (tape) this.inspectViewer.setItem(tape);
-    else if (doc) this.inspectViewer.setItem(doc);
+    if (isWheel || isExpansionInspectId(target)) this.inspectViewer.setItem(target);
+    else if (target==='TAPE-2001' || target==='TAPE-WANG') this.inspectViewer.setItem(TAPES[target]);
+    else this.inspectViewer.setItem(DOCUMENTS[target]);
     this.inspectViewer.setUvMode(this.inspectUvOn);
     this.inspectViewer.start();
   }
@@ -1026,9 +1106,16 @@ export class OverlayManager {
       return;
     }
 
-    if (this.inspectTarget in TAPES) {
-      const tape = TAPES[this.inspectTarget as TapeId];
-      const decoded = state.decodedTapes.includes(tape.id);
+    if (this.inspectTarget in EXPANSION_ITEMS) {
+      const item=EXPANSION_ITEMS[this.inspectTarget as keyof typeof EXPANSION_ITEMS];
+      const sec=el('div','doc-section');
+      sec.append(el('div','doc-section-label',item.title),el('p','',item.detail));
+      host.append(sec);
+      return;
+    }
+    if (this.inspectTarget in DECK_TAPES) {
+      const tape = DECK_TAPES[this.inspectTarget as DeckTapeId];
+      const decoded = decodedTape(state,tape.id);
       const sec = el('div', 'doc-section');
       sec.append(
         el('div', 'doc-section-label', '磁带标注'),
@@ -1044,7 +1131,7 @@ export class OverlayManager {
       return;
     }
 
-    const doc = DOCUMENTS[this.inspectTarget as DocumentId];
+    const doc = inspectDocs[this.inspectTarget as InspectDocumentId];
     const frontSec = el('div', 'doc-section');
     frontSec.append(el('div', 'doc-section-label', `正面记录 · ${doc.subtitle}`));
     for (const line of doc.frontText) frontSec.append(el('p', '', line));
@@ -1066,7 +1153,8 @@ export class OverlayManager {
     if (hasUv) {
       const side = this.inspectViewer?.visibleSide ?? 'front';
       const visibleInk = side === 'front' ? doc.uvFrontText : doc.uvBackText;
-      const recorded = state.uvScannedDocuments.includes(doc.id);
+      const recorded = isExpansionInspectId(doc.id) ? doc.id==='DOC-LOFT-LOG' && state.expansion?.loft?.logReadUnderUv
+        : state.uvScannedDocuments.includes(doc.id);
       const exposed = (face: ArtifactSide) => recorded || this.inspectViewer?.hasUvExposure(face);
       const uvSec = el('div', `doc-section${this.inspectUvOn ? ' is-uv' : ''}`);
       uvSec.append(el('div', 'doc-section-label', '紫外显影区 · 365nm ' + (this.inspectUvOn ? '已开启' : '已关闭')));
@@ -1169,11 +1257,11 @@ export class OverlayManager {
 
     const grid = el('div', 'tape-deck-grid');
     const list = el('div', 'tape-slot-list');
-    const allTapes: TapeId[] = ['TAPE-WANG', 'TAPE-2001'];
+    const allTapes: DeckTapeId[] = ['TAPE-WANG', 'TAPE-2001', 'TAPE-ZHAO'];
     for (const id of allTapes) {
-      const owned = state.collectedTapes.includes(id);
-      const decoded = state.decodedTapes.includes(id);
-      const spec = TAPES[id];
+      const owned = ownsTape(state,id);
+      const decoded = decodedTape(state,id);
+      const spec = DECK_TAPES[id];
       const slot = el(
         'button',
         `tape-slot${this.selectedTape === id ? ' is-selected' : ''}${!owned ? ' is-empty' : ''}`,
@@ -1182,7 +1270,7 @@ export class OverlayManager {
       slot.disabled = !owned;
       slot.append(
         el('div', 'breaker-code', owned ? (decoded ? '已还原原声' : '已拾取 · 待听辨') : '空带槽 · 未找到'),
-        el('div', '', owned ? spec.label : '尚未在档案室找到该磁带'),
+        el('div', '', owned ? id==='TAPE-ZHAO'?'09.11 赵 · '+spec.label:spec.label : '尚未找到该磁带'),
       );
       slot.addEventListener('click', () => {
         if (this.tapePlaying) {
@@ -1202,7 +1290,7 @@ export class OverlayManager {
     this.tapeWaveCanvas.height = 112;
     deck.append(this.tapeWaveCanvas);
 
-    const spec = this.selectedTape ? TAPES[this.selectedTape] : null;
+    const spec = this.selectedTape ? DECK_TAPES[this.selectedTape] : null;
     const controls = el('div', 'tape-controls');
 
     const playBtn = el('button', `btn ${this.tapePlaying ? 'btn-danger' : 'btn-primary'}`, this.tapePlaying ? '停止放音' : '开始放音');
@@ -1251,13 +1339,13 @@ export class OverlayManager {
     controls.append(playBtn, slowBtn, revBtn);
     deck.append(controls);
 
-    const matched = Boolean(spec && evaluateTapePlayback(spec.id, this.tapeMode));
-    const decodedAlready = Boolean(spec && state.decodedTapes.includes(spec.id));
+    const matched = spec && spec.requiredMode.speed === this.tapeMode.speed && spec.requiredMode.reverse === this.tapeMode.reverse;
+    const decodedAlready = Boolean(spec && decodedTape(state,spec.id));
     const showDecoded = Boolean(spec && ((this.tapePlaying && matched) || decodedAlready));
 
     const box = el('div', `tape-transcript-box${showDecoded ? ' is-decoded' : ''}`);
     if (!spec) {
-      box.textContent = '先在档案室找到录音带，再放入卡座听辨。';
+      box.textContent = '先找到录音带，再放入卡座听辨。';
     } else if (showDecoded) {
       box.append(
         el('div', 'doc-section-label', '人声已清晰还原'),
@@ -1486,12 +1574,23 @@ export class OverlayManager {
   }
 
   private renderCaseBoardModal(state: GameState): void {
+    const loft=state.expansion?.loft ?? untouchedLoft;
+    const context=getLoftDialogueContext(loft,state);
+    const gateEvidence=state.expansion?.act5?.evidence.filter(id=>id==='DOC-GU-STUB' || id==='ITEM-PLAYER-PHONE') ?? [];
+    const found: ExpansionEvidenceId[]=[...context.evidence,...gateEvidence];
+    const rooms: (PlayableRoomId|'GATE-09')[]=[...baseRooms];
+    const expanded=loftFileOpen(state);
+    if (expanded) rooms.push('LOFT-08');
+    if (gateEvidence.length) rooms.push('GATE-09');
+    const allCards=Object.values(CASE_CARDS).filter(c=>rooms.some(r=>r===c.roomId));
+    const total=allCards.length, solvedIds=context.solvedContradictions;
+    const links: CaseLink[]=expanded ? allLinks : CONTRADICTIONS;
     const backdrop = el('div', 'modal-backdrop');
     const shell = el('div', this.caseTab === 'evidence' ? 'modal-shell case-evidence' : 'modal-shell');
     const header = el('div', 'modal-header');
     const tg = el('div', 'modal-title-group');
     tg.append(
-      el('span', 'modal-kicker', `${ACT_META[state.act].title} // 物证 ${state.discoveredEvidence.length}/${TOTAL_EVIDENCE} · 戳穿谎言 ${state.solvedContradictions.length}/${CONTRADICTIONS.length}`),
+      el('span', 'modal-kicker', `${ACT_META[state.act].title} // 物证 ${found.length}/${total} · 戳穿谎言 ${solvedIds.length}/${links.length}`),
       el('h2', 'modal-title', '许明的随身案件卷宗'),
     );
     const close = el('button', 'btn btn-ghost', '合上卷宗 (Tab / Esc)');
@@ -1524,6 +1623,7 @@ export class OverlayManager {
       if (state.keyItems.includes('ITEM-WHEEL-MAIN')) invNames.push('主液压手轮（隔离室）');
       if (state.keyItems.includes('ITEM-WHEEL-BACKUP')) invNames.push('备用液压手轮（王磊暗格）');
       if (state.wheelMountedOnExit) invNames.push('【手轮已安装至 EXIT-00】');
+      for (const id of loft.collectedLoftItems) invNames.push(EXPANSION_ITEMS[id].title);
       itemsBar.append(
         el('div', 'doc-section-label', '随身携带关键物品'),
         el('p', '', invNames.length ? invNames.join(' · ') : '目前仅有随身记录仪、双光手电（白光 / 365nm 紫外）与工具包。'),
@@ -1563,15 +1663,13 @@ export class OverlayManager {
       const cols = el('div', 'case-3col');
 
       const left = el('div', 'case-pane');
-      left.append(el('div', 'case-pane-title', `已收集物证 (${state.discoveredEvidence.length}/${TOTAL_EVIDENCE})`));
+      left.append(el('div', 'case-pane-title', `已收集物证 (${found.length}/${total})`));
 
       // Room-by-room completion tracker for full-collection clarity (zero spoilers)
-      const roomOrder: RoomId[] = ['CR-01', 'COR-02', 'PWR-03', 'DOR-04', 'ARC-05', 'ISO-06', 'DUCT-07'];
       const roomGrid = el('div', 'room-progress-grid');
-      const allCards = Object.values(EVIDENCE_CATALOG);
-      for (const rId of roomOrder) {
+      for (const rId of rooms) {
         const roomCards = allCards.filter((c) => c.roomId === rId);
-        const foundCount = roomCards.filter((c) => state.discoveredEvidence.includes(c.id)).length;
+        const foundCount = roomCards.filter((c) => found.includes(c.id)).length;
         const done = foundCount >= roomCards.length;
         const chip = el('span', `room-chip${done ? ' is-complete' : ' is-missing'}`, `${done ? '✓ ' : ''}${rId} ${foundCount}/${roomCards.length}`);
         chip.title = `${ROOM_TITLES[rId]}：已收集 ${foundCount}/${roomCards.length} 条物证`;
@@ -1579,19 +1677,19 @@ export class OverlayManager {
       }
       left.append(roomGrid);
 
-      const usedInSolved = new Set<EvidenceId>();
-      for (const c of CONTRADICTIONS) {
-        if (!state.solvedContradictions.includes(c.id)) continue;
+      const usedInSolved = new Set<ExpansionEvidenceId>();
+      for (const c of links) {
+        if (!solvedIds.includes(c.id)) continue;
         usedInSolved.add(c.evidenceA);
         usedInSolved.add(c.evidenceB);
         if (c.alternateEvidenceB) usedInSolved.add(c.alternateEvidenceB);
       }
 
-      if (state.discoveredEvidence.length === 0) {
+      if (found.length === 0) {
         left.append(el('p', 'hud-meta', '尚未收集物证。先环顾总控室桌面与走廊地面，按 E 检视可疑物品。'));
       }
-      for (const id of state.discoveredEvidence) {
-        const entry = EVIDENCE_CATALOG[id];
+      for (const id of found) {
+        const entry = CASE_CARDS[id];
         if (!entry) continue;
         const isA = this.pickA === id;
         const isB = this.pickB === id;
@@ -1606,7 +1704,8 @@ export class OverlayManager {
         }
         tags.append(el('span', 'evidence-tag', `${entry.roomId} · ${entry.category}`));
         head.append(el('span', '', entry.title), tags);
-        card.append(head, el('div', 'evidence-card-desc', entry.detail));
+        const detail = id === 'DOC-LOFT-LOG' && !loft.logReadUnderUv ? EXPANSION_DOCUMENTS[id].frontText[0] : entry.detail;
+        card.append(head, el('div', 'evidence-card-desc', detail));
 
         const row = el('div');
         row.style.display = 'flex';
@@ -1637,7 +1736,7 @@ export class OverlayManager {
         selBtn.addEventListener('click', togglePick);
         row.append(selBtn);
 
-        if (id in DOCUMENTS || id in TAPES) {
+        if (id in DOCUMENTS || id in TAPES || isExpansionInspectId(id)) {
           const inspectBtn = el('button', 'btn btn-ghost', '3D 重看');
           inspectBtn.type = 'button';
           inspectBtn.style.padding = '4px 9px';
@@ -1653,14 +1752,14 @@ export class OverlayManager {
       const instructions = el('div', 'hud-meta', '成对证物会自动归档。选取两条线索可');
       instructions.append(el('span', 'keep-phrase', '手动核对。'));
       center.append(
-        el('div', 'case-pane-title', `「戳穿谎言」核心破绽 (${state.solvedContradictions.length}/${CONTRADICTIONS.length})`),
+        el('div', 'case-pane-title', `「戳穿谎言」核心破绽 (${solvedIds.length}/${links.length})`),
         instructions,
       );
       const linker = el('div', 'linker-box');
       const slotA = el('div', 'linker-slot');
-      slotA.append(el('strong', '', '线索 A'), el('span', '', this.pickA ? EVIDENCE_CATALOG[this.pickA].title : '点击任意物证卡片选入'));
+      slotA.append(el('strong', '', '线索 A'), el('span', '', this.pickA ? CASE_CARDS[this.pickA].title : '点击任意物证卡片选入'));
       const slotB = el('div', 'linker-slot');
-      slotB.append(el('strong', '', '线索 B'), el('span', '', this.pickB ? EVIDENCE_CATALOG[this.pickB].title : '再选另一条矛盾物证'));
+      slotB.append(el('strong', '', '线索 B'), el('span', '', this.pickB ? CASE_CARDS[this.pickB].title : '再选另一条矛盾物证'));
       linker.append(slotA, slotB);
 
       const linkActions = el('div');
@@ -1688,32 +1787,32 @@ export class OverlayManager {
       linkActions.append(compareBtn, clearBtn);
       center.append(linker, linkActions);
 
-      for (const [index, c] of CONTRADICTIONS.entries()) {
-        const solved = state.solvedContradictions.includes(c.id);
-        const hasA = state.discoveredEvidence.includes(c.evidenceA);
-        const bCandidates: EvidenceId[] = [c.evidenceB, ...(c.alternateEvidenceB ? [c.alternateEvidenceB] : [])];
-        const ownedB = bCandidates.find((id) => state.discoveredEvidence.includes(id));
+      for (const [index, c] of links.entries()) {
+        const solved = solvedIds.includes(c.id);
+        const hasA = found.includes(c.evidenceA);
+        const bCandidates: ExpansionEvidenceId[] = [c.evidenceB, ...(c.alternateEvidenceB ? [c.alternateEvidenceB] : [])];
+        const ownedB = bCandidates.find((id) => found.includes(id));
         if (solved) {
           const box = el('div', 'contradiction-solved');
           const proofB = ownedB ?? c.evidenceB;
           box.append(
             el('h4', '', `✓ ${c.title}`),
             el('p', '', c.conclusion),
-            el('div', 'contradiction-proof', `关联佐证：${EVIDENCE_CATALOG[c.evidenceA].title} × ${EVIDENCE_CATALOG[proofB].title}`),
+            el('div', 'contradiction-proof', `关联佐证：${CASE_CARDS[c.evidenceA].title} × ${CASE_CARDS[proofB].title}`),
           );
           center.append(box);
         } else {
           const box = el('div', 'contradiction-pending');
           const ownedCount = Number(hasA) + Number(Boolean(ownedB));
-          const missingRooms = new Set<RoomId>();
-          if (!hasA) missingRooms.add(EVIDENCE_CATALOG[c.evidenceA].roomId);
+          const missingRooms = new Set<string>();
+          if (!hasA) missingRooms.add(CASE_CARDS[c.evidenceA].roomId);
           if (!ownedB) {
-            for (const bid of bCandidates) missingRooms.add(EVIDENCE_CATALOG[bid].roomId);
+            for (const bid of bCandidates) missingRooms.add(CASE_CARDS[bid].roomId);
           }
           const ownedTitle = hasA
-            ? EVIDENCE_CATALOG[c.evidenceA].title
+            ? CASE_CARDS[c.evidenceA].title
             : ownedB
-              ? EVIDENCE_CATALOG[ownedB].title
+              ? CASE_CARDS[ownedB].title
               : null;
           box.append(el('h4', '', '待核验疑点 ' + String(index + 1).padStart(2, '0')));
           if (ownedCount === 2) {
@@ -1738,7 +1837,7 @@ export class OverlayManager {
       right.append(el('div', 'case-pane-title', '随身备忘录'));
       const notes = el('textarea', 'notes-area');
       notes.setAttribute('aria-label', '随身备忘录');
-      notes.placeholder = '记下密码、怀疑对象、或话里的漏洞……';
+      notes.placeholder = '记下密码、怀疑对象或话里的漏洞…';
       notes.value = state.notes;
       notes.addEventListener('input', () => this.cb.onNotesChange(notes.value));
       right.append(notes);
@@ -1916,6 +2015,7 @@ export class OverlayManager {
   }
 
   dispose(): void {
+    this.expansionHud.dispose();
     this.cleanupTransientModal();
     window.clearTimeout(this.actBannerTimer);
     this.clearRoomCallout();

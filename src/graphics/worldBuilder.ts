@@ -4,10 +4,13 @@ import { Reflector } from 'three/addons/objects/Reflector.js';
 import { DOCUMENTS, POWER_ZONE_LIST, TAPES } from '../data/storyData';
 import { CCTV_CHANNELS, CCTV_HEIGHT, CCTV_WIDTH, clampCctvPan, type CctvClip } from '../systems/cctv';
 import { HORROR_TIMING } from '../systems/storyEngine';
+import { getExpansionRoomAt } from '../data/expansionData';
+import type { LoftState } from '../systems/loftEngine';
+import { buildLoftWorld } from './loftWorldBuilder';
 import { getInvestigationRoom, nextPatrolWaypoint, SEARCH_ROUTES, WORK_LAMP_HALF_ANGLE } from '../systems/horrorDirector';
 import type {
   BulkheadChoice, DocumentId, FlashlightMode, HorrorState, InteractableDef, KeyItemId,
-  PowerZoneId, RoomId, TapeId,
+  PlayableRoomId, PowerZoneId, RoomId, TapeId,
 } from '../types';
 import { buildArtifactModel } from './inspectViewer';
 import { EXIT_STAIRS, sampleShenViewport, shenReaction, stairHeight, type EndingFrame, type ShenViewportState } from './endingChoreography';
@@ -21,6 +24,8 @@ import {
 } from './textures';
 
 export interface ColliderBox {
+  minY?: number;
+  maxY?: number;
   minX: number;
   maxX: number;
   minZ: number;
@@ -41,6 +46,9 @@ export interface HidingSpotPose {
 
 export interface BunkerWorld {
   colliders: ColliderBox[];
+  loftColliders: ColliderBox[];
+  getCollidersAtElevation(y: number): ColliderBox[];
+  updateLoftState(state: LoftState, dt: number, serviceOpen?: boolean): void;
   interactables: THREE.Object3D[];
   updatePowerVisuals(zones: Record<PowerZoneId, boolean>, blackoutActive: boolean, overloaded: boolean, dt: number): void;
   updateHorrorVisuals(horror: HorrorState, playerPos: THREE.Vector3, playerForward: THREE.Vector3,
@@ -61,6 +69,7 @@ export interface BunkerWorld {
   consumeLoftAudioCues(): ('open' | 'breach' | 'close')[];
   resetTransientVisuals(): void;
   getRoomAt(x: number, z: number): RoomId;
+  getRoomAt(x: number, z: number, y: number): PlayableRoomId;
   sightBlocked(from: XYZ, to: XYZ): boolean;
   getHidingSpotPose(id: string): HidingSpotPose | null;
   isLookingAtObservationGlass(playerPos: THREE.Vector3, playerForward: THREE.Vector3): boolean;
@@ -102,7 +111,10 @@ const doorways: Record<RoomId, readonly [number, number]> = {
   'DUCT-07':SEARCH_ROUTES['DUCT-07'].door, 'ISO-06':[5,-10], 'COR-02':[19,0],
 };
 
-function getRoomAt(x: number, z: number): RoomId {
+function getRoomAt(x: number, z: number): RoomId;
+function getRoomAt(x: number, z: number, y: number): PlayableRoomId;
+function getRoomAt(x: number, z: number, y = 0): PlayableRoomId {
+  if (y >= 4.5 && getExpansionRoomAt([x,y,z]) === 'LOFT-08') return 'LOFT-08';
   let nearest: RoomId = 'CR-01', best = Infinity;
   for (const [id, west, east, north, south] of bays) {
     const distance = Math.max(west - x, 0, x - east) ** 2 + Math.max(north - z, 0, z - south) ** 2;
@@ -1674,16 +1686,34 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
     for(const x of [-.454,.454]) box(port,collar,x,0,0,.039,.455,.22);
     for(const y of [-.220,.220]) box(port,collar,0,y,0,.935,.033,.22);
     const bars=group(port,'Welded grille');
-    for(let i=0;i<6;i++) rod(bars,steel,[-.36+i*.144,-.212,.089],[-.36+i*.144,.212,.089],.0205);
+    const recess=-.07;
+    bars.position.z=recess;
+    // At the grille the torch can be just a few centimetres away. Give these
+    // matte finishes a soft highlight shoulder before the bodycam's global exposure.
+    function softenTorchHighlight(material: THREE.MeshStandardMaterial, shoulder: number) {
+      material.onBeforeCompile = shader => {
+        shader.uniforms.highlightShoulder = { value: shoulder };
+        shader.fragmentShader = 'uniform float highlightShoulder;\n' + shader.fragmentShader.replace(
+          '#include <opaque_fragment>',
+          'outgoingLight /= 1.0 + max(max(outgoingLight.r, outgoingLight.g), outgoingLight.b) / highlightShoulder;\n#include <opaque_fragment>');
+      };
+    }
+    const oiledIron=new THREE.MeshPhysicalMaterial({color:0x1d201d,roughness:.96,metalness:.12,specularIntensity:.08});
+    softenTorchHighlight(oiledIron,.17);
+    for(let i=0;i<6;i++) rod(bars,oiledIron,[-.36+i*.144,-.212,.089],[-.36+i*.144,.212,.089],.0205);
     const figure=group(port,'Occupant of the maintenance recess');
+    figure.position.z=recess;
     const shen=buildHuman('Shen Lan behind the grille',true,figure,true);
     shen.actor.visible=true;shen.actor.scale.set(.92,.99,.95);
     // Her sightline falls between the two middle bars when approached head-on.
     shen.actor.position.set(.012,-1.51,-.415);
     for(const arm of shen.arms) arm.hand.visible=false;
     const reachBar=armReach(shen,1), reachSlot=armReach(shen,0);
-    const skin=new THREE.MeshPhysicalMaterial({color:0x78695d,map:hideMap,roughness:.92,specularIntensity:.14});
+    const skin=new THREE.MeshPhysicalMaterial({color:0x6c6055,map:hideMap,roughness:.92,specularIntensity:.14});
     const nails=matte(0x62554b,.92);
+    softenTorchHighlight(skin,.68);
+    softenTorchHighlight(nails,.55);
+    softenTorchHighlight(shen.finishes[0],.36);
     const hand=group(figure,'Right hand on the grille',.216,-.054,.089);
     oval(hand,skin,-.032,-.008,-.039,.040,.053,.022).rotation.z=-.21;
     const fingerJoints:THREE.Group[]=[];
@@ -1707,7 +1737,7 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
     oval(cuff,brass,-.025,.010,.041,.010,.010,.003);
     oval(cuff,black,.013,.019,.043,.009,.007,.0018);
     cable(cuff,fabric,[[.009,.018,.045],[.016,.022,.052],[.022,.012,.047],[.019,.003,.050]],.0016);
-    const tray=group(port,'Transfer slot sill',-.288,-.193,.005);
+    const tray=group(port,'Transfer slot sill',-.288,-.193,.005+recess);
     box(tray,alloy,0,-.004,0,.123,.011,.25);
     const cassette=group(tray,'Cassette case with a paper spine',0,.013,-.34);
     box(cassette,rubber,0,0,0,.099,.016,.073);
@@ -1716,7 +1746,12 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
     const passingHand=group(figure,'Left hand under the cassette',-.29,-.163,-.44);
     oval(passingHand,skin,0,0,-.018,.033,.018,.052);
     for(let i=0;i<4;i++) oval(passingHand,skin,-.022+i*.014,-.005,.027,.0065,.008,.027-i*.002);
-    for(const part of [shen.head,hand,passingHand]) part.traverse(node=>{node.castShadow=false;});
+    const complexion=new Set<THREE.MeshPhysicalMaterial>();
+    shen.head.traverse(node=>{
+      if(node instanceof THREE.Mesh && node.material instanceof THREE.MeshPhysicalMaterial) complexion.add(node.material);
+    });
+    for(const material of complexion) material.color.multiplyScalar(.86);
+    for(const part of [shen.head,hand,passingHand]) part.traverse(node=>{node.castShadow=node.receiveShadow=false;});
     const rim=new THREE.PointLight(0x91a8ad,.24,1.12,2);
     rim.position.set(-.28,.21,-.23);port.add(rim);
     const cool=new THREE.Color(0x91a8ad),warm=new THREE.Color(0xd2ac77);
@@ -1745,7 +1780,7 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
         shen.head.rotation.set(damp(shen.head.rotation.x,.035+pose.pitch+pose.nod,7,dt),
           damp(shen.head.rotation.y,pose.yaw,6,dt),-.034+.055*pose.withdraw,'YXZ');
       }
-      bars.position.z=pose.rattle;
+      bars.position.z=recess+pose.rattle;
       const squeeze=1-.11*grip;
       hand.scale.set(squeeze,1,squeeze);
       hand.position.set(.216,-.054+.082*pose.raise-.105*Math.max(pose.withdraw,handBack),.089+pose.rattle-.51*handBack);
@@ -1761,7 +1796,7 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
     return {update,set(value:ShenViewportState){state=value;},restore(){settled=true;},
       setPresent(present:boolean){figure.visible=present;},
       reset(){age=breathClock=handBack=0;grip=.79;mode='idle';settled=false;shen.head.rotation.set(.035,0,-.034);
-        shen.actor.position.z=-.415;bars.position.z=0;cassette.visible=false;}};
+        shen.actor.position.z=-.415;bars.position.z=recess;cassette.visible=false;}};
   }
 
   function buildDuct() {
@@ -2297,7 +2332,6 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
     box(loft, shaftWall, 0, 1.05, .52, 1.14, 2.10, .10);
     box(loft, shaftWall, -.52, 1.05, 0, .10, 2.10, .94);
     box(loft, shaftWall, .52, 1.05, 0, .10, 2.10, .94);
-    box(loft, shaftWall, 0, 2.13, 0, 1.14, .10, 1.14);
     for (const sz of [-.50, .50]) box(loft, steel, 0, -.026, sz, 1.08, .056, .068);
     for (const sx of [-.50, .50]) box(loft, steel, sx, -.026, 0, .068, .056, .94);
     for (const sx of [-.50, .50]) for (const sz of [-.50, .50]) {
@@ -2354,9 +2388,13 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
     const spill = new THREE.PointLight(0xffb15c, 0, 4.8, 1.8);
     spill.position.set(0, .72, -.06);
     loft.add(spill);
+    let serviceTravel=0;
     return {
       trapdoor,
+      service(open: boolean, dt: number) { serviceTravel=damp(serviceTravel,Number(open),12,dt); },
       set(open: number, drop: number, glow: number, breached: boolean, breachT: number) {
+        open=Math.max(open,serviceTravel);
+        drop=Math.max(drop,serviceTravel);
         trapdoor.rotation.x = 1.46 * clamp(open, 0, 1.08);
         const upperP = smoothstep(drop, 0, .65), lowerP = smoothstep(drop, .20, 1);
         ladderUpper.position.y = THREE.MathUtils.lerp(1.56, .06, upperP);
@@ -2849,6 +2887,7 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
   const power=buildPower(), dorm=buildDorm(), archive=buildArchive(), duct=buildDuct();
   buildIsolation();
   const northLoft=buildNorthLoft(), actors=buildActors(northLoft), lanternPass=buildLanternPass(), lights=buildLights(power.room);
+  const loft=buildLoftWorld(root,register,{concrete,wood,steel});
   const runner=buildHuman('Shen Lan on the surface steps',true,exit.exterior,true);
   runner.actor.scale.set(.92,.99,.95);
   const rainFinishes=new Set<THREE.MeshStandardMaterial>();
@@ -3074,17 +3113,22 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
   exit.set(0); exit.crank(0);
   return {
     colliders,interactables,getRoomAt,sightBlocked,isLookingAtObservationGlass,updatePowerVisuals,renderCctvConsoleFrame,
+    loftColliders:loft.colliders,
+    getCollidersAtElevation(y) { return y>=4.5 ? loft.colliders : colliders; },
+    updateLoftState(state,dt,serviceOpen=state.playerInLoft) {
+      loft.update(state,dt); northLoft.service(serviceOpen,dt); invalidatePick();
+    },
     getHidingSpotPose(id) {return hidingSpots.get(id) ?? null;},
     updateHorrorVisuals(horror,playerPos,playerForward,flashlightMode,dt,nowSec,shiftElapsedSec=nowSec) {
       invalidatePick();
-      const room=getRoomAt(playerPos.x,playerPos.z), elapsed=Math.max(0,dt);
+      const room=getRoomAt(playerPos.x,playerPos.z,playerPos.y), elapsed=Math.max(0,dt);
       patrolling=horror.stalker.active;
       if(patrolling) {
         sightline.origin.fromArray(horror.stalker.position);
         sightline.origin.y+=1.53;
       }
       beamOrigin.value.copy(playerPos);beamAim.value.copy(playerForward).normalize();
-      for(const patch of traces) patch.mesh.visible=flashlightMode==='uv' && patch.rooms.includes(room);
+      for(const patch of traces) patch.mesh.visible=flashlightMode==='uv' && room!=='LOFT-08' && patch.rooms.includes(room);
       dorm.rattle(horror.dormRattleSec ?? 0);
       lanternPass(endingFrame?0:horror.corridorLanternSec ?? 0);
       lights.horror(horror,nowSec,endingFrame);
@@ -3142,7 +3186,7 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
       if(recordings) root.add(recordings.reel);
       root.traverse(o=>{if(o instanceof THREE.SpotLight || o instanceof THREE.PointLight || o instanceof THREE.DirectionalLight) o.dispose();});
       disposeMeshResources(root);root.clear();
-      items.clear();collected.clear();interactables.length=colliders.length=traces.length=0;
+      items.clear();collected.clear();interactables.length=colliders.length=loft.colliders.length=traces.length=0;
     },
   };
 }

@@ -1,14 +1,22 @@
 import * as THREE from 'three';
 import { SoundEngine } from '../audio/soundEngine';
-import { CONTRADICTIONS, DIALOGUES, DOCUMENTS, POWER_ZONES, TAPES } from '../data/storyData';
+import { CONTRADICTIONS, DIALOGUES, DOCUMENTS, EVIDENCE_CATALOG, POWER_ZONES, TAPES } from '../data/storyData';
+import { EXPANSION_CALLOUTS, EXPANSION_CONTRADICTIONS, EXPANSION_DIALOGUES, EXPANSION_DOCUMENTS,
+  EXPANSION_TAPES, getExpansionDialogueChoices, type ExpansionEvidenceId } from '../data/expansionData';
+import { LOFT_CLIMB_SECONDS, sampleLoftClimb } from '../graphics/act5Choreography';
+import { isExpansionInspectId, type ExpansionInspectId } from '../graphics/inspectViewer';
+import { LOFT_FLOOR_Y, LOFT_STEP_OFF } from '../graphics/loftWorldBuilder';
 import { BodycamOverlay, configureRealisticRenderer } from '../graphics/bodycamPost';
 import { ENDING_SECONDS, SKIP_AFTER_SECONDS, crossedEndingCues, fallSightline, sampleEnding,
   type CameraPose, type CinematicEnding, type EndingCue, type EndingFrame } from '../graphics/endingChoreography';
 import { buildBunkerWorld, type BunkerWorld, type HidingSpotPose } from '../graphics/worldBuilder';
-import { FpsController, type TargetedInteractable } from '../player/fpsController';
+import { FpsController, type ColliderBoxLike, type TargetedInteractable } from '../player/fpsController';
 import { cctvInterruption, cctvObservation } from '../systems/cctv';
 import { stepHorrorDirector } from '../systems/horrorDirector';
-import { clearGameState, hasSavedGame, loadGameState, saveGameState } from '../systems/saveSystem';
+import { clearGameState, hasSavedGame, loadGameState, restoreExpansion, saveGameState } from '../systems/saveSystem';
+import { collectLoftItem, collectLoftTape, createInitialLoftState, discoverLoftDocument, dropLoftBolt,
+  enterLoft, exitLoft, getLoftConfrontation, getLoftDialogueContext, getLoftSurveillance, readLoftLogUnderUv,
+  releaseLoftHatch, sabotageLoftPa, stepLoftUrgency, type LoftState } from '../systems/loftEngine';
 import { getReactiveRoomCallout } from '../systems/trustEffects';
 import {
   applyTapeDecode,
@@ -20,6 +28,7 @@ import {
   createInitialGameState,
   discoverBloodTrail,
   discoverDocument,
+  HORROR_TIMING,
   inspectDocumentBack,
   isPowerOverloaded,
   isZonePowered,
@@ -37,9 +46,11 @@ import type {
   ArtifactSide,
   BulkheadChoice,
   DocumentId,
+  DeckTapeId,
   EvidenceId,
   FlashlightMode,
   GameState,
+  InspectDocumentId,
   KeyItemId,
   OverlayType,
   PowerZoneId,
@@ -47,9 +58,50 @@ import type {
   TapeId,
   TapePlaybackMode,
 } from '../types';
-import { OverlayManager, type InspectTarget, type UserSettings } from '../ui/overlays';
+import { DECK_TAPES, loftHatchStatus, OverlayManager, type InspectTarget, type UserSettings } from '../ui/overlays';
 
 const SETTINGS_KEY = 'station_sub07_v2_settings';
+const emptyLoft=createInitialLoftState();
+
+/** The FPS springs operate relative to the walking surface. Picking, the lamp, audio and saved poses use world space. */
+export class FloorFpsController extends FpsController {
+  private readonly floorFrame = new THREE.Group();
+  private retainingPointer = false;
+  constructor(camera: THREE.PerspectiveCamera, element: HTMLElement, scene: THREE.Scene, colliders: readonly ColliderBoxLike[]) {
+    super(camera,element,scene,colliders);
+    this.floorFrame.name='Player walking surface';
+    scene.add(this.floorFrame);
+    this.floorFrame.add(camera);
+  }
+  setFloorY(floorY: number, standingEye = 1.65) {
+    this.floorFrame.position.y = floorY + (standingEye - 1.65);
+  }
+  suspendForClimb(): void {
+    // Clearing the movement keys must not surrender the browser's mouse capture mid-rung.
+    this.retainingPointer = true;
+    try { this.setEnabled(false); } finally { this.retainingPointer = false; }
+    this.setViewmodelVisible(false);
+  }
+  override exitPointerLock(): void {
+    if (!this.retainingPointer) super.exitPointerLock();
+  }
+  override setPose([x,y,z]: [number,number,number],yaw: number,pitch: number) {
+    // The base constructor also sets the initial ground pose, before the frame is attached.
+    super.setPose([x,y-(this.floorFrame?.position.y ?? 0),z],yaw,pitch);
+  }
+  override getPose() {
+    const pose=super.getPose();
+    pose.pos[1]+=this.floorFrame.position.y;
+    return pose;
+  }
+  override dispose() {
+    super.dispose();
+    this.floorFrame.removeFromParent();
+  }
+}
+
+type ClimbDirection = 'up' | 'down';
+interface LoftClimb { direction: ClimbDirection; elapsed: number; rung: number; entry: CameraPose }
 
 /** The reserve follows the player between hiding places. Releasing Space rearms
  * it after a gasp, so a held or repeating key cannot produce a chain of gasps. */
@@ -101,6 +153,9 @@ declare global {
       openOverlay?: (overlay: OverlayType, target?: InspectTarget) => void;
       startNew?: () => void;
       triggerAct3?: () => void;
+      enterLoft?: () => void;
+      setLoftState?: (patch: Partial<LoftState>) => void;
+      openInspectExpansion?: (id: ExpansionInspectId) => void;
     };
   }
 }
@@ -111,7 +166,7 @@ export class GameApp {
   private readonly scene: THREE.Scene;
   private readonly camera: THREE.PerspectiveCamera;
   private readonly world: BunkerWorld;
-  private readonly player: FpsController;
+  private readonly player: FloorFpsController;
   private readonly sound: SoundEngine;
   private readonly bodycam: BodycamOverlay;
   private readonly ui: OverlayManager;
@@ -122,6 +177,11 @@ export class GameApp {
   private lastActBanner: StoryAct = 1;
   private lastSpokenDialogueId: string | null = null;
   private endingSeq: EndingSequence | null = null;
+  private loftClimb: LoftClimb | null = null;
+  private get loft(): LoftState { return this.state.expansion?.loft ?? emptyLoft; }
+  private set loft(loft: LoftState) {
+    if (loft!==this.loft) this.state={...this.state,expansion:{...this.state.expansion,loft}};
+  }
   private readonly cinematicForward = new THREE.Vector3();
   private readonly cinematicUp = new THREE.Vector3();
   private dragHintShown = false;
@@ -163,7 +223,7 @@ export class GameApp {
 
     this.bodycam = new BodycamOverlay(this.host, this.renderer.domElement);
     this.world = buildBunkerWorld(this.scene);
-    this.player = new FpsController(this.camera, this.renderer.domElement, this.scene, this.world.colliders);
+    this.player = new FloorFpsController(this.camera, this.renderer.domElement, this.scene, this.world.colliders);
     this.player.sensitivity = this.settings.sensitivity;
     this.player.setEnabled(false);
 
@@ -172,7 +232,7 @@ export class GameApp {
     this.sound.setMuted(this.settings.muted);
     this.sound.setTtsEnabled(this.settings.ttsEnabled);
 
-    this.state = createInitialGameState();
+    this.state = { ...createInitialGameState(), expansion:restoreExpansion() };
 
     this.ui = new OverlayManager(this.host, {
       onStartNew: () => this.startNewInvestigation(),
@@ -270,6 +330,7 @@ export class GameApp {
     }, opts);
 
     this.renderer.domElement.addEventListener('mousedown', (e) => {
+      if (this.loftClimb) return;
       if (this.endingSeq) {
         if(e.button===0) this.skipEnding();
         return;
@@ -335,7 +396,7 @@ export class GameApp {
     }, opts);
 
     window.addEventListener('keydown', (e) => {
-      if (this.disposed) return;
+      if (this.disposed || this.loftClimb) return;
       if (this.endingSeq && e.code==='Space') {
         e.preventDefault();
         if(!e.repeat) this.skipEnding();
@@ -420,6 +481,11 @@ export class GameApp {
       ...(qa && {
         startNew: () => this.startNewInvestigation(),
         teleport: (pos: [number, number, number], yaw = 0, pitch = 0) => {
+          const currentRoom=this.world.getRoomAt(pos[0],pos[2],pos[1]);
+          this.loftClimb=null;
+          if (currentRoom==='LOFT-08') this.loft={...this.loft,playerInLoft:true};
+          else this.loft=exitLoft(this.loft);
+          this.setWalkingSurface();
           this.player.setPose(pos, yaw, pitch);
           this.roomCalloutPending = true;
           this.ui.clearRoomCallout();
@@ -428,8 +494,38 @@ export class GameApp {
             playerPos: [...pos],
             playerYaw: yaw,
             playerPitch: pitch,
-            currentRoom: this.world.getRoomAt(pos[0], pos[2]),
+            currentRoom,
           };
+        },
+        enterLoft: () => {
+          if (!this.state.started) void this.sound.unlock().catch(() => {});
+          this.endingSeq=this.loftClimb=null;
+          this.exitHidingSpot(true);
+          this.state={...this.state,started:true,act:4,ending:'none',activeDialogueId:null,bulkheadChoice:'none',
+            horror:{...this.state.horror,act3Triggered:true,act3Survived:true,blackoutActive:false,
+              blackoutRemainingSec:0,injuries:0,escapeAlarmActive:false,
+              stalker:{...createInitialGameState().horror.stalker,nextWaveSec:HORROR_TIMING.firstPatrolDelaySec}}};
+          this.lastFrameMs=performance.now();
+          this.lastActBanner=4;
+          this.loft={...exitLoft(this.loft),hatchUnlocked:true,playerInLoft:true};
+          this.placeAtLadderStop('up');
+          this.syncWorldFromState(true);
+          this.openOverlay('none');
+        },
+        setLoftState: (patch: Partial<LoftState>) => {
+          const before=this.loft;
+          const base=patch.playerInLoft === false ? exitLoft(before) : before;
+          this.loft={...base,...structuredClone(patch)};
+          if (before.playerInLoft!==this.loft.playerInLoft) {
+            this.loftClimb=null;
+            this.placeAtLadderStop(this.loft.playerInLoft?'up':'down');
+            this.openOverlay('none');
+          }
+          if (before.paSabotaged!==this.loft.paSabotaged) this.sound.restoreLoftAudio(this.loft.paSabotaged);
+          this.world.updateLoftState(this.loft,5);
+        },
+        openInspectExpansion: (id: ExpansionInspectId) => {
+          if (isExpansionInspectId(id)) this.openInspect(id);
         },
         openOverlay: (overlay: OverlayType, target?: InspectTarget) => {
           if (overlay === 'inspect' && target) this.openInspect(target, false);
@@ -442,6 +538,7 @@ export class GameApp {
   private startNewInvestigation(): void {
     void this.sound.unlock().catch(() => {});
     this.endingSeq = null;
+    this.loftClimb = null;
     this.hidingSpot = null;
     this.resetRunFeedback();
     this.hideDragPoint = null;
@@ -450,8 +547,10 @@ export class GameApp {
     this.ui.setHidingOverlay(null, false);
     this.ui.setCrankProgress(null);
     this.lastSpokenDialogueId = null;
-    this.state = { ...createInitialGameState(), started: true };
+    this.state = { ...createInitialGameState(), started: true, expansion:restoreExpansion() };
     this.lastActBanner = 1;
+    this.setWalkingSurface();
+    this.player.battery=this.state.battery;
     this.player.setPose(this.state.playerPos, this.state.playerYaw, this.state.playerPitch);
     this.player.setFlashlightMode('white');
     this.state = { ...this.state, flashlightMode: 'white' };
@@ -464,13 +563,14 @@ export class GameApp {
   }
 
   private continueSavedInvestigation(): void {
-    const saved = loadGameState();
+    const saved = loadGameState({withExpansion:true});
     if (!saved) {
       this.startNewInvestigation();
       return;
     }
     void this.sound.unlock().catch(() => {});
     this.endingSeq = null;
+    this.loftClimb = null;
     this.hidingSpot = null;
     this.resetRunFeedback();
     this.hideDragPoint = null;
@@ -482,7 +582,11 @@ export class GameApp {
     this.state = { ...saved, started: true };
     this.lastSaveAt = saved.elapsedSec;
     this.lastActBanner = this.state.act;
+    this.setWalkingSurface();
+    this.player.battery=saved.battery;
     this.player.setPose(this.state.playerPos, this.state.playerYaw, this.state.playerPitch);
+    if (this.loft.playerInLoft && this.world.getRoomAt(saved.playerPos[0],saved.playerPos[2],saved.playerPos[1])!=='LOFT-08')
+      this.placeAtLadderStop('up');
     this.player.setFlashlightMode(this.state.flashlightMode);
     this.syncWorldFromState(true);
     if (this.state.ending !== 'none') {
@@ -547,6 +651,140 @@ export class GameApp {
     this.openOverlay('none');
   }
 
+  private setWalkingSurface(): void {
+    this.player.setFloorY(this.loft.playerInLoft ? LOFT_FLOOR_Y : 0, this.loft.playerInLoft ? 1.57 : 1.65);
+    this.player.setViewmodelVisible(true);
+  }
+
+  private placeAtLadderStop(direction: ClimbDirection): void {
+    const up=direction==='up', end=sampleLoftClimb(direction,1);
+    const pos: GameState['playerPos']=[up ? LOFT_STEP_OFF : end.x,end.y,end.z];
+    this.setWalkingSurface();
+    this.player.setPose(pos,-Math.PI/2,0);
+    this.state={...this.state,currentRoom:up?'LOFT-08':'COR-02',playerPos:pos,playerYaw:-Math.PI/2,playerPitch:0};
+    this.target=null;
+    this.roomCalloutPending=true;
+  }
+
+  private beginLoftClimb(direction: ClimbDirection): void {
+    const up=direction==='up', before=this.loft;
+    const next=up ? enterLoft(before,this.state) : exitLoft(before);
+    if (before===next) {
+      this.sound.playDoorLocked();
+      this.ui.toast(loftHatchStatus(this.state),'amber');
+      return;
+    }
+    const entry=this.cameraPose();
+    this.loftClimb={ direction,entry,elapsed:0,rung:0 };
+    this.loft=next;
+    this.eHeld=false;
+    this.target=null;
+    this.ui.clearRoomCallout();
+    this.releaseCrank();
+    this.player.suspendForClimb();
+    this.player.setFloorY(0);
+    this.camera.position.set(entry.x,entry.y,entry.z);
+    this.sound.playLoftHatch('open');
+    if (!up && before.boltDropped) this.sound.playLoftBoltSlide(false);
+    this.ui.updateHud(this.state,null,false);
+  }
+
+  private renderLoftClimb(climb: LoftClimb, dt: number, now: number): void {
+    climb.elapsed=Math.min(LOFT_CLIMB_SECONDS,climb.elapsed+dt);
+    const p=climb.elapsed/LOFT_CLIMB_SECONDS, up=climb.direction==='up';
+    const travel=THREE.MathUtils.clamp((p-.13)/.71,0,1);
+    const pose=sampleLoftClimb(climb.direction,travel), start=sampleLoftClimb(climb.direction,0);
+    const align=1-THREE.MathUtils.smoothstep(p,0,.16), land=THREE.MathUtils.smoothstep(p,.83,1);
+    const entry=climb.entry;
+    this.camera.position.set(pose.x+(entry.x-start.x)*align+(up?LOFT_STEP_OFF-pose.x:0)*land,
+      pose.y+(entry.y-start.y)*align,pose.z+(entry.z-start.z)*align);
+    this.camera.rotation.set(pose.pitch+entry.pitch*align,pose.yaw+Math.atan2(Math.sin(entry.yaw),Math.cos(entry.yaw))*align-land*Math.PI/2,
+      pose.roll+entry.roll*align,'YXZ');
+    this.camera.getWorldDirection(this.cinematicForward);
+    this.player.setFlashlightMode(this.player.flashlightMode);
+    this.sound.updateListener(this.camera.position,this.cinematicForward,this.camera.up);
+    while (climb.rung<6 && p>=.12+climb.rung*.14) this.sound.playLadderClimb(climb.rung++,up);
+    this.sound.updateEnvironment({zone:this.camera.position.y>=4.5?'loft':'none',dt,rainIntensity:0,vanRunning:false});
+    this.world.updateLoftState(this.loft,dt,true);
+    this.world.updatePowerVisuals(this.state.zones,false,isPowerOverloaded(this.state.zones),dt);
+    this.world.updateHorrorVisuals(this.state.horror,this.camera.position,this.cinematicForward,this.player.flashlightMode,dt,now,this.state.elapsedSec);
+    this.renderer.render(this.scene,this.camera);
+    this.bodycam.update(this.state.horror,null,now);
+    if (p<1) return;
+    this.loftClimb=null;
+    this.placeAtLadderStop(climb.direction);
+    this.player.setEnabled(true);
+    if (this.loft.lastCallout) this.ui.toast(EXPANSION_CALLOUTS[this.loft.lastCallout],'amber');
+    this.persist();
+  }
+
+  private advanceLoftUrgency(dt: number): void {
+    const before=this.loft;
+    const next=stepLoftUrgency(before,dt);
+    if (next===before) return;
+    this.loft=next;
+    if (next.lastCallout==='loft_slip_out') {
+      this.sound.playLoftHatch('breach');
+      this.sound.playLadderClimb(0,false);
+      this.placeAtLadderStop('down');
+      this.persist();
+    }
+    if (next.lastCallout && next.lastCallout!==before.lastCallout) this.ui.toast(EXPANSION_CALLOUTS[next.lastCallout],'crimson');
+  }
+
+  private handleLoftFitting(id: string): void {
+    const before=this.loft;
+    switch (id) {
+      case 'loft_hatch_up': return this.beginLoftClimb('up');
+      case 'loft_hatch_down': return this.beginLoftClimb('down');
+      case 'loft_hatch_release':
+        this.loft=releaseLoftHatch(before,this.state);
+        this.ui.toast(this.loft.hatchUnlocked?'止动环已经松开。北阁梯脚就在西边。':'止动环在铁板背后。靠近检修牌再拉。','amber');
+        if (this.loft!==before) this.sound.playDoorUnlock();
+        break;
+      case 'loft_bolt':
+        this.loft=dropLoftBolt(before);
+        if (this.loft===before) {
+          this.ui.toast(before.boltDropped?'铁栓已横住梯口。':'楼下没有脚步，梯口可以通行。','default');
+          return;
+        }
+        this.sound.playLoftBoltSlide(true);
+        this.ui.toast(EXPANSION_CALLOUTS.loft_bolt,'amber');
+        break;
+      case 'loft_pa_rig':
+        this.loft=sabotageLoftPa(before);
+        if (this.loft===before) { this.ui.toast('插头垂在架边。北阁信号已切断。','default'); return; }
+        this.sound.playPaCoaxRip();
+        if (this.state.activeDialogueId && DIALOGUES[this.state.activeDialogueId]?.channel==='pa_intercom')
+          this.state={...this.state,activeDialogueId:null};
+        this.ui.clearRoomCallout();
+        this.ui.toast(EXPANSION_CALLOUTS[this.loft.lastCallout!],'crimson');
+        break;
+    }
+    if (this.loft!==before) this.persist();
+  }
+
+  private pickUpLoftEvidence(id: string): void {
+    if (!this.loft.playerInLoft || !isExpansionInspectId(id)) return;
+    switch (id) {
+      case 'DOC-ZHAO-NOTES': case 'DOC-GU-DISPATCH': case 'DOC-LOFT-LOG':
+        this.loft=discoverLoftDocument(this.loft,id);
+        this.ui.toast('已收存物证：'+EXPANSION_DOCUMENTS[id].title,'amber');
+        break;
+      case 'TAPE-ZHAO':
+        this.loft=collectLoftTape(this.loft);
+        this.ui.toast('已收存「09.11 赵」。档案室的卡座能放这盘带。','amber');
+        break;
+      case 'ITEM-GATE-KEY': case 'ITEM-BLUE-TICKET':
+        this.loft=collectLoftItem(collectLoftItem(this.loft,'ITEM-GATE-KEY'),'ITEM-BLUE-TICKET');
+        this.ui.toast('铜钥匙和另一半蓝票穿在同一根铁丝上。','green');
+        break;
+      default: return;
+    }
+    this.persist();
+    this.openInspect(id);
+  }
+
   private openInspect(target: InspectTarget, returnToBoard = false, liftingGrate = false): void {
     if (!liftingGrate) this.sound.playPaperRustle();
     this.ui.show('inspect', this.state, { inspectTarget: target, returnToBoard, liftingGrate });
@@ -555,6 +793,8 @@ export class GameApp {
 
   private syncWorldFromState(restoring = false): void {
     if (restoring) {
+      this.sound.restoreLoftAudio(this.loft.paSabotaged);
+      this.world.updateLoftState(this.loft,5,this.loft.playerInLoft || (this.loft.hatchUnlocked && this.state.bulkheadChoice!=='SEAL_SHEN'));
       this.sound.setCinematicMix('game');
       this.world.resetTransientVisuals();
       this.ui.resetCctvMounts();
@@ -609,8 +849,9 @@ export class GameApp {
   private deliverRoomCallout(): void {
     if (!this.roomCalloutPending || this.ui.current !== 'none') return;
     this.roomCalloutPending = false;
+    if (this.state.currentRoom==='LOFT-08') return;
     const line = getReactiveRoomCallout(this.state, this.state.currentRoom, [...this.heardCalloutIds]);
-    if (!line) return;
+    if (!line || (line.channel==='pa_intercom' && !getLoftSurveillance(this.loft).chenPaLive)) return;
     this.heardCalloutIds.add(line.id);
     this.ui.showRoomCallout(line);
     this.sound.playIntercomStart(line.channel, true);
@@ -719,10 +960,11 @@ export class GameApp {
   private maybeTriggerDialogueAudio(): void {
     const id = this.state.activeDialogueId;
     if (!id || id === this.lastSpokenDialogueId) return;
-    const node = DIALOGUES[id];
+    const node = Object.hasOwn(EXPANSION_DIALOGUES,id) ? EXPANSION_DIALOGUES[id] : DIALOGUES[id];
     if (!node) return;
     this.lastSpokenDialogueId = id;
-    if (node.channel !== 'narration') {
+    if (node.channel==='pa_intercom' && !getLoftSurveillance(this.loft).chenPaLive) return;
+    if (node.channel==='pa_intercom' || node.channel==='duct_handset' || node.channel==='slot_whisper') {
       this.sound.playIntercomStart(node.channel);
     }
     if (node.speaker === 'CHEN' || node.speaker === 'SHEN') {
@@ -733,6 +975,8 @@ export class GameApp {
   private handleInteract(): void {
     if (!this.target) return;
     const def = this.target.def;
+    if (def.kind==='loft_fitting') return this.handleLoftFitting(def.id);
+    if (def.roomId==='LOFT-08') return this.pickUpLoftEvidence(def.targetId ?? def.id);
     switch (def.kind) {
       case 'document': {
         const docId = (def.targetId ?? def.id) as DocumentId;
@@ -789,6 +1033,16 @@ export class GameApp {
         break;
       }
       case 'intercom_chen': {
+        if (def.id==='loft_grille') {
+          const branch=getLoftConfrontation(this.loft,this.state,'CHEN');
+          if (branch) this.startLoftDialogue(branch);
+          else this.ui.toast('网后只有管道里的一点回声。','default');
+          return;
+        }
+        if (!getLoftSurveillance(this.loft).chenPaLive) {
+          this.ui.toast('广播线已拔掉。要找陈默，只能到北阁梯脚的检修网前。','amber');
+          return;
+        }
         if (this.state.horror.blackoutActive) {
           this.ui.toast('全站断电中，北阁广播一片死寂——他已经亲自下到走廊了！', 'crimson');
           return;
@@ -952,7 +1206,15 @@ export class GameApp {
     }
   }
 
-  private handleInspectBack(docId: DocumentId): GameState {
+  private handleInspectBack(docId: InspectDocumentId): GameState {
+    if (isExpansionInspectId(docId)) {
+      const owned=docId==='DOC-GU-STUB' ? this.state.expansion?.act5?.evidence.includes(docId) : this.loft.discoveredLoftDocs.includes(docId);
+      if (owned && !this.state.viewedDocumentBacks.includes(docId)) {
+        this.state={...this.state,viewedDocumentBacks:[...this.state.viewedDocumentBacks,docId]};
+        this.persist();
+      }
+      return this.state;
+    }
     const prev = this.state;
     this.state = inspectDocumentBack(this.state, docId);
     if (this.state.discoveredEvidence.length > prev.discoveredEvidence.length) {
@@ -963,7 +1225,16 @@ export class GameApp {
     return this.state;
   }
 
-  private handleInspectUvReveal(docId: DocumentId, side: ArtifactSide): GameState {
+  private handleInspectUvReveal(docId: InspectDocumentId, side: ArtifactSide): GameState {
+    if (isExpansionInspectId(docId)) {
+      if (docId==='DOC-LOFT-LOG' && side==='back' && !this.loft.logReadUnderUv && this.loft.discoveredLoftDocs.includes(docId)) {
+        // A pocketed binder can also be scanned when reopened from the case board downstairs.
+        this.loft=this.loft.playerInLoft ? readLoftLogUnderUv(this.loft) : {...this.loft,logReadUnderUv:true};
+        this.ui.toast('365nm 显影：山口值班亭的电话和平面图已记入卷宗。','uv');
+        this.persist();
+      }
+      return this.state;
+    }
     const prev = this.state.uvScannedDocuments.length;
     const prevSolved = this.state.solvedContradictions;
     this.state = uvScanDocument(this.state, docId, side);
@@ -986,17 +1257,27 @@ export class GameApp {
     this.ui.refresh(this.state);
   }
 
-  private handleStartTape(tapeId: TapeId, mode: TapePlaybackMode): void {
-    this.sound.startTapePlayback(TAPES[tapeId], mode);
+  private handleStartTape(tapeId: DeckTapeId, mode: TapePlaybackMode): void {
+    this.sound.startTapePlayback(DECK_TAPES[tapeId], mode);
     this.checkTapeDecode(tapeId, mode);
   }
 
-  private handleUpdateTapeMode(tapeId: TapeId, mode: TapePlaybackMode): void {
+  private handleUpdateTapeMode(tapeId: DeckTapeId, mode: TapePlaybackMode): void {
     this.sound.updateTapeMode(mode);
     this.checkTapeDecode(tapeId, mode);
   }
 
-  private checkTapeDecode(tapeId: TapeId, mode: TapePlaybackMode): void {
+  private checkTapeDecode(tapeId: DeckTapeId, mode: TapePlaybackMode): void {
+    if (tapeId==='TAPE-ZHAO') {
+      const {requiredMode}=EXPANSION_TAPES[tapeId];
+      if (this.loft.zhaoTape==='collected' && mode.speed===requiredMode.speed && mode.reverse===requiredMode.reverse) {
+        this.loft={...this.loft,zhaoTape:'decoded'};
+        this.ui.toast('录音原话已还原：09.11 赵。','crimson');
+        this.persist();
+        this.ui.refresh(this.state);
+      }
+      return;
+    }
     const wasDecoded = this.state.decodedTapes.includes(tapeId);
     const wasBlackout = this.state.horror.act3Triggered;
     const prevSolved = this.state.solvedContradictions;
@@ -1061,7 +1342,33 @@ export class GameApp {
     this.maybeTriggerDialogueAudio();
   }
 
+  private startLoftDialogue(id: string): void {
+    this.state={...this.state,activeDialogueId:id,seenDialogues:this.state.seenDialogues.includes(id)
+      ? this.state.seenDialogues : [...this.state.seenDialogues,id]};
+    this.lastSpokenDialogueId=null;
+    this.maybeTriggerDialogueAudio();
+    this.persist();
+  }
+
   private handleChooseDialogue(choiceId: string): void {
+    const id=this.state.activeDialogueId;
+    if (choiceId==='ask_loft' && (id==='ACT4_FINAL_STANDOFF_CHEN' || id==='ACT4_FINAL_STANDOFF_SHEN') && !this.loft.playerInLoft) {
+      const branch=getLoftConfrontation(this.loft,this.state,id==='ACT4_FINAL_STANDOFF_CHEN'?'CHEN':'SHEN');
+      if (branch) this.startLoftDialogue(branch);
+      return;
+    }
+    if (id && Object.hasOwn(EXPANSION_DIALOGUES,id)) {
+      const choice=getExpansionDialogueChoices(id,getLoftDialogueContext(this.loft,this.state)).find(c=>c.id===choiceId);
+      if (!choice) return;
+      if (choice.nextNodeId) this.startLoftDialogue(choice.nextNodeId);
+      else {
+        this.state={...this.state,activeDialogueId:null};
+        if (EXPANSION_DIALOGUES[id].channel==='duct_handset') this.sound.playIntercomEnd();
+        this.lastSpokenDialogueId=null;
+        this.persist();
+      }
+      return;
+    }
     const prevSolved = this.state.solvedContradictions;
     const res = chooseDialogueOption(this.state, choiceId);
     this.state = res.state;
@@ -1083,7 +1390,16 @@ export class GameApp {
     this.persist();
   }
 
-  private handleLinkContradiction(a: EvidenceId, b: EvidenceId): { matched: boolean; alreadySolved?: boolean; title?: string } {
+  private handleLinkContradiction(a: ExpansionEvidenceId, b: ExpansionEvidenceId): { matched: boolean; alreadySolved?: boolean; title?: string } {
+    const coreId=(id: ExpansionEvidenceId): id is EvidenceId=>Object.hasOwn(EVIDENCE_CATALOG,id);
+    if (!coreId(a) || !coreId(b)) {
+      const context=getLoftDialogueContext(this.loft,this.state);
+      const link=EXPANSION_CONTRADICTIONS.find(c=>context.solvedContradictions.includes(c.id)
+        && ((c.evidenceA===a && c.evidenceB===b) || (c.evidenceA===b && c.evidenceB===a)));
+      this.sound.playKeypadBeep(!!link);
+      this.ui.toast(link?'已印证：'+link.title:'这两条线索之间没有直接矛盾。',link?'green':'amber');
+      return link ? {matched:true,alreadySolved:true,title:link.title} : {matched:false};
+    }
     const prevCount = this.state.solvedContradictions.length;
     const next = tryLinkContradiction(this.state, a, b);
     if (next.solvedContradictions.length > prevCount) {
@@ -1112,7 +1428,7 @@ export class GameApp {
   }
 
   private cameraPose(): CameraPose {
-    const { x, y, z } = this.camera.position;
+    const { x, y, z } = this.camera.getWorldPosition(new THREE.Vector3());
     return { x, y, z, yaw: this.camera.rotation.y, pitch: this.camera.rotation.x, roll: this.camera.rotation.z };
   }
 
@@ -1210,6 +1526,10 @@ export class GameApp {
       if(!document.hidden) this.renderEnding(frameSeconds,nowSec);
       return;
     }
+    if (this.loftClimb) {
+      if (!document.hidden) this.renderLoftClimb(this.loftClimb,frameSeconds,nowSec);
+      return;
+    }
     if(this.ui.current==='ending') return;
 
     // Active exploration, hiding-spot peek & horror simulation
@@ -1248,49 +1568,52 @@ export class GameApp {
     } else {
       const motion = this.player.update(
         dt,
-        this.world.colliders,
+        this.world.getCollidersAtElevation(this.player.getPose().pos[1]),
         this.state.horror.dread,
         this.state.horror.injuries,
         this.state.horror.heartbeatIntensity,
       );
       if (motion.stepped) {
-        this.sound.playFootstep(motion.surface, motion.isCrouching);
+        if (this.loft.playerInLoft) this.sound.playSurfaceFootstep('loft_wood',motion.isCrouching);
+        else this.sound.playFootstep(motion.surface, motion.isCrouching);
       }
       activePos = motion.position;
       activeForward = motion.forward;
       isMoving = motion.isMoving;
       isSprinting = motion.isSprinting;
       isCrouching = motion.isCrouching;
-      roomId = this.world.getRoomAt(motion.position.x, motion.position.z);
-      hiding = this.world.isPlayerInHidingSpot(motion.position, roomId, motion.isCrouching);
+      roomId = this.world.getRoomAt(motion.position.x, motion.position.z,motion.position.y);
+      hiding = roomId==='LOFT-08' || this.world.isPlayerInHidingSpot(motion.position, roomId, motion.isCrouching);
     }
 
     const lookingGlass = this.world.isLookingAtObservationGlass(activePos, activeForward);
 
     const watching = this.ui.current === 'cctv_monitor';
-    if ((this.ui.current === 'none' || (watching && !this.interruptCctvIfUnsafe())) && this.state.ending === 'none') {
+    const upstairs=roomId==='LOFT-08';
+    if (!document.hidden && (this.ui.current === 'none' || (watching && !this.interruptCctvIfUnsafe())) && this.state.ending === 'none') {
       const prevInjuries = this.state.horror.injuries;
       const prev = this.state;
       const result = stepHorrorDirector(
         this.state,
         watching ? cctvObservation(activePos, activeForward, this.ui.watchingCctvGlass) : {
-          isMoving,
-          isSprinting,
+          isMoving: !upstairs && isMoving,
+          isSprinting: !upstairs && isSprinting,
           isCrouching,
-          flashlightMode: this.player.flashlightMode,
-          roomId,
+          flashlightMode: upstairs?'off':this.player.flashlightMode,
+          roomId: roomId==='LOFT-08'?'COR-02':roomId,
           playerPos: activePos,
           playerForward: activeForward,
-          lookingAtObservationGlass: lookingGlass,
+          lookingAtObservationGlass: !upstairs && lookingGlass,
           inHidingSpot: hiding,
           holdingBreath: this.lungs.holding,
           breathGasp: this.lungs.gaspSec > 0,
-          sightBlocked: this.world.sightBlocked,
+          sightBlocked: upstairs ? () => true : this.world.sightBlocked,
         },
-        dt,
+        upstairs ? frameSeconds : dt,
       );
       this.state = {
         ...result.state,
+        ...(upstairs && {currentRoom:'LOFT-08',flashlightMode:this.player.flashlightMode}),
         battery: this.player.battery,
       };
       if (watching) this.interruptCctvIfUnsafe();
@@ -1334,10 +1657,18 @@ export class GameApp {
 
       if(this.endingSeq) {this.renderEnding(0,nowSec);return;}
       this.checkActBannerAndDialogue();
+      if (upstairs) {
+        this.advanceLoftUrgency(frameSeconds);
+        if (!this.loft.playerInLoft) {
+          activePos=this.camera.position;
+          activeForward=this.camera.getWorldDirection(this.cinematicForward);
+        }
+      }
       if (this.state.elapsedSec - this.lastSaveAt >= 10) this.persist();
     }
     if (!watching && this.ui.current === 'none' && this.state.ending === 'none') {
       this.target = this.hidingSpot ? null : this.player.getTargetedInteractable(this.world.interactables, 2.8);
+      if (this.target && (this.target.def.roomId==='LOFT-08')!==this.loft.playerInLoft) this.target=null;
 
       // Auto-discover blood trail if aiming UV flashlight directly at it
       if (
@@ -1359,6 +1690,7 @@ export class GameApp {
     if(this.endingSeq) {this.renderEnding(0,nowSec);return;}
 
     this.sound.updateListener(activePos, activeForward, this.camera.up);
+    this.sound.updateEnvironment({zone:this.loft.playerInLoft?'loft':'none',dt,rainIntensity:0,vanRunning:false});
     this.deliverRoomCallout();
     this.sound.updateAmbience(this.state.zones, this.state.horror, dt);
     this.world.updatePowerVisuals(
@@ -1368,6 +1700,7 @@ export class GameApp {
       dt,
     );
     this.world.setShenViewportState(this.state);
+    this.world.updateLoftState(this.loft,dt,this.loft.playerInLoft || (this.loft.hatchUnlocked && this.state.bulkheadChoice!=='SEAL_SHEN'));
     this.world.updateHorrorVisuals(
       this.state.horror,
       activePos,

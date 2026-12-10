@@ -1,4 +1,8 @@
 import { CONTRADICTIONS, DIALOGUES, DOCUMENTS, EVIDENCE_CATALOG, HINT_TIERS, TAPES } from '../data/storyData';
+import { EXPANSION_CALLOUTS, EXPANSION_CONTRADICTIONS, EXPANSION_DIALOGUES, EXPANSION_DOCUMENTS, EXPANSION_ENDINGS,
+  EXPANSION_ITEMS } from '../data/expansionData';
+import { createInitialLoftState, type LoftState } from './loftEngine';
+import { createInitialAct5State, type ExpansionProgress } from './act5Engine';
 import type { EvidenceId, GameState, KeyItemId, RoomId } from '../types';
 import {
   BLACKOUT_DURATION_SEC, canSealBoth, createInitialGameState, getActiveZoneCount, isPowerOverloaded,
@@ -6,11 +10,20 @@ import {
 } from './storyEngine';
 
 export const SAVE_KEY = 'station_sub07_v2_save';
-const template = createInitialGameState();
+const template = { ...createInitialGameState(), expansion: undefined };
+export function restoreExpansion(progress?: ExpansionProgress): Required<ExpansionProgress> {
+  return { loft: progress?.loft ?? createInitialLoftState(), act5: progress?.act5 ?? createInitialAct5State() };
+}
+const expansionTemplate = restoreExpansion();
 const rooms = ['CR-01', 'COR-02', 'PWR-03', 'DOR-04', 'ARC-05', 'ISO-06', 'DUCT-07'] satisfies RoomId[];
 const keys = ['ITEM-ARC-KEY', 'ITEM-WHEEL-MAIN', 'ITEM-WHEEL-BACKUP'] satisfies KeyItemId[];
 const documents = Object.keys(DOCUMENTS), tapes = Object.keys(TAPES), evidence = Object.keys(EVIDENCE_CATALOG);
-const conversations = Object.keys(DIALOGUES), contradictions = CONTRADICTIONS.map(link => link.id);
+const conversations = [...Object.keys(DIALOGUES), ...Object.keys(EXPANSION_DIALOGUES).filter(id => EXPANSION_DIALOGUES[id].act === 4)];
+const contradictions = CONTRADICTIONS.map(link => link.id);
+const loftDocs = Object.keys(EXPANSION_DOCUMENTS).filter(id => id !== 'DOC-GU-STUB');
+const loftItems = ['ITEM-GATE-KEY', 'ITEM-BLUE-TICKET'];
+const expansionEvidence = [...new Set([...evidence, ...documents, ...tapes, ...Object.keys(EXPANSION_DOCUMENTS),
+  ...Object.keys(EXPANSION_ITEMS), 'TAPE-ZHAO', 'CLUE-ZHAO-VOICE', 'CLUE-GATE-NUMBER'])];
 const hintIds = HINT_TIERS.map(hint => hint.id);
 const scareFlags = ['pumpScareDone', 'dormScareDone', 'corridorFlashDone', 'escapeAlarmActive'] as const;
 const scareTimers = ['pumpBlackoutSec', 'dormRattleSec', 'corridorLanternSec'] as const;
@@ -44,6 +57,36 @@ function ids(value: unknown, allowed: readonly string[]): value is string[] {
 function point(value: unknown): boolean {
   return Array.isArray(value) && value.length === 3 && value.every(n => numberIn(n));
 }
+function validLoft(s: unknown): s is LoftState {
+  return shape(s, expansionTemplate.loft) && flags(s, 'hatchUnlocked', 'playerInLoft', 'paSabotaged', 'logReadUnderUv', 'boltDropped')
+    && ids(s.discoveredLoftDocs, loftDocs) && ids(s.collectedLoftItems, loftItems)
+    && (!s.logReadUnderUv || s.discoveredLoftDocs.includes('DOC-LOFT-LOG'))
+    && member(s.zhaoTape, ['missing', 'collected', 'decoded']) && numberIn(s.loftEscapeUrgencySec, 0)
+    && (!s.loftEscapeUrgencySec || s.playerInLoft === true) && (!s.boltDropped || s.loftEscapeUrgencySec > 0)
+    && (s.lastPatrolStartMs === null || Number.isSafeInteger(s.lastPatrolStartMs))
+    && (s.lastCallout === null || member(s.lastCallout, Object.keys(EXPANSION_CALLOUTS).filter(id => id.startsWith('loft_'))));
+}
+function validAct5(s: unknown): boolean {
+  if (!shape(s, expansionTemplate.act5) || !shape(s.vanPatrol, expansionTemplate.act5.vanPatrol)) return false;
+  const p = s.vanPatrol, d = p.diversion;
+  return (s.route === null || member(s.route, ['SEAL_CHEN','SEAL_BOTH'])) && point(s.playerPos)
+    && ids(s.evidence, expansionEvidence) && ids(s.solvedContradictions, [...contradictions, ...EXPANSION_CONTRADICTIONS.map(c => c.id)])
+    && member(s.shenStance, ['cautious','hostile','allied']) && member(s.shenOutcome, ['absent','waiting','distracted_driver','traded_key','fled'])
+    && (s.activeDialogueId === null || (member(s.activeDialogueId, Object.keys(EXPANSION_DIALOGUES)) && EXPANSION_DIALOGUES[s.activeDialogueId].act === 5))
+    && (s.guCallSource === null || member(s.guCallSource, ['player_phone','gate_phone']))
+    && flags(s, 'yardBreakerOff','gateLineConnected','gateCabinetUnlocked')
+    && (s.policeCall === null || member(s.policeCall, ['ridge_signal','gate_phone']))
+    && member(s.ending, ['none', ...Object.keys(EXPANSION_ENDINGS)]) && (s.hushCause === null || member(s.hushCause, ['money','caught']))
+    && (s.lastCallout === null || member(s.lastCallout, Object.keys(EXPANSION_CALLOUTS)))
+    && [p.loopTick,p.lightTick,p.graceTicks].every(n => integer(n,0,Number.MAX_SAFE_INTEGER))
+    && numberIn(p.remainderSec,0,1) && numberIn(p.detection,0,100) && integer(p.catches,0,2)
+    && (d === null || (shape(d,{source:null,ticksLeft:0,origin:[]}) && member(d.source,['yard_breaker','shen_wrench'])
+      && integer(d.ticksLeft,0,Number.MAX_SAFE_INTEGER) && point(d.origin)));
+}
+function validExpansion(s: unknown): s is ExpansionProgress {
+  return shape(s, expansionTemplate, ['loft','act5']) && (!Object.hasOwn(s,'loft') || validLoft(s.loft))
+    && (!Object.hasOwn(s,'act5') || validAct5(s.act5));
+}
 function validStalker(s: unknown): boolean {
   return shape(s, template.horror.stalker, ['nextWaveSec', 'peekingRoom']) && typeof s.active === 'boolean'
     && member(s.phase, ['dormant', 'approaching', 'patrolling', 'hunting', 'banging_door', 'retreating'])
@@ -63,12 +106,16 @@ function validHorror(h: unknown): boolean {
     && numberIn(h.cmosGlitch, 0, 1) && integer(h.injuries, 0, 2) && numberIn(h.heartbeatIntensity, 0, 1) && validStalker(h.stalker);
 }
 function validSchema(v: unknown): v is GameState {
-  return shape(v, template) && v.version === SAVE_VERSION
+  if (!shape(v, template, ['expansion']) || (Object.hasOwn(v, 'expansion') && !validExpansion(v.expansion))) return false;
+  const progress = v.expansion as ExpansionProgress | undefined;
+  return v.version === SAVE_VERSION
     && flags(v, 'started', 'dormLockerUnlocked', 'archiveCabinetUnlocked', 'secretStashOpened', 'wheelMountedOnExit')
-    && numberIn(v.elapsedSec, 0, Number.MAX_SAFE_INTEGER / 1000) && integer(v.act, 1, 4) && member(v.currentRoom, rooms)
+    && numberIn(v.elapsedSec, 0, Number.MAX_SAFE_INTEGER / 1000) && integer(v.act, 1, 4)
+    && (member(v.currentRoom, rooms) || (v.currentRoom === 'LOFT-08' && progress?.loft?.playerInLoft === true))
     && point(v.playerPos) && numberIn(v.playerYaw) && numberIn(v.playerPitch) && numberIn(v.battery, 0, 100)
     && member(v.flashlightMode, ['off', 'white', 'uv']) && shape(v.zones, template.zones) && flags(v.zones, ...Object.keys(template.zones))
-    && ids(v.discoveredDocuments, documents) && ids(v.viewedDocumentBacks, v.discoveredDocuments)
+    && ids(v.discoveredDocuments, documents) && ids(v.viewedDocumentBacks, [...v.discoveredDocuments,
+      ...(progress?.loft?.discoveredLoftDocs ?? []), ...(progress?.act5?.evidence.filter(id => id === 'DOC-GU-STUB') ?? [])])
     && ids(v.uvScannedDocuments, v.discoveredDocuments)
     && ids(v.collectedTapes, tapes) && ids(v.decodedTapes, v.collectedTapes) && ids(v.keyItems, keys)
     && ids(v.discoveredEvidence, evidence) && ids(v.solvedContradictions, contradictions)
@@ -181,7 +228,10 @@ export function saveGameState(state: GameState): boolean {
   }
 }
 
-export function loadGameState(): GameState | null {
+// V2-only callers retain their exact payload shape. The playable host requests both expansion defaults.
+export function loadGameState(options: { withExpansion: true }): (GameState & { expansion: Required<ExpansionProgress> }) | null;
+export function loadGameState(): GameState | null;
+export function loadGameState(options?: { withExpansion: true }): GameState | null {
   try {
     const store = globalThis.localStorage;
     const raw = store.getItem(SAVE_KEY);
@@ -190,7 +240,10 @@ export function loadGameState(): GameState | null {
     try { value = JSON.parse(raw); } catch { /* An interrupted or malformed slot is recoverable. */ }
     // Earlier V2 slots kept only the clue, scan or dialogue associated with a flip.
     if (record(value) && !Object.hasOwn(value, 'viewedDocumentBacks')) value.viewedDocumentBacks = [];
-    if (validState(value)) return restoreV2(value);
+    if (validState(value)) {
+      const state = restoreV2(value);
+      return options?.withExpansion ? { ...state, expansion: restoreExpansion(state.expansion) } : state;
+    }
     if (store.getItem(SAVE_KEY) === raw) store.removeItem(SAVE_KEY);
   } catch { /* Storage can be disabled by the browser. */ }
   return null;

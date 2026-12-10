@@ -1,3 +1,6 @@
+import type { ExpansionDocumentId } from './data/expansionData';
+import type { ExpansionProgress } from './systems/act5Engine';
+
 export type RoomId =
   | 'CR-01'
   | 'COR-02'
@@ -6,6 +9,10 @@ export type RoomId =
   | 'ARC-05'
   | 'ISO-06'
   | 'DUCT-07';
+
+export type PlayableRoomId = RoomId | 'LOFT-08';
+export type InspectDocumentId = DocumentId | ExpansionDocumentId;
+export type DeckTapeId = TapeId | 'TAPE-ZHAO';
 
 export type PowerZoneId =
   | 'ZONE_CORRIDOR'
@@ -74,6 +81,7 @@ export type OverlayType =
   | 'ending';
 
 export type InteractableKind =
+  | 'loft_fitting'
   | 'document'
   | 'tape'
   | 'key_item'
@@ -96,7 +104,7 @@ export interface InteractableDef {
   kind: InteractableKind;
   label: string;
   sublabel?: string;
-  roomId: RoomId;
+  roomId: PlayableRoomId;
   targetId?: string;
   requiresZone?: PowerZoneId;
 }
@@ -276,10 +284,11 @@ export interface HorrorState {
 
 export interface GameState {
   version: number;
+  expansion?: ExpansionProgress;
   started: boolean;
   elapsedSec: number;
   act: StoryAct;
-  currentRoom: RoomId;
+  currentRoom: PlayableRoomId;
   playerPos: [number, number, number];
   playerYaw: number;
   playerPitch: number;
@@ -287,7 +296,7 @@ export interface GameState {
   battery: number; // 0..100
   zones: Record<PowerZoneId, boolean>;
   discoveredDocuments: DocumentId[];
-  viewedDocumentBacks: DocumentId[];
+  viewedDocumentBacks: InspectDocumentId[];
   uvScannedDocuments: DocumentId[];
   collectedTapes: TapeId[];
   decodedTapes: TapeId[];

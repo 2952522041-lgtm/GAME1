@@ -1,13 +1,19 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import type { ArtifactSide as Side, DocumentSpec, TapeSpec } from '../types';
+import { EXPANSION_DOCUMENTS, type ExpansionDocumentId } from '../data/expansionData';
+import { buildExpansionInspectProp, EXPANSION_PROP_IDS, type ExpansionPropId } from './expansionProps';
+import { createExpansionDocTexture, createExpansionFinish } from './expansionTextures';
 import {
   artifactUvLines, createArtifactReliefTexture, createArtifactTexture, createArtifactUvTexture,
   createPaperPBR, createValvePaintPBR, createTapeLabelTexture, createTapeSpineTexture, disposeMeshResources,
   photoArea, photoBadgeUv, remainsRegions, seededRandom, watchCrystalCracks,
 } from './textures';
 
-type Evidence = DocumentSpec | TapeSpec | 'wheel';
+export type ExpansionInspectId = ExpansionPropId | 'DOC-GU-DISPATCH' | 'ITEM-GATE-KEY';
+const expansionIds = new Set<string>([...EXPANSION_PROP_IDS, 'DOC-GU-DISPATCH', 'ITEM-GATE-KEY']);
+export function isExpansionInspectId(id: string): id is ExpansionInspectId { return expansionIds.has(id); }
+type Evidence = DocumentSpec | TapeSpec | 'wheel' | ExpansionInspectId;
 export interface EvidenceModel {
   object: THREE.Group;
   center: THREE.Vector3;
@@ -879,8 +885,32 @@ const opaquePropShadow: THREE.Object3D['onBeforeShadow'] = (_renderer, _scene, _
 
 /** A metre-scale prop with its inspection face along +Z and independently addressable UV ink. */
 export function buildArtifactModel(spec: Evidence) {
+  if (typeof spec === 'string' && spec !== 'wheel' && spec !== 'DOC-GU-DISPATCH') {
+    const model = buildExpansionInspectProp(spec === 'ITEM-GATE-KEY' ? 'ITEM-BLUE-TICKET' : spec);
+    model.name = spec;
+    model.traverse(part => { if (part instanceof THREE.Mesh) part.onBeforeShadow = opaquePropShadow; });
+    return model;
+  }
   const object = new THREE.Group(), ink: EvidenceModel['ink'] = {};
-  if (spec === 'wheel') {
+  if (spec === 'DOC-GU-DISPATCH') {
+    object.name = spec;
+    const paper = createExpansionFinish('paper', 0xc4bca7);
+    for (const side of sides) {
+      const material = paper.clone();
+      material.map = createExpansionDocTexture(spec, side);
+      material.emissive.setHex(0xe9fff1);
+      material.emissiveMap = createExpansionDocTexture(spec, side === 'front' ? 'uvFront' : 'uvBack');
+      material.emissiveIntensity = 0;
+      ink[side] = material;
+    }
+    const sheet = new THREE.BoxGeometry(.213, .142, .0006, 20, 16);
+    const p = sheet.attributes.position;
+    for (let i = 0; i < p.count; i++) {
+      p.setZ(i, p.getZ(i) + .004 * Math.abs(p.getY(i) / .106) + .0012 * Math.sin(p.getX(i) * 40));
+    }
+    sheet.computeVertexNormals();
+    solid(object, sheet, [paper, paper, paper, paper, ink.front!, ink.back!], 0, .071, 0).name = 'Folded dispatch slip';
+  } else if (spec === 'wheel') {
     object.name = 'Hydraulic valve wheel';
     valveWheel(object);
   } else {
@@ -1082,7 +1112,8 @@ export class InspectViewer {
     this.pivot.add(next.object);
     this.revealed.clear();
     this.side = 'front';
-    const document = spec !== 'wheel' && 'frontText' in spec ? spec : undefined;
+    const document = typeof spec === 'string'
+      ? EXPANSION_DOCUMENTS[spec as ExpansionDocumentId] : 'frontText' in spec ? spec : undefined;
     this.facePitch = document?.kind === 'hardhat' ? -.92 : 0;
     this.pitch = this.facePitch || (document ? -.11 : -.25);
     this.yaw = document?.kind === 'hardhat' ? .34 : .235;
@@ -1099,7 +1130,8 @@ export class InspectViewer {
     }
     if (document?.kind==='medical') this.uvAnchor.set(0,-.23*next.height,0);
     if (document?.kind==='hardhat') this.uvAnchor.set(0,.086,.014);
-    this.uvAnchor.sub(next.center);
+    // The expansion leaves are framed from their bottom edge. The writing lies at the framed centre.
+    if (typeof spec !== 'string' || spec === 'wheel') this.uvAnchor.sub(next.center);
     for (const ink of Object.values(next.ink)) {
       // Attenuate just the emissive ink in the projector cone. Ordinary PBR
       // lighting and reflections still shade the underlying film or fabric.

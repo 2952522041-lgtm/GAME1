@@ -1,6 +1,10 @@
 import type { Vector3 } from 'three';
 import type { BulkheadChoice, DialogueNode, HorrorEvent, HorrorState, PowerZoneId, RoomId, TapePlaybackMode, TapeSpec } from '../types';
+import type { EXPANSION_TAPES } from '../data/expansionData';
+import { ExpansionAudio, type ExpansionEnvironment, type ExpansionSurface } from './expansionAudio';
 import { isPowerOverloaded } from '../systems/storyEngine';
+
+type PlayableTape = TapeSpec | typeof EXPANSION_TAPES['TAPE-ZHAO'];
 
 type Point = [number, number, number];
 type IntercomChannel = Exclude<DialogueNode['channel'], 'narration'>;
@@ -289,7 +293,7 @@ function recordStrike(track: Float32Array, rate: number, at: number, hz: number,
 
 const TAPE_MOTION = [{ hz: 0.67, depth: 0.0028 }, { hz: 7.3, depth: 0.00085 }];
 
-function recordTape(ctx: AudioContext, tape: TapeSpec) {
+function recordTape(ctx: AudioContext, tape: PlayableTape) {
   // The limited recording bandwidth is intentional. Playback uses the device rate.
   const rate = 16000;
   const buffer = ctx.createBuffer(1, Math.max(1, Math.round(tape.durationSec * rate)), rate);
@@ -377,6 +381,10 @@ interface BodySounds {
 }
 
 export class SoundEngine {
+  private expansion?: ExpansionAudio;
+  private expansionBus?: GainNode;
+  private chenPaLive = true;
+  private restoreCut = false;
   private ctx?: AudioContext;
   private masterGain?: GainNode;
   private mixBus?: WaveShaperNode;
@@ -432,7 +440,7 @@ export class SoundEngine {
   private readonly beds: (OscillatorNode | AudioBufferSourceNode)[] = [];
   private readonly ballasts: { zone: PowerZoneId; level: GainNode; powered: boolean }[] = [];
   private readonly emitters = new Map<string, Emitter>();
-  private readonly recordings = new Map<TapeSpec['id'], { format: string; buffer: AudioBuffer }>();
+  private readonly recordings = new Map<PlayableTape['id'], { format: string; buffer: AudioBuffer }>();
 
   async unlock(): Promise<void> {
     if (this.disposed) return;
@@ -442,6 +450,8 @@ export class SoundEngine {
       const ctx = this.ctx = new Audio();
       this.masterGain = gain(ctx.destination, this.muted ? 0 : this.volume * MASTER_TRIM);
       this.mixBus = masteringBus(this.masterGain);
+      this.expansionBus = gain(this.mixBus, 1);
+      this.expansion = new ExpansionAudio(ctx, this.expansionBus);
       this.noise = airBuffer(ctx, 23.1);
       const concrete = bunkerImpulse(ctx);
       this.field = this.buildField(this.mixBus, concrete);
@@ -458,8 +468,35 @@ export class SoundEngine {
       this.updateBallasts();
     }
     if (this.ctx.state !== 'running') await this.ctx.resume();
+    this.applyRestoredCut();
   }
 
+  restoreLoftAudio(sabotaged: boolean): void {
+    this.expansion?.stopAll();
+    this.chenPaLive = !sabotaged;
+    this.restoreCut = sabotaged;
+    this.applyRestoredCut();
+  }
+  private applyRestoredCut(): void {
+    if (!this.restoreCut || !this.isUnlocked() || !this.expansionBus) return;
+    this.restoreCut = false;
+    // Restore the rig's latched monitor mute without replaying the rip on Continue.
+    const now = this.ctx!.currentTime, level = this.expansionBus.gain;
+    level.cancelScheduledValues(now);
+    level.setValueAtTime(0, now);
+    this.expansion?.playPaCoaxRip();
+    level.setValueAtTime(1, now + .22);
+  }
+  updateEnvironment(environment: ExpansionEnvironment): void { this.expansion?.updateEnvironment(environment); }
+  playSurfaceFootstep(surface: ExpansionSurface, crouching: boolean): void { this.expansion?.playSurfaceFootstep(surface,crouching); }
+  playLadderClimb(rung: number, up: boolean): void { this.expansion?.playLadderClimb(rung,up); }
+  playLoftBoltSlide(locked: boolean): void { this.expansion?.playLoftBoltSlide(locked); }
+  playPaCoaxRip(): void {
+    this.chenPaLive = false;
+    this.stopSpeech();
+    this.restoreCut = !this.isUnlocked();
+    this.expansion?.playPaCoaxRip();
+  }
   isUnlocked(): boolean { return this.ctx?.state === 'running'; }
   setMasterVolume(v: number): void {
     if (Number.isFinite(v)) this.volume = clamp(v, 0, 1);
@@ -600,6 +637,7 @@ export class SoundEngine {
       this.room = room;
       this.applyRoom(0.14);
     }
+    this.expansion?.setListenerPose(this.location, this.facing);
     this.applyListener();
   }
 
@@ -1317,6 +1355,7 @@ export class SoundEngine {
   }
 
   playIntercomStart(channel: IntercomChannel, brief = false): void {
+    if (channel === 'pa_intercom' && !this.chenPaLive) return;
     if (brief) {
       if (channel === 'pa_intercom') {
         const at = PA[this.room];
@@ -1478,6 +1517,7 @@ export class SoundEngine {
         break;
       }
       case 'intercom_cough':
+        if (!this.chenPaLive) break;
         // The director also emits a cough at the exact pump-scare timestamp.
         // Its close-miked performance is already on the bulb's audio timeline.
         if (event.roomId === 'PWR-03' && event.timestampMs === this.pumpScareTimestamp) this.pumpScareTimestamp = undefined;
@@ -1569,7 +1609,7 @@ export class SoundEngine {
     this.tone(release ? 278 : 191, 0.078, 0.21, { at: DECK, endHz: 91, delay: 0.018 });
   }
 
-  startTapePlayback(tape: TapeSpec, mode: TapePlaybackMode): void {
+  startTapePlayback(tape: PlayableTape, mode: TapePlaybackMode): void {
     const ctx = this.ctx;
     if (!ctx || !this.field || !Number.isFinite(tape.durationSec) || tape.durationSec <= 0) return;
     const format = [tape.durationSec, tape.speakerMood, tape.requiredMode.speed, tape.requiredMode.reverse].join('/');
@@ -1675,6 +1715,9 @@ export class SoundEngine {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.expansion?.dispose();
+    this.expansionBus?.disconnect();
+    this.expansion = this.expansionBus = undefined;
     this.stopRainAmbience();this.rainBuffer=undefined;this.voices.clear();
     this.stopTapePlayback();
     this.stopSpeech();
