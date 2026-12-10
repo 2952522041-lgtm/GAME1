@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { ImprovedNoise } from 'three/addons/math/ImprovedNoise.js';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import {
   EXPANSION_DOCUMENTS, EXPANSION_ITEMS, EXPANSION_ROOM_BOUNDS, EXPANSION_WAYPOINTS as W,
@@ -161,14 +162,17 @@ function setMountainReflections(root: THREE.Group) {
 function buildYardFloor(root: THREE.Group) {
   const w = 512, h = 640, random = seededRandom(70809);
   const color = new Uint8Array(w * h * 4), relief = new Uint8Array(color.length);
+  const deposits = new ImprovedNoise();
   for (let iz = 0, i = 0; iz < h; iz++) for (let ix = 0; ix < w; ix++, i += 4) {
     const x = lerp(yard.minX, yard.maxX, (ix + .5) / w), z = lerp(yard.minZ, yard.maxZ, (iz + .5) / h);
     const silt = 1 - smoothstep(siltRadiusSquared(x,z), .24, 1.85), grain = random();
     const stone = lerp(46,29,silt) * grain**3 + 5*silt*grain;
-    const mottling = 4 * Math.sin(x * 1.7 + .8 * Math.sin(z * 2.4)) + 3 * Math.sin(z * 3.1 + x);
+    // Broad shale beds show through finer, cross-grained silt washed down the yard.
+    const bed = deposits.noise(.42*x + .16*z, .31*z - .08*x, 2.73);
+    const wash = deposits.noise(.77*x - .29*z, 1.07*z + .18*x + .85*bed, 11.43);
     const tread = 7 * smoothstep(z,-4.83,-4.37) * (1-smoothstep(rutDistance(x,z),.10,.19)) * Math.cos(z*35+x*16);
-    const v = 55 - 2*silt + stone + mottling + tread;
-    color.set([v + 2 + 5*silt, v + 1, v - 2 - 3*silt, 255], i);
+    const v = 55 - 2*silt + stone*(1 + .22*bed) + 23*bed + 8*wash + tread;
+    color.set([v + 1 + 4*silt - 3*bed, v + 1, v - 1 - 2*silt + 4*bed, 255], i);
     relief.set([58 + stone * 3 + tread, 238 - 12*silt + grain * 15, 0, 255], i);
   }
   const packed = dataMap('Yard aggregate height and wet roughness', relief, w, h);
@@ -353,6 +357,7 @@ function buildPerimeter(root: THREE.Group, stock: Stock, solid: Solid, register:
   fenceRun(fence, stock, solid, 35, -10, 35, gate.minZ);
   fenceRun(fence, stock, solid, 35, gate.maxZ, 35, 2.82);
   const gateMesh = fenceRun(fence, stock, solid, 35, 2.82, 35, 9.72, 1.45);
+  rod(gateMesh, 'Diagonal gate brace', [.012,.12,4.60], [.012,1.45,6.90], .014, .014, stock.zinc, 16);
   fenceRun(fence, stock, solid, 35, 9.72, 35, 10);
 
   const leaf = group(root, 'Locked forestry gate', 34.963, deck, W.road_barrier.position[2]);
@@ -360,14 +365,20 @@ function buildPerimeter(root: THREE.Group, stock: Stock, solid: Solid, register:
   register(leaf, 'act5_barrier', 'door', 'road_barrier', '查看山路网门的挂链');
   const z0 = 2.85 - leaf.position.z, z1 = 9.65 - leaf.position.z;
   const white = createExpansionFinish('paint', 0xc1baa4, .68), red = createExpansionFinish('paint', 0x873d32, .71);
+  white.clearcoatRoughness = red.clearcoatRoughness = .32;
   box(leaf, 'Box section barrier arm', .074, .195, z1 - z0, white, 0, 1.05, (z0 + z1) / 2);
-  const stripes: number[] = [];
+  const stripes: number[] = [], stripeUV: number[] = [];
   for (let z = z0; z < z1; z += .80) {
     const end = Math.min(z1, z + .39);
     const corners = [[z, .954], [end, .954], [Math.min(z1, end + .12), 1.146], [Math.min(z1, z + .12), 1.146]];
-    for (const i of [0, 1, 2, 0, 2, 3]) stripes.push(-.038, corners[i][1], corners[i][0]);
+    for (const i of [0, 1, 2, 0, 2, 3]) {
+      const [along,y] = corners[i];
+      stripes.push(-.038,y,along); stripeUV.push((along-z0)/(z1-z0),(y-1.05)/.195+.5);
+    }
   }
-  const paint = new THREE.BufferGeometry(); paint.setAttribute('position', new THREE.Float32BufferAttribute(stripes, 3)); paint.computeVertexNormals();
+  const paint = new THREE.BufferGeometry();
+  paint.setAttribute('position', new THREE.Float32BufferAttribute(stripes, 3));
+  paint.setAttribute('uv', new THREE.Float32BufferAttribute(stripeUV, 2)); paint.computeVertexNormals();
   mesh(leaf, 'Diagonal red warning bands', paint, red);
   // The chain is on the latch stile alongside the patrol mark, within reach of the yard side.
   box(leaf, 'Latch stile', .065, 1.61, .072, stock.iron, 0, .805, 0);
@@ -510,30 +521,43 @@ function contactInk(shape: 'sole' | 'paper') {
     opacity: shape === 'paper' ? .44 : .64, alphaMap: dataMap('Contact penumbra · '+shape,pixels,size,size) });
 }
 
+function bootSilt(u: number, v: number, side: number) {
+  const heel = 1 - smoothstep(((u+.104)/.046)**4 + (v/.052)**4, .65, 1.1);
+  const heelGroove = smoothstep(Math.abs(u+.107+.18*v), .003, .013);
+  const ball = 1 - smoothstep(((u-.061)/.091)**2 + ((v-.004*side)/.061)**2, .73, 1.09);
+  const chevrons = smoothstep(Math.cos((u+.52*Math.abs(v))*tau/.048), -.55, .29);
+  const split = smoothstep(Math.abs(v-.005*side), .003, .012);
+  const toeDrag = 1 - smoothstep(((u-.121)/.047)**2 + ((v-.021*side)/.030)**2, .24, 1);
+  return Math.max(heel*(.28+.72*heelGroove), ball*(.24+.76*chevrons*split), .35*toeDrag);
+}
+
 function buildEntryMat(shack: THREE.Group, edging: THREE.Material) {
   const length = 3.20, width = 1.30;
   const mat = group(shack, 'Ribbed rubber entry mat', 35.14+length/2, deck, -1);
   box(mat, 'Bevelled rubber border', length,.012,width,edging,0,.006,0,.005).castShadow = false;
-  const w=384, h=160, ink=new Uint8Array(w*h*4), relief=new Uint8Array(ink.length), random=seededRandom(914);
-  // Alternating impressions leave wet tread blocks on the tops of the rubber ribs.
-  const tracks = [[.34,-.12,.15],[.92,.11,-.08],[1.54,-.09,.10],[2.19,.13,-.14],[2.82,-.11,.18]];
+  const w=640, h=256, ink=new Uint8Array(w*h*4), relief=new Uint8Array(ink.length), random=seededRandom(914);
+  const tracks = [[.22,-.12,.15],[.84,.11,-.08],[1.44,-.09,.10],[2.01,.13,-.14],[2.55,-.11,.18],[3.00,.10,-.12]];
   for (let y=0,i=0; y<h; y++) for (let x=0; x<w; x++,i+=4) {
     const along=(x+.5)*length/w, across=((y+.5)/h-.5)*width;
     const rib=smoothstep(Math.cos(along*tau/.034),-.74,.40);
-    let wet=0;
+    const grain=random();
+    let transfer=0;
     for (const [cx,cz,skew] of tracks) {
       const u=along-cx, v=across-cz-u*skew;
-      const heel=((u+.091)/.043)**2+(v/.044)**2, toe=((u-.050)/.091)**2+(v/.054)**2;
-      wet=Math.max(wet,(1-smoothstep(Math.min(heel,toe),.58,1))*smoothstep(Math.cos((u+.52*Math.abs(v))*245),-.63,.12));
+      if (Math.abs(u)<.17 && Math.abs(v)<.073) {
+        transfer=bootSilt(u,v,Math.sign(cz));
+        break;
+      }
     }
-    wet *= (.97-.09*along)*(.73+.27*rib);
-    const value=29+14*rib+random()*4-21*wet;
-    ink.set([value-2,value+1,value,255],i);
-    relief.set([73+104*rib,229-116*wet,0,255],i);
+    // Successive steps shed less silt. It collects on rib crowns and softens the grooves.
+    const wet=transfer*(1-.10*along)*(.82+.18*rib)*(.85+.15*grain);
+    const value=29+14*rib+4*grain;
+    ink.set([value-2+86*wet,value+1+68*wet,value+49*wet,255],i);
+    relief.set([lerp(73+104*rib,139+42*rib,wet),230-135*wet,0,255],i);
   }
   const rubber=dataMap('Rib height and damp tread roughness',relief,w,h);
   const tread=new THREE.MeshPhysicalMaterial({ map:dataMap('Wet boot tracks on rubber',ink,w,h,true),
-    bumpMap:rubber,bumpScale:.0016,roughnessMap:rubber,roughness:.98,specularIntensity:.38 });
+    bumpMap:rubber,bumpScale:.0016,roughnessMap:rubber,roughness:.98,specularIntensity:.37 });
   const surface=plaque(mat,'Tracked rubber tread',length-.043,width-.043,tread,0,.0125,0);
   surface.rotation.x=-halfPi;
 }
@@ -824,12 +848,47 @@ function opacityControl(root: THREE.Object3D) {
   };
 }
 
+function shenBootGeometry() {
+  // A pinched instep, wider ball and rounded toe leave a narrow welt around the upper.
+  const footprint = new THREE.Shape();
+  footprint.moveTo(0,-.105);
+  footprint.bezierCurveTo(-.032,-.105,-.041,-.098,-.041,-.078);
+  footprint.bezierCurveTo(-.042,-.047,-.031,-.023,-.041,.006);
+  footprint.bezierCurveTo(-.052,.037,-.052,.069,-.036,.091);
+  footprint.quadraticCurveTo(-.023,.108,.004,.108);
+  footprint.bezierCurveTo(.030,.107,.043,.087,.046,.065);
+  footprint.bezierCurveTo(.052,.027,.039,-.023,.039,-.052);
+  footprint.bezierCurveTo(.040,-.089,.042,-.105,0,-.105);
+  const sole = extrude(footprint,.022,.0035).rotateX(halfPi);
+
+  // The toe rolls up into the vamp while the heel counter stays almost upright.
+  const sections = [ // height, half-width, back and front of each horizontal section
+    [.018,.044,-.068,.133], [.033,.047,-.069,.138], [.046,.048,-.067,.129],
+    [.062,.046,-.065,.104], [.083,.044,-.062,.062], [.100,.042,-.057,.033],
+  ];
+  const vamp = new THREE.LatheGeometry(sections.map(([y,r]) => new THREE.Vector2(r,y)), 24);
+  const pos = vamp.attributes.position;
+  for (let i=0; i<pos.count; i++) {
+    const [,width,back,front] = sections[i % sections.length];
+    pos.setZ(i, lerp(back,front,(1+pos.getZ(i)/width)/2));
+  }
+  vamp.computeVertexNormals();
+  const ankle = new THREE.LatheGeometry([
+    [.041,.085],[.046,.097],[.043,.115],[.044,.134],[.048,.162],[.050,.168],[.049,.176],[.038,.177],
+  ].map(([r,y]) => new THREE.Vector2(r,y)), 24).scale(1,1,1.08);
+  return { sole, vamp, ankle };
+}
+
 function buildRainFigure(root: THREE.Group) {
   const actor = group(root, 'Shen Lan in the rain', ...meeting);
   const coat = createExpansionFinish('cloth', 0x404e52, .44), cuffs = createExpansionFinish('cloth', 0x465153, .35);
   coat.specularIntensity = cuffs.specularIntensity = .36;
   const pants = createExpansionFinish('cloth', 0x454744, .60);
-  const bootLeather = createExpansionFinish('rubber', 0x44403a, .24);
+  const bootLeather = createExpansionFinish('rubber', 0x313330, .18);
+  bootLeather.specularIntensity = .27; bootLeather.clearcoatRoughness = .54;
+  const soleRubber = createExpansionFinish('rubber', 0x202321, .07);
+  soleRubber.specularIntensity = .16;
+  const footwear = shenBootGeometry();
   const skin = new THREE.MeshPhysicalMaterial({ color: 0x806b5e, roughness: .84, specularIntensity: .20, clearcoat: .05, clearcoatRoughness: .55 });
   const hair = new THREE.MeshPhysicalMaterial({ color: 0x151719, roughness: .74, clearcoat: .12, clearcoatRoughness: .43 });
   const lips = new THREE.MeshStandardMaterial({ color: 0x66504b, roughness: .72 });
@@ -927,9 +986,9 @@ function buildRainFigure(root: THREE.Group) {
     rod(hip, 'Tapered trouser calf', knee, [ankleX,-.642,soleZ], .058,.041,pants,16);
     const boot = group(hip,'Mud-stained ankle boot', ankleX,-hipY,soleZ);
     boot.rotation.y = s<0 ? -.22 : .065;
-    box(boot,'Shen boot sole',.103,.025,.218,bootLeather,0,.0125,.034,.010);
-    oval(boot,'Creased boot vamp',.049,.047,.103,bootLeather,0,.060,.034);
-    rod(boot,'Soft ankle upper',[0,.060,-.017],[0,.172,-.006],.046,.049,bootLeather,16);
+    mesh(boot,'Shen boot sole',footwear.sole,soleRubber,0,.011,.034).scale.x=s;
+    mesh(boot,'Creased boot vamp',footwear.vamp,bootLeather);
+    mesh(boot,'Soft ankle upper',footwear.ankle,bootLeather,0,0,-.012);
     const shadow = plaque(actor,'Shen boot contact shadow',.246,.36,penumbra,
       hip.position.x+ankleX+.034*Math.sin(boot.rotation.y),.006,soleZ+.034);
     shadow.rotation.set(-halfPi,0,boot.rotation.y);
@@ -1164,19 +1223,19 @@ function buildRidgeLights(root: THREE.Group) {
     oval(lights, name + ' lens', .095, .061, .075, lens, offset, 0, 0);
     return (power: number, frame?: Act5EndingFrame, seconds = 0) => {
       const atPines = frame?.ending === 'act5_dawn_witness';
-      light.intensity = power * (atPines ? 235 : 440); lens.opacity = power;
+      light.intensity = power * (atPines ? 115 : 480); lens.opacity = power;
       if (!frame) return;
       const pass = Math.sin(seconds * 1.7 + offset);
       if (atPines) {
         const [x,y,z] = W.pine_shadow.position;
-        light.target.position.set(x + .7 + 1.55*pass, y + 1.55 + .43*pass, z - .95);
+        light.target.position.set(x + .52 + 1.25*pass, y + .30 + .22*pass, z + .65);
       } else {
         const [x,y,z] = W.road_barrier.position;
-        light.target.position.set(x + .41, y + 1.14 + .30*pass, z - 1.1 + 2.05*pass);
+        light.target.position.set(x + .41, y + .96 + .28*pass, z - .55 + 1.55*pass);
       }
     };
   }
-  const red = beacon('Ridge red beacon', 0xf04739, -.34), blue = beacon('Ridge blue beacon', 0x537fff, .34);
+  const red = beacon('Ridge red beacon', 0xf03d4c, -.34), blue = beacon('Ridge blue beacon', 0x487dff, .34);
   const sweep = new THREE.SpotLight(0xdae7ec, 0, 25, .30, .65, 2);
   sweep.name = 'Patrol headlights'; sweep.position.y = -.28; lights.add(sweep); root.add(sweep.target); lights.visible = false;
   return (frame: Act5EndingFrame | null, dossierTime?: number) => {

@@ -24,6 +24,16 @@ function entryCamera(x: number, z: number, yaw: number, pitch = 0) {
   return camera;
 }
 
+// Incident RGB on a receiver, with Three's spotlight penumbra and distance cutoff.
+function beaconIrradiance(light: THREE.SpotLight, point: THREE.Vector3, normal: THREE.Vector3) {
+  const source=light.getWorldPosition(new THREE.Vector3()), ray=point.clone().sub(source);
+  const distance=ray.length(), axis=light.target.getWorldPosition(new THREE.Vector3()).sub(source).normalize();
+  ray.normalize();
+  const cone=THREE.MathUtils.smoothstep(ray.dot(axis),Math.cos(light.angle),Math.cos(light.angle*(1-light.penumbra)));
+  const falloff=Math.max(0,1-(distance/light.distance)**4)**2 / distance**light.decay;
+  return light.color.clone().multiplyScalar(light.intensity*cone*falloff*Math.max(0,-normal.dot(ray)));
+}
+
 function finiteTransforms(root: THREE.Object3D) {
   root.updateMatrixWorld(true);
   root.traverse(o => expect(o.matrixWorld.elements.every(Number.isFinite), o.name).toBe(true));
@@ -285,6 +295,15 @@ describe('standalone Act 5 exterior', () => {
     const row = Array.from({length:size},(_,x)=>green(x,size/2));
     expect(row.filter(value=>value>0 && value<255).length).toBeGreaterThan(size*.44);
     expect(row).not.toEqual([...row].reverse());
+    // A second band of opacity outside the feather would draw a dark rim.
+    for (const [dx,dy] of [[1,0],[-1,0],[0,1],[0,-1],[1,1],[-1,1],[1,-1],[-1,-1]]) {
+      let previous=255, rise=0;
+      for (let r=1; r<size/2; r++) {
+        const alpha=green(size/2+dx*r,size/2+dy*r);
+        rise=Math.max(rise,alpha-previous); previous=alpha;
+      }
+      expect(rise).toBeLessThanOrEqual(2);
+    }
     const gravel=(node('Rain-soaked courtyard') as THREE.Mesh<THREE.BufferGeometry,THREE.MeshPhysicalMaterial>).material;
     const aggregate=(gravel.roughnessMap as THREE.DataTexture).image, packed=aggregate.data!;
     let lowest=255;
@@ -305,6 +324,28 @@ describe('standalone Act 5 exterior', () => {
     const heights: number[]=[];
     for (let z=iz-3;z<=iz+3;z++) for (let x=ix-3;x<=ix+3;x++) heights.push(packed[4*(z*aggregate.width+x)]);
     expect(Math.max(...heights)-Math.min(...heights)).toBeGreaterThan(50);
+  });
+
+  it('varies the gravel tone across metre-scale patches in the headlight pool', () => {
+    const ground=node('Rain-soaked courtyard') as THREE.Mesh<THREE.BufferGeometry,THREE.MeshPhysicalMaterial>;
+    const { data, width, height }=(ground.material.map as THREE.DataTexture).image;
+    const yard=EXPANSION_ROOM_BOUNDS['SUR-08'];
+    const sx=width/(yard.maxX-yard.minX), sz=height/(yard.maxZ-yard.minZ);
+    const patches: number[]=[];
+    let warmest=0;
+    for (let z=0; z<4; z+=.75) for (let x=27; x<32; x+=.75) {
+      let sum=0, count=0;
+      for (let iz=Math.floor((z-yard.minZ)*sz); iz<(z+.75-yard.minZ)*sz; iz++) {
+        for (let ix=Math.floor((x-yard.minX)*sx); ix<(x+.75-yard.minX)*sx; ix++) {
+          const i=4*(iz*width+ix);
+          sum+=data![i+1]; count++;
+          warmest=Math.max(warmest,data![i]-data![i+2]);
+        }
+      }
+      patches.push(sum/count);
+    }
+    expect(Math.max(...patches)-Math.min(...patches)).toBeGreaterThan(16);
+    expect(warmest).toBeLessThan(15);
   });
 
   it('frames the waiting silhouette and keeps the awning above the entrance camera', () => {
@@ -367,6 +408,42 @@ describe('standalone Act 5 exterior', () => {
       else expect(Math.max(...elevations)).toBeCloseTo(0,4);
     }
     tick(outside()); expect(actor.visible).toBe(false);
+  });
+
+  it('shapes charcoal ankle boots with a tapered toe and a darker bevelled rubber lip', () => {
+    const boots=node('act5_shen_rain').getObjectsByProperty('name','Mud-stained ankle boot');
+    expect(boots).toHaveLength(2);
+    for (const boot of boots) {
+      const part=(name:string)=>boot.getObjectByName(name) as THREE.Mesh<THREE.BufferGeometry,THREE.MeshPhysicalMaterial>;
+      const sole=part('Shen boot sole'), vamp=part('Creased boot vamp'), ankle=part('Soft ankle upper');
+      for (const {material} of [sole,vamp,ankle]) {
+        const rgb=material.color.clone().convertLinearToSRGB().toArray();
+        expect(Math.max(...rgb)).toBeLessThan(.24);
+        expect(Math.max(...rgb)-Math.min(...rgb)).toBeLessThan(.04);
+        expect(material.map && material.roughnessMap).toBeTruthy();
+        expect(material.specularIntensity).toBeLessThan(.45);
+      }
+      expect(sole.material.color.g).toBeLessThan(vamp.material.color.g*.65);
+      expect(vamp.material.clearcoat).toBeGreaterThan(sole.material.clearcoat);
+      const vertices=sole.geometry.getAttribute('position');
+      sole.geometry.computeBoundingBox();
+      const bounds=sole.geometry.boundingBox!;
+      function widthBetween(start:number,end:number) {
+        const section=new THREE.Box3(), p=new THREE.Vector3();
+        for (let i=0; i<vertices.count; i++) {
+          p.fromBufferAttribute(vertices,i);
+          const t=(p.z-bounds.min.z)/(bounds.max.z-bounds.min.z);
+          if (t>=start && t<=end) section.expandByPoint(p);
+        }
+        return section.getSize(p).x;
+      }
+      const ball=widthBetween(.55,.81), toe=widthBetween(.93,1);
+      expect(ball).toBeGreaterThan(.09); expect(toe).toBeGreaterThan(.03);
+      expect(toe).toBeLessThan(.85*ball);
+      expect(bounds.max.y-bounds.min.y).toBeGreaterThan(.016);
+      const normals=sole.geometry.getAttribute('normal');
+      expect(Array.from({length:normals.count},(_,i)=>Math.abs(normals.getY(i))).some(y=>y>.15 && y<.95)).toBe(true);
+    }
   });
 
   it('cuts the sodium lamp, dims the fluorescent and moves the breaker lever on a real diversion', () => {
@@ -435,6 +512,43 @@ describe('standalone Act 5 exterior', () => {
     expect(shadow.position.y).toBeLessThan(notice.position.y);
     expect(shadow.quaternion.angleTo(notice.quaternion)).toBeLessThan(.001);
     expect(shadow.material).toMatchObject({transparent:true,depthWrite:false});
+  });
+
+  it('leaves alternating silt heels and wet sole lugs readable against the runner ribs', () => {
+    const runner=node('Tracked rubber tread') as THREE.Mesh<THREE.PlaneGeometry,THREE.MeshPhysicalMaterial>;
+    const ink=(runner.material.map as THREE.DataTexture).image;
+    const relief=(runner.material.roughnessMap as THREE.DataTexture).image;
+    const steps=[[.22,-.12],[.84,.11],[1.44,-.09],[2.01,.13],[2.55,-.11],[3.00,.10]];
+    const camera=entryCamera(35.6,-1,-Math.PI/2,-.08);
+    const {width,height}=runner.geometry.parameters;
+    let visible=0;
+    const heelTones: number[]=[];
+    function sample(along:number,across:number) {
+      const x=Math.floor(ink.width*along/3.20), y=Math.floor(ink.height*(.5+across/1.30));
+      const i=4*(y*ink.width+x)+1, clean=4*x+1; // Same rib, on the clean border.
+      return {tone:ink.data![i]-ink.data![clean], roughnessDrop:(relief.data![clean]-relief.data![i])*runner.material.roughness/255};
+    }
+    for (const [center,lane] of steps) {
+      function patch(from:number,to:number) {
+        let tone=0, roughnessDrop=0, count=0;
+        for (let u=from; u<to; u+=.005) for (let v=-.030; v<=.030; v+=.005) {
+          const pixel=sample(center+u,lane+v);
+          tone+=pixel.tone; roughnessDrop+=pixel.roughnessDrop; count++;
+        }
+        return {tone:tone/count,roughnessDrop:roughnessDrop/count};
+      }
+      const heel=patch(-.135,-.075), arch=patch(-.054,-.037), ball=patch(.005,.112);
+      expect(heel.tone).toBeGreaterThan(26); expect(ball.tone).toBeGreaterThan(17);
+      expect(arch.tone).toBeLessThan(5);
+      expect(heel.roughnessDrop).toBeGreaterThan(.20); expect(ball.roughnessDrop).toBeGreaterThan(.13);
+      heelTones.push(heel.tone);
+      const lugs=Array.from({length:23},(_,i)=>sample(center+.005+i*.005,lane+.026).tone>26);
+      expect(lugs.slice(1).filter((value,i)=>value!==lugs[i]).length).toBeGreaterThanOrEqual(3);
+      const forefoot=runner.localToWorld(new THREE.Vector3(((center+.06)/3.20-.5)*width,lane*height/1.30,0)).project(camera);
+      if (Math.abs(forefoot.x)<1 && Math.abs(forefoot.y)<1 && Math.abs(forefoot.z)<1) visible++;
+    }
+    expect(heelTones.at(-1)!).toBeLessThan(heelTones[0]*.84);
+    expect(visible).toBeGreaterThanOrEqual(2);
   });
 
   it('keeps the full door and its pull outside a 35 cm hinge-side stance in both directions', () => {
@@ -615,6 +729,56 @@ describe('standalone Act 5 exterior', () => {
       const sight=paintedEnd.clone().sub(camera.position);
       const ray=new THREE.Raycaster(camera.position,sight.clone().normalize(),.06,sight.length());
       expect(ray.intersectObject(node('SUR-08 pickup van'),true)).toHaveLength(0);
+    }
+  });
+
+  it('alternates measurable red and blue light on the latch bay and wet rut from the 3.4 s camera mark', () => {
+    const gate=node('act5_barrier'), brace=node('Diagonal gate brace');
+    const post=gate.getObjectsByProperty('name','Oxidised straining post').at(-1)!;
+    const arm=node('Box section barrier arm') as THREE.Mesh<THREE.BoxGeometry>;
+    const end=arm.geometry.parameters.depth/2;
+    function westFace(object: THREE.Object3D, at=object.getWorldPosition(new THREE.Vector3())) {
+      const ray=new THREE.Raycaster(at.clone().add(new THREE.Vector3(-.4,0,0)),new THREE.Vector3(1,0,0),0,1);
+      const hit=ray.intersectObject(object,false)[0];
+      expect(hit,object.name).toBeDefined();
+      return {name:object.name,point:hit.point,normal:hit.normal!.transformDirection(object.matrixWorld)};
+    }
+    const pool=node('Standing water in wheel rut');
+    const receivers=[
+      westFace(post), westFace(brace),
+      westFace(arm,arm.localToWorld(new THREE.Vector3(0,0,end-.54))),
+      westFace(node('Diagonal red warning bands'),arm.localToWorld(new THREE.Vector3(0,0,end-.19))),
+      {name:pool.name,point:pool.getWorldPosition(new THREE.Vector3()),normal:new THREE.Vector3(0,1,0)},
+    ];
+    const red=node('Ridge red beacon') as THREE.SpotLight, blue=node('Ridge blue beacon') as THREE.SpotLight;
+    expect(red.color.r).toBeGreaterThan(6*red.color.b);
+    expect(blue.color.b).toBeGreaterThan(6*blue.color.r);
+    for (const seconds of [3.4,3.85]) {
+      world.applyEndingFrame(sampleAct5Ending('act5_full_reckoning',seconds),.016,seconds);
+      for (const {name,point,normal} of receivers) {
+        const r=beaconIrradiance(red,point,normal).r, b=beaconIrradiance(blue,point,normal).b;
+        const [leading,trailing]=seconds===3.4 ? [r,b] : [b,r];
+        const label=name+' at '+seconds+' s';
+        expect(leading,label).toBeGreaterThan(.045);
+        expect(trailing,label).toBeGreaterThan(.006);
+        expect(leading,label).toBeGreaterThan(2*trailing);
+      }
+    }
+  });
+
+  it('catches a cool patrol reflection in the wet rut below the witness pines after the siren', () => {
+    const pine=new THREE.Vector3(...W.pine_shadow.position);
+    const pools=world.root.getObjectsByProperty('name','Standing water in wheel rut');
+    const rut=pools.reduce((a,b)=>a.position.distanceToSquared(pine)<b.position.distanceToSquared(pine) ? a : b);
+    const point=rut.getWorldPosition(new THREE.Vector3()), up=new THREE.Vector3(0,1,0);
+    const blue=node('Ridge blue beacon') as THREE.SpotLight, red=node('Ridge red beacon') as THREE.SpotLight;
+    const witness=(seconds:number)=>world.applyEndingFrame(sampleAct5Ending('act5_dawn_witness',seconds),.016,seconds);
+    witness(3.4); expect(beaconIrradiance(blue,point,up).b).toBe(0);
+    for (const seconds of [6.05,ACT5_ENDING_DURATIONS.act5_dawn_witness]) {
+      witness(seconds);
+      const cool=beaconIrradiance(blue,point,up).b;
+      expect(cool).toBeGreaterThan(.15); expect(cool).toBeLessThan(1);
+      expect(beaconIrradiance(red,point,up).r).toBeLessThan(.25*cool);
     }
   });
 

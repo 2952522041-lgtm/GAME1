@@ -105,10 +105,13 @@ export function crossedAct5Cues(ending: Act5EndingType, fromSec: number, toSec: 
 
 /** The patrol keeps turning its beacons while the final shot holds behind the dossier. */
 export function samplePatrolBeacons(ending: Act5EndingType, seconds: number) {
-  const crest = ending === 'act5_full_reckoning' ? .78 * ease(seconds, .24, 2.5)
-    : ending === 'act5_dawn_witness' ? .68 * ease(seconds, witnessSiren, 5.64) : 0;
-  const phase = .5 + .5 * Math.cos(seconds * tau * 1.12);
-  return { patrolRed: crest * phase ** 3, patrolBlue: crest * (1 - phase) ** 3 };
+  const witness = ending === 'act5_dawn_witness';
+  const crest = ending === 'act5_full_reckoning' ? .86 * ease(seconds, .24, 2.5)
+    : witness ? .70 * ease(seconds, witnessSiren, 5.64) : 0;
+  // From the porch the blue side turns into view with the first distant siren.
+  const rotation = (witness ? seconds - witnessSiren : seconds) * tau * 1.12;
+  const phase = .5 + (witness ? -.5 : .5) * Math.cos(rotation);
+  return { patrolRed: crest * phase ** 2 * (witness ? .55 : 1), patrolBlue: crest * (1 - phase) ** 2 };
 }
 
 function fullReckoning(t: number) {
@@ -133,6 +136,8 @@ function fullReckoning(t: number) {
   const sweep = ease(t, 2.5, 4.95);
   const ridgeLamp = offset(W.ridge_signal.position, .44, .64 + 1.08 * ease(t, .24, 2.45), -.24);
   const approach = between(ridgeLamp, offset(W.gate_junction.position, -.46, 1.18, .72), sweep);
+  // Round the bend on the yard side so both beacons rake the painted face of the boom.
+  approach.x -= .40 * Math.sin(Math.PI*sweep);
   const flicker = ease(t, 4.05, 4.34) * (.5 + .5 * Math.cos((t - 4.05) * tau * 5));
   return { camera,
     patrolHeadlights: ease(t, 2.5, 3.35) * (1 - .75 * dawn),
