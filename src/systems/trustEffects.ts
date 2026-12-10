@@ -1,0 +1,240 @@
+import { CHARACTER_DOSSIERS, CONTRADICTIONS, ENDING_SCENES, ORDER_BACK_READING_ID } from '../data/storyData';
+import type { CharacterDossier, CharacterId, GameState, RoomId } from '../types';
+import { HORROR_TIMING } from './storyEngine';
+
+export type ChenStance = 'guarded' | 'wary' | 'complacent';
+export type ShenStance = 'hostile' | 'cautious' | 'allied';
+
+const chenNotes = {
+  guarded: { label: '点全名', remark: '他掐了烟，隔着话筒叫了一声许明。' },
+  wary: { label: '等回话', remark: '他叫一声许师傅，停下来听你手里在动什么。' },
+  complacent: { label: '替你填单', remark: '他替小许填好了交班栏，只空着签字的地方。' },
+};
+const shenNotes = {
+  hostile: { label: '收了手', remark: '她把袖口缩了回去，勺柄搁在门后不再响。' },
+  cautious: { label: '隔着门', remark: '纸条递到门缝边，她的指头还压着一角。' },
+  allied: { label: '留着门缝', remark: '她拿勺柄抵住门缝，等你先把手抽走。' },
+};
+
+export function getTrustProfile(state: Pick<GameState, 'chenTrust' | 'shenTrust'>) {
+  const chenStance: ChenStance = state.chenTrust <= -20 ? 'guarded' : state.chenTrust >= 8 ? 'complacent' : 'wary';
+  const shenStance: ShenStance = state.shenTrust <= -20 ? 'hostile' : state.shenTrust >= 8 ? 'allied' : 'cautious';
+  return {
+    chenStance, chenLabel: chenNotes[chenStance].label, chenRemark: chenNotes[chenStance].remark,
+    shenStance, shenLabel: shenNotes[shenStance].label, shenRemark: shenNotes[shenStance].remark,
+  };
+}
+
+/** Scale rising ambient dread and initial detection gain. The two bonuses are seconds of ordinary Act 4 waiting. */
+export function getTrustGameplayModifiers(state: GameState) {
+  const { chenStance, shenStance } = getTrustProfile(state);
+  const ordinary = state.ending === 'none' && state.bulkheadChoice === 'none';
+  const complacent = ordinary && chenStance === 'complacent';
+  const guarded = ordinary && chenStance === 'guarded';
+  return {
+    ambientDreadMultiplier: complacent && state.act < 3 ? 0.9 : 1,
+    firstPatrolDelayBonusSec: complacent ? 5 : 0,
+    patrolCooldownBonusSec: complacent ? 4 : guarded ? -3 : 0,
+    detectionMultiplier: guarded && state.horror.stalker.phase !== 'hunting' ? 1.12 : 1,
+    pipeDistractionEnabled: shenStance === 'allied' && state.act >= 3 && state.ending === 'none'
+      && state.bulkheadChoice !== 'SEAL_SHEN' && state.bulkheadChoice !== 'SEAL_BOTH',
+  };
+}
+
+/**
+ * V2 stores at most 26 seconds in nextWaveSec. Seed it with the original 24/26 and multiply
+ * the director's waiting rate by this value for both the time-to-boundary and countdown.
+ * A completed lit wave leaves its 18-second age in the dormant stalker until the next wave.
+ */
+export function getTrustPatrolClockRate(state: GameState): number {
+  const stalker = state.horror.stalker;
+  if (state.act !== 4 || stalker.active || state.bulkheadChoice !== 'none' || state.ending !== 'none') return 1;
+  const mods = getTrustGameplayModifiers(state);
+  const afterLitWave = Math.abs(stalker.patrolTimerSec - HORROR_TIMING.patrolDurationSec) < 0.000001;
+  const base = afterLitWave ? HORROR_TIMING.patrolCooldownSec : HORROR_TIMING.firstPatrolDelaySec;
+  const bonus = afterLitWave ? mods.patrolCooldownBonusSec : mods.firstPatrolDelayBonusSec;
+  return base / (base + bonus);
+}
+
+export interface ShenPipeDistraction {
+  waveStartMs: number;
+  targetRoomId: 'DUCT-07';
+  targetPosition: [number, number, number];
+  durationSec: number;
+  detectionAfter: number;
+}
+
+/**
+ * Sample after elapsedSec and patrolTimerSec advance together. On delivery, remember waveStartMs
+ * and steer toward the corridor lip of the duct for durationSec before resuming detection.
+ */
+export function getShenPipeDistraction(state: GameState, lastHelpedWaveMs: number | null = null): ShenPipeDistraction | null {
+  const stalker = state.horror.stalker;
+  if (!getTrustGameplayModifiers(state).pipeDistractionEnabled || !stalker.active || stalker.phase === 'retreating') return null;
+  const waveStartMs = Math.round((state.elapsedSec - stalker.patrolTimerSec) * 1000);
+  if (lastHelpedWaveMs === waveStartMs) return null;
+  const [x, , z] = state.playerPos;
+  if (stalker.detection < 45 && Math.hypot(x - stalker.position[0], z - stalker.position[2]) > 3) return null;
+  return {
+    waveStartMs, targetRoomId: 'DUCT-07', targetPosition: [14, 0, -2.1],
+    durationSec: 3, detectionAfter: Math.max(0, stalker.detection - 35),
+  };
+}
+
+export function canTriggerShenPipeDistraction(state: GameState, lastHelpedWaveMs: number | null = null): boolean {
+  return getShenPipeDistraction(state, lastHelpedWaveMs) !== null;
+}
+
+export interface ReactiveRoomCallout {
+  id: 'dorm-bowls' | 'archive-deck' | 'archive-old-tape' | 'isolation-chair' | 'corridor-wheel';
+  speaker: 'CHEN' | 'SHEN';
+  speakerLabel: string;
+  channel: 'pa_intercom' | 'slot_whisper';
+  text: string;
+}
+
+/** Supply the IDs already delivered this run. All variations of one occasion share one ID. */
+export function getReactiveRoomCallout(state: GameState, roomId: RoomId, heardIds: readonly string[] = []): ReactiveRoomCallout | null {
+  if (state.ending !== 'none' || state.activeDialogueId || state.horror.blackoutActive || state.act === 3) return null;
+  const { chenStance, shenStance } = getTrustProfile(state);
+  const found = state.discoveredEvidence;
+  const seal = state.bulkheadChoice;
+  const atMic = !state.horror.stalker.active && (seal === 'none' || seal === 'SEAL_SHEN');
+  function line(id: ReactiveRoomCallout['id'], speaker: ReactiveRoomCallout['speaker'], text: string): ReactiveRoomCallout | null {
+    if (heardIds.includes(id)) return null;
+    return { id, speaker, text, speakerLabel: speaker === 'SHEN' ? '沈岚' : state.act < 3 ? '“周海”' : '陈默',
+      channel: speaker === 'SHEN' ? 'slot_whisper' : 'pa_intercom' };
+  }
+  switch (roomId) {
+    case 'DOR-04':
+      if (state.act > 2 || !atMic) return null;
+      return line('dorm-bowls', 'CHEN', chenStance === 'guarded'
+        ? '许明，站在门口就数得清。别拉衣柜。' : '四个铺，五只碗。缺口那只也搁着吧。');
+    case 'ARC-05':
+      if (state.act > 2 || !atMic) return null;
+      if (heardIds.includes('archive-deck') && found.includes('CLUE-2001-TAPE')) {
+        return line('archive-old-tape', 'CHEN', '听见东西掉了就够了。带子倒回去。');
+      }
+      if (chenStance === 'guarded') return line('archive-deck', 'CHEN', '别往桌底下看。灰夹克，站直了。');
+      if (found.includes('ITEM-HARDHAT')) return line('archive-deck', 'CHEN', '帽衬的粉笔灰先拍干净，再碰带子。');
+      return line('archive-deck', 'CHEN', chenStance === 'complacent'
+        ? '小许，替我把磁带机盖上。那块布在手边。' : '档案室没多少值钱东西，别翻坏了磁带机。');
+    case 'ISO-06':
+      if (state.act !== 4 || seal === 'SEAL_BOTH') return null;
+      if (atMic && (seal === 'SEAL_SHEN' || (chenStance === 'guarded' && shenStance !== 'allied'))) {
+        return line('isolation-chair', 'CHEN', '椅子背后。你弯腰我也看得见，别去摸椅脚。');
+      }
+      if (seal === 'SEAL_SHEN') return null;
+      if (shenStance === 'hostile') return line('isolation-chair', 'SHEN', '听管子也没用。你手够得着，自己拿。');
+      if (found.includes('DOC-LEDGER')) return line('isolation-chair', 'SHEN', '你怀里那本别贴着墙。墙上返潮。');
+      return line('isolation-chair', 'SHEN', shenStance === 'allied'
+        ? '轮子下面垫一下袖子，别让它磕着椅背。' : '进来就把门扶住。它回弹那一下，北阁听得见。');
+    case 'COR-02':
+      if (!atMic || seal !== 'none' || state.wheelMountedOnExit
+        || !state.keyItems.some(id => id === 'ITEM-WHEEL-MAIN' || id === 'ITEM-WHEEL-BACKUP')) return null;
+      return line('corridor-wheel', 'CHEN', chenStance === 'complacent' ? '小许，沉就换只手。我给你看着门。'
+        : chenStance === 'guarded' ? '手轮举高点。我只看得见你半边袖子。' : '轮子拿到了？先别往门上装。');
+    default:
+      return null;
+  }
+}
+
+export interface TrustEndingScene {
+  title: string;
+  /** Includes the coda as its last paragraph, ready for the ending overlay. */
+  lines: string[];
+  coda: string;
+}
+
+export function getEndingSceneForState(state: GameState): TrustEndingScene | null {
+  const ending = state.ending;
+  if (ending === 'none') return null;
+  const base = ENDING_SCENES[ending];
+  const { chenStance, shenStance } = getTrustProfile(state);
+  const lines = [...base.lines];
+  let coda: string;
+  switch (ending) {
+    case 'true_dawn_escape':
+      if (shenStance === 'allied') {
+        lines[1] = '沈岚把王磊的带盒裹进撕下来的袖口，塞进他手里。她赤脚跨过水沟，在林子边停了停。';
+        coda = '“到了干处再拆。”雨棚底下，许明摸到铜扣脱落后剩的两根线。';
+      } else if (shenStance === 'hostile') {
+        lines[1] = '王磊的带盒硌着肋骨。沈岚侧身从他旁边过去，没往他脸上看。';
+        coda = '到了水沟那头，她才说了一句：“账上有我的名字，你照着念。”';
+      } else {
+        coda = '山下的商店刚卸门板。许明借了电话，把带盒搁在电话簿上。';
+      }
+      break;
+    case 'bad_freed_killer':
+      if (chenStance === 'complacent') {
+        lines[1] = '雾漫过鞋尖。陈默轻轻拍了下小窗，叫他把半张蓝票收好，别让汗洇了字。';
+        coda = '“小许，歇着吧。回执我替你签。”窗外咔哒一声，笔帽扣上了。';
+      } else if (chenStance === 'guarded') {
+        lines[1] = '陈默用鞋尖把门下露出的衣角推进去，伸手拧紧小窗。白雾贴住玻璃。';
+        coda = '北阁的电话只响了一声。“顾先生，收到了。”他撕下蓝票，夹进簿子。';
+      } else {
+        coda = '第二天的交班纸压在话机底下。领手机那一格已经划了斜线。';
+      }
+      break;
+    case 'secret_seal_both':
+      if (CONTRADICTIONS.every(link => state.solvedContradictions.includes(link.id))) {
+        lines.push('帽签上的十月十九日，跟录音里的日子对上了。接警员把相片和十四张收条逐一编号，另给顾承安的底联封了一袋。');
+      } else {
+        lines.push('底联上有顾承安的名字。问到井下还有谁见过他，许明把能认出的声音又放了一遍。笔录上留着几行空白。');
+      }
+      coda = shenStance === 'allied' ? '抄到沈岚，许明多说了一句：“门后敲管子的也是她。”接警员把这句写在她名字下面。'
+        : chenStance === 'complacent' ? '问话的人倒回带子。“这个小许是谁？”许明把笔拿过来，签了全名。'
+          : '复写纸揭起来，底下一联也有了顾承安三个字。许明拿走了报案回执。';
+      break;
+    case 'bad_killed_underground':
+      lines[0] = state.bulkheadChoice === 'SEAL_BOTH'
+        ? '两道闸还锁着，头顶的检修板落在脚边。警铃盖过了第二下脚步，许明没摸到出口的轮轴。'
+        : state.act === 3 ? '顶灯从熄下去就没再亮。提灯第二次停住，灰夹克从门边滑到了地上。'
+          : '主廊的顶灯已经亮了。提灯又走回这扇门，门槛上留下灰夹克的一截拉链。';
+      lines[1] = '记录仪跌在许明手边。陈默蹲下去，镜头里只剩他的膝盖。';
+      coda = chenStance === 'complacent' ? '“小许，票放哪边了？”他照旧等了一会儿，自己去摸夹克的里袋。'
+        : chenStance === 'guarded' ? '他先取带子，再翻衣袋。交班簿上只添了四个字，随身无物。'
+          : '陈默把镜头扶正：“灰夹克一件，口袋里半张蓝票。”';
+      break;
+  }
+  return { title: base.title, lines: [...lines, coda], coda };
+}
+
+export function getDynamicCharacterDossier(state: GameState, charId: CharacterId): CharacterDossier {
+  const dossier = { ...CHARACTER_DOSSIERS.find(person => person.id === charId)! };
+  const profile = getTrustProfile(state);
+  const found = state.discoveredEvidence, solved = state.solvedContradictions;
+  switch (charId) {
+    case 'CHEN':
+      if (state.horror.act3Triggered) dossier.claimedStatus = '灯灭以前，北阁那个人最后叫了一声小许。';
+      if (solved.includes('dead-zhou')) dossier.claimedStatus = '周海还在格栅下，北阁替他交班的是陈默。';
+      if (solved.includes('left-hand-smoker')) dossier.portraitHint = '烟压在簿子左边，门栓上也留下了左掌。';
+      if (state.chenTrust !== 0 || state.seenDialogues.includes('ACT1_CHEN_INTRO')) dossier.knownTraits = profile.chenRemark;
+      break;
+    case 'SHEN':
+      if (solved.includes('shen-blood-hands')) dossier.claimedStatus = '替04号扣皮带的那只手，在十四张凭条上按过印。';
+      else if (found.includes('DOC-LEDGER')) dossier.claimedStatus = '一张凭条按一个手印，她领了十四个月。';
+      else if (found.includes('CLUE-PHOTO-REFLECTION')) dossier.claimedStatus = '窗玻璃里，她的胸牌贴在04号脸边。';
+      if (state.shenTrust !== 0 || state.seenDialogues.includes('ACT1_SHEN_SLOT')) dossier.knownTraits = profile.shenRemark;
+      break;
+    case 'ZHOU':
+      if (found.includes('ITEM-ZHOU-REMAINS')) dossier.claimedStatus = '格栅下的腕表停在十一点十二分，吸入器还系在袖口。';
+      if (found.includes('DOC-LETTER')) dossier.knownTraits = '他把回家换被的日子写给秀珍，信留在柜里。';
+      break;
+    case 'LIN':
+      if (found.includes('CLUE-2001-TAPE')) dossier.claimedStatus = '旧带里他喊的是周海的药，随后眼镜落了地。';
+      if (state.seenDialogues.includes('ACT3_SHEN_GLASSES')) dossier.portraitHint = '沈岚扫过那半副眼镜，簸箕上挂着镜腿的黑线。';
+      break;
+    case 'WANG':
+      if (found.includes('ITEM-HARDHAT')) dossier.claimedStatus = '十月十九的帽签还在，下巴带让干血粘住了。';
+      if (solved.includes('monthly-bait')) dossier.claimedStatus = '帽签和带子对上了日子，下一张派工单已经姓许。';
+      if (found.includes('DOC-SCRATCH')) dossier.knownTraits = '钉子划过椅底，最后一笔一直拖到椅脚。';
+      break;
+    case 'PLAYER':
+      if (state.seenDialogues.includes(ORDER_BACK_READING_ID)) dossier.claimedStatus = '回执翻过来，许明前头还排着王磊和赵建国。';
+      if (found.includes('DOC-EXP-LOG')) dossier.claimedStatus = '十一月十四日二十三点，观察簿上添了灰夹克一件。';
+      if (solved.includes('fresh-blood-trap')) dossier.knownTraits = '派工单压在夹克内袋，纸背那两栏都没签收。';
+      break;
+  }
+  return dossier;
+}
