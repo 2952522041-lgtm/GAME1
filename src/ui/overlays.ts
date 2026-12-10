@@ -1,894 +1,1472 @@
-import { PCFShadowMap } from 'three';
 import {
-  CIRCUITS, CIRCUIT_LIST, CONTRADICTIONS, DOCUMENTS, EVIDENCE_CATALOG, HINT_TIERS,
-  STAFF_PROFILES, TAPES, TERMINAL_LOGS, TRUTH_CONSTANTS,
-} from '../data/truthTable';
+  CHARACTER_DOSSIERS,
+  CONTRADICTIONS,
+  DIALOGUES,
+  DOCUMENTS,
+  EVIDENCE_CATALOG,
+  ENDING_SCENES,
+  HINT_TIERS,
+  POWER_ZONE_LIST,
+  STORY_CONSTANTS,
+  TAPES,
+} from '../data/storyData';
 import { InspectViewer } from '../graphics/inspectViewer';
-import { createWhiteboardTexture } from '../graphics/textures';
-import { computeWaveInterference, evaluateTapeFilter, getPowerStatus, getTotalPowerKw } from '../systems/puzzleEngine';
+import {
+  canSealBoth,
+  evaluateTapePlayback,
+  getActiveZoneCount,
+  getAvailableDialogueChoices,
+  isPowerOverloaded,
+  isZonePowered,
+} from '../systems/storyEngine';
 import type {
-  CircuitId, DocumentId, EvidenceId, ForensicSubmission, GameState, InteractableDef,
-  OscilloscopeState, OverlayType, RoomId, TapeFilterState, TapeId,
+  BulkheadChoice,
+  DocumentId,
+  EvidenceId,
+  GameState,
+  InteractableDef,
+  OverlayType,
+  PowerZoneId,
+  RoomId,
+  StoryAct,
+  TapeId,
+  TapePlaybackMode,
 } from '../types';
 
-export type InspectionId = DocumentId | TapeId | 'whiteboard';
-export type ScopeDials = Pick<OscilloscopeState, 'frequencyHz' | 'phaseDeg' | 'harmonicRatio'>;
-export interface Settings { sensitivity: number; volume: number; muted: boolean }
+export type InspectTarget = DocumentId | TapeId | 'wheel';
+export type ToastTone = 'default' | 'amber' | 'crimson' | 'uv' | 'green';
+
+export interface UserSettings {
+  sensitivity: number;
+  volume: number;
+  muted: boolean;
+  ttsEnabled: boolean;
+}
 
 export interface OverlayCallbacks {
-  state(): GameState;
-  hasSave(): boolean;
-  start(): void;
-  resumeSave(): void;
-  close(): void;
-  inspect(id: DocumentId): void;
-  scan(id: DocumentId): void;
-  inspectLamp(uv: boolean): void;
-  flipPaper(): void;
-  circuit(id: CircuitId): void;
-  playTape(id: TapeId, filter: TapeFilterState): void;
-  filterTape(id: TapeId, filter: TapeFilterState): void;
-  stopTape(): void;
-  tapeSamples(out: Uint8Array): void;
-  readAudit(): void;
-  submit(form: ForensicSubmission): void;
-  tune(dials: Partial<ScopeDials>): void;
-  monitor(enabled: boolean): void;
-  keypadClick(): void;
-  unlockBox(code: string): boolean;
-  openExit(): void;
-  compare(a: EvidenceId, b: EvidenceId): string;
-  writeNote(text: string): void;
-  unlockHint(id: string): void;
-  settings(): Settings;
-  configure(settings: Partial<Settings>): void;
-  save(): void;
+  onStartNew: () => void;
+  onContinue: () => void;
+  onResume: () => void;
+  onSave: () => void;
+  onReset: () => void;
+  onCloseOverlay: () => void;
+  onOpenCaseBoard: () => void;
+  onOpenInspect: (target: InspectTarget, returnToBoard?: boolean) => void;
+  onInspectBack: (docId: DocumentId) => void;
+  onInspectUvReveal: (docId: DocumentId) => void;
+  onInspectUvToggle: (enabled: boolean) => void;
+  onToggleZone: (zoneId: PowerZoneId) => void;
+  onStartTape: (tapeId: TapeId, mode: TapePlaybackMode) => void;
+  onUpdateTapeMode: (tapeId: TapeId, mode: TapePlaybackMode) => void;
+  onStopTape: () => void;
+  getTapeWave: (out: Uint8Array) => void;
+  onUnlockDormLocker: (code: string) => boolean;
+  onUnlockArchiveCabinet: (code?: string) => boolean;
+  onChooseBulkhead: (choice: BulkheadChoice) => void;
+  onChooseDialogue: (choiceId: string) => void;
+  onLinkContradiction: (a: EvidenceId, b: EvidenceId) => { matched: boolean; title?: string };
+  onUnlockHint: (hintId: string) => void;
+  onNotesChange: (notes: string) => void;
+  onSettingsChange: (patch: Partial<UserSettings>) => void;
 }
 
-const ROOMS: Record<RoomId, string> = {
-  'CR-01': '总控室', 'COR-02': '中央主廊', 'PWR-03': '配电与冷却井',
-  'ARC-04': '物证档案室', 'ANE-ACCESS': '静音舱观察廊', 'ANE-05': '静音实验舱',
+const ROOM_TITLES: Record<RoomId, string> = {
+  'CR-01': 'CR-01 · 值班总控室',
+  'COR-02': 'COR-02 · 中央主廊',
+  'PWR-03': 'PWR-03 · 配电与旧泵房',
+  'DOR-04': 'DOR-04 · 值班宿舍与医务角',
+  'ARC-05': 'ARC-05 · 监控与档案室',
+  'ISO-06': 'ISO-06 · 感官剥夺隔离室',
+  'DUCT-07': 'DUCT-07 · 地下检修暗室',
 };
-const CONTROLS = [
-  ['WASD', '移动'], ['Shift', '疾跑'], ['C/Ctrl', '潜行'], ['F', '白光手电'],
-  ['U', '365nm 紫外灯'], ['E', '检视/操作'], ['Tab', '证据推理板'], ['Esc', '暂停'],
-];
+
+const ACT_META: Record<StoryAct, { kicker: string; title: string }> = {
+  1: { kicker: 'ACT I · 23:02', title: '第一幕 · 反锁与偷窥' },
+  2: { kicker: 'ACT II · 23:18', title: '第二幕 · 不该存在的尸骨与血痕' },
+  3: { kicker: 'ACT III · 23:39', title: '第三幕 · 断电惊魂' },
+  4: { kicker: 'ACT IV · 00:08', title: '第四幕 · 双闸罗生门' },
+};
+
+const ENDING_META: Record<Exclude<GameState['ending'], 'none'>, { kicker: string; badge: string; tone: string }> = {
+  true_dawn_escape: { kicker: 'ENDING 01 // SURVIVED', badge: '真结局 · 破晓逃生', tone: '' },
+  bad_freed_killer: { kicker: 'ENDING 02 // BETRAYED', badge: '坏结局 · 下一张白纸', tone: 'is-bad' },
+  secret_seal_both: { kicker: 'ENDING 03 // FULL RECKONING', badge: '隐藏终极结局 · 全员清算', tone: 'is-secret' },
+  bad_killed_underground: { kicker: 'ENDING 04 // SIGNAL LOST', badge: '死亡结局 · 第七具无名尸', tone: 'is-bad' },
+};
+
 const TOTAL_EVIDENCE = Object.keys(EVIDENCE_CATALOG).length;
-const RATIOS = [[1, '1:1'], [1.25, '5:4'], [1.5, '3:2'], [2, '2:1']] as const;
-const defaultFilter = (): TapeFilterState => ({ reverse: false, halfSpeed: false, bandpass: false });
-type LiveUpdate = (state: GameState, time: number) => void;
-type TerminalTab = keyof typeof TERMINAL_LOGS | 'PROTOCOL';
-type Side = 'front' | 'back';
 
-function el<K extends keyof HTMLElementTagNameMap>(tag: K, css = '', text = '') {
-  const element = document.createElement(tag);
-  if (css) element.className = css;
-  if (text) element.textContent = text;
-  return element;
-}
-function button(label: string, run: () => void, css = 'key-button') {
-  const b = el('button', css, label);
-  b.type = 'button';
-  b.addEventListener('click', run);
-  return b;
-}
-function setText(node: HTMLElement, text: string) {
-  if (node.textContent !== text) node.textContent = text;
-}
-function timestamp(sec: number) {
-  return [Math.floor(sec / 3600), Math.floor(sec / 60) % 60, Math.floor(sec) % 60]
-    .map(n => String(n).padStart(2, '0')).join(':');
-}
-function stationTime(sec: number) {
-  const date = new Date(Date.UTC(2001, 10, 14, 23, 26) + Math.floor(sec) * 1000);
-  return Number.isFinite(date.getTime()) ? date.toISOString().slice(0, 19).replace('T', '  ') : timestamp(sec);
-}
-function controls() {
-  const strip = el('div', 'control-legend');
-  for (const [key, action] of CONTROLS) {
-    const pair = el('span');
-    pair.append(el('kbd', '', key), action);
-    strip.append(pair);
-  }
-  return strip;
-}
-function lampLabel(text: string, color = '') {
-  const label = el('span', 'lamp-label ' + color);
-  label.append(el('i', 'pilot'), text);
-  return label;
-}
-function lineRange(label: string, min: number, max: number, step: number, value: number, apply: (v: number) => void) {
-  const input = el('input');
-  input.type = 'range';
-  Object.assign(input, { min: String(min), max: String(max), step: String(step), value: String(value) });
-  input.setAttribute('aria-label', label);
-  input.addEventListener('input', () => apply(input.valueAsNumber));
-  return input;
-}
-function option(value: string, text: string) {
-  const o = el('option', '', text);
-  o.value = value;
-  return o;
-}
-function field(name: string, control: HTMLElement) {
-  const label = el('label', 'field');
-  control.setAttribute('aria-label', name);
-  label.append(el('span', '', name), control);
-  return label;
-}
-function paragraphs(lines: readonly string[]) { return lines.map(line => el('p', '', line)); }
-function instrument(label: string, css: string) {
-  const c = el('canvas', css);
-  c.setAttribute('role', 'img');
-  c.setAttribute('aria-label', label);
-  return c;
-}
-function canvasPen(canvas: HTMLCanvasElement) {
-  const w = canvas.clientWidth, h = canvas.clientHeight;
-  if (!w || !h) return null;
-  const scale = Math.min(window.devicePixelRatio || 1, 1.5);
-  if (canvas.width !== Math.round(w * scale) || canvas.height !== Math.round(h * scale)) {
-    canvas.width = Math.round(w * scale);
-    canvas.height = Math.round(h * scale);
-  }
-  const g = canvas.getContext('2d')!;
-  g.setTransform(canvas.width / w, 0, 0, canvas.height / h, 0, 0);
-  g.clearRect(0, 0, w, h);
-  return { g, w, h };
+function el<K extends keyof HTMLElementTagNameMap>(
+  tag: K,
+  className = '',
+  text = '',
+): HTMLElementTagNameMap[K] {
+  const node = document.createElement(tag);
+  if (className) node.className = className;
+  if (text) node.textContent = text;
+  return node;
 }
 
-function drawGauge(canvas: HTMLCanvasElement, kw: number) {
-  const pen = canvasPen(canvas);
-  if (!pen) return;
-  const { g, w, h } = pen;
-  g.save();
-  g.translate(w / 2, h * .87);
-  const r = Math.min(w * .46, h * .93);
-  const angle = (v: number) => Math.PI * (1.18 + .64 * v / 32);
-  const path = (a: number, b: number, color: string) => {
-    g.beginPath(); g.arc(0, 0, r * .91, angle(a), angle(b)); g.strokeStyle = color; g.lineWidth = r * .043; g.stroke();
-  };
-  path(0, 18, '#557762'); path(18, 20, '#ba842d'); path(20, 32, '#a64b3f');
-  g.fillStyle = '#282f2a'; g.textAlign = 'center'; g.textBaseline = 'middle';
-  g.font = 'bold ' + Math.max(10, r * .085) + 'px monospace';
-  for (let i = 0; i <= 32; i++) {
-    const a = angle(i), major = i % 4 === 0;
-    g.beginPath(); g.moveTo(Math.cos(a) * r * .89, Math.sin(a) * r * .89);
-    g.lineTo(Math.cos(a) * r * (major ? .79 : .85), Math.sin(a) * r * (major ? .79 : .85));
-    g.lineWidth = major ? 2 : 1; g.strokeStyle = '#3a4138'; g.stroke();
-    if (major) g.fillText(String(i), Math.cos(a) * r * .69, Math.sin(a) * r * .69);
-  }
-  g.font = 'bold ' + Math.round(r * .14) + 'px monospace'; g.fillText('kW', 0, -r * .28);
-  g.rotate(angle(kw)); g.shadowColor = '#443d3680'; g.shadowBlur = 3; g.shadowOffsetY = 2;
-  g.beginPath(); g.moveTo(-r * .08, -2.5); g.lineTo(r * .97, 0); g.lineTo(-r * .08, 2.5);
-  g.fillStyle = '#843e32'; g.fill(); g.shadowBlur = 0;
-  g.beginPath(); g.arc(0, 0, r * .055, 0, 2 * Math.PI); g.fillStyle = '#303532'; g.fill();
-  g.restore();
+function formatClock(elapsedSec: number): string {
+  const baseSec = 23 * 3600 + 2 * 60 + Math.floor(elapsedSec);
+  const day = baseSec >= 24 * 3600 ? '2004-11-15' : '2004-11-14';
+  const mod = baseSec % (24 * 3600);
+  const hh = String(Math.floor(mod / 3600)).padStart(2, '0');
+  const mm = String(Math.floor((mod % 3600) / 60)).padStart(2, '0');
+  const ss = String(mod % 60).padStart(2, '0');
+  return `${day} ${hh}:${mm}:${ss}`;
 }
 
-function grid(g: CanvasRenderingContext2D, w: number, h: number, rows: number) {
-  g.strokeStyle = '#87bfa229'; g.lineWidth = 1; g.beginPath();
-  for (let c = 0; c <= 10; c++) { g.moveTo(c * w / 10, 0); g.lineTo(c * w / 10, h); }
-  for (let r = 0; r <= rows; r++) { g.moveTo(0, r * h / rows); g.lineTo(w, r * h / rows); }
-  g.stroke();
-}
-function trace(g: CanvasRenderingContext2D, samples: ArrayLike<number>, w: number, zero: number, scale: number, color: string) {
-  g.strokeStyle = color; g.lineWidth = 1.7; g.beginPath();
-  for (let i = 0; i < samples.length; i++) {
-    const x = i * w / (samples.length - 1), y = zero - samples[i] * scale;
-    if (i) g.lineTo(x, y); else g.moveTo(x, y);
-  }
-  g.stroke();
+function formatDuration(sec: number): string {
+  const m = Math.floor(sec / 60);
+  const s = Math.floor(sec % 60);
+  return `${String(m).padStart(2, '0')}:${String(s).padStart(2, '0')}`;
 }
 
-// A triggered capture holds the traces steady while the phosphor sweep moves.
-// Match both channels' RMS over the same four-period Hann window as the meter.
-function scopeCapture(dials: ScopeDials) {
-  const truth = TRUTH_CONSTANTS, a = new Float32Array(512), b = new Float32Array(512), sum = new Float32Array(512);
-  const wave = (t: number, hz: number, phase: number, ratio: number) =>
-    Math.sin(t * hz + phase) + .3 * Math.sin(t * hz * ratio + phase);
-  let energyA = 0, energyB = 0;
-  for (let i = 0; i < a.length; i++) {
-    const u = (i + .5) / a.length, t = (u - .5) * 8 * Math.PI / truth.targetFreqHz;
-    const weight = Math.sin(Math.PI * u) ** 4;
-    a[i] = wave(t, truth.targetFreqHz, truth.anomalyPhaseDeg * Math.PI / 180, truth.targetHarmonicRatio);
-    b[i] = wave(t, dials.frequencyHz, dials.phaseDeg * Math.PI / 180, dials.harmonicRatio);
-    energyA += a[i] ** 2 * weight; energyB += b[i] ** 2 * weight;
-  }
-  const gain = Math.sqrt(energyA / energyB);
-  for (let i = 0; i < a.length; i++) { b[i] *= gain; sum[i] = a[i] + b[i]; }
-  return { a, b, sum };
+interface ToastEntry {
+  text: string;
+  tone: ToastTone;
+  node: HTMLDivElement;
+  fadeTimer: number;
+  removeTimer: number;
 }
 
 export class OverlayManager {
-  private readonly ui = el('div', 'station-ui');
-  private readonly layer = el('div', 'overlay-layer');
-  private readonly hud = el('div', 'body-hud');
-  private readonly notices = el('div', 'notices');
-  private readonly noticeQueue: { element: HTMLElement; expires: number }[] = [];
-  private readonly room = el('b');
-  private readonly clock = el('time');
-  private readonly lamp = el('span');
-  private readonly battery = el('meter');
-  private readonly hold = el('span', 'status-flag');
-  private readonly load = el('span', 'status-flag');
-  private readonly reticle = el('div', 'reticle');
-  private readonly target = el('strong');
-  private readonly sublabel = el('small');
-  private readonly noise = el('b');
-  private readonly pulse = instrument('环境声压波形', 'hud-pulse');
-  private readonly count = el('span');
-  private view: OverlayType = 'title';
-  private live?: LiveUpdate;
-  private feed?: CircuitId;
-  private powered = false;
-  private item?: InspectionId;
-  private viewer?: InspectViewer;
-  private inspectUv = false;
-  private selectedTape?: TapeId;
-  private filters = defaultFilter();
-  private playing = false;
-  private monitoring = false;
-  private terminalTab: TerminalTab = 'ACCESS_LOG';
-  private protocolDraft?: ForensicSubmission;
-  private keypad?: (key: string) => void;
-  private slots: [EvidenceId | null, EvidenceId | null] = [null, null];
-  private activeSlot: 0 | 1 = 0;
-  private focusedEvidence?: EvidenceId;
-  private comparison = '';
-  private lastHud = -Infinity;
+  private readonly root: HTMLDivElement;
+  private readonly hudLayer: HTMLDivElement;
+  private readonly actBanner: HTMLDivElement;
+  private readonly actKicker: HTMLDivElement;
+  private readonly actTitle: HTMLDivElement;
+  private readonly toastStack: HTMLDivElement;
+  private readonly dialogueMount: HTMLDivElement;
+  private readonly modalLayer: HTMLDivElement;
 
-  constructor(root: HTMLElement, private readonly cb: OverlayCallbacks) {
-    this.notices.setAttribute('role', 'status');
-    this.notices.setAttribute('aria-live', 'polite');
-    this.layer.tabIndex = -1;
-    this.ui.append(this.hud, this.layer, this.notices);
-    root.append(this.ui);
-    const recorder = el('div', 'hud-record');
-    recorder.append(lampLabel('REC', 'red'), ' CAM-04 // SUB-07');
-    const topLeft = el('div', 'hud-corner hud-tl');
-    topLeft.append(recorder, this.room, this.clock);
-    const topRight = el('div', 'hud-corner hud-tr');
-    this.battery.min = 0; this.battery.max = 100; this.battery.setAttribute('aria-label', '手电电量');
-    const charge = el('div', 'battery-row'); charge.append('BAT', this.battery);
-    topRight.append(this.lamp, charge, this.hold, this.load);
-    const aim = el('div', 'aim-label'); aim.append(this.target, this.sublabel);
-    this.reticle.append(el('i'), aim);
-    const acoustic = el('div', 'hud-corner hud-bl');
-    acoustic.append(el('small', '', '声压 / MIC'), this.pulse, this.noise);
-    const shortcuts = el('div', 'hud-corner hud-br');
-    shortcuts.append(this.count, el('span', '', '[Esc] 暂停'));
-    this.hud.append(topLeft, topRight, this.reticle, acoustic, shortcuts);
+  private readonly hudRoom: HTMLDivElement;
+  private readonly hudClock: HTMLDivElement;
+  private readonly hudActPill: HTMLDivElement;
+  private readonly hudLampLabel: HTMLSpanElement;
+  private readonly hudBatFill: HTMLDivElement;
+  private readonly hudBatPct: HTMLSpanElement;
+  private readonly hudStatusBadges: HTMLDivElement;
+  private readonly hudMicLabel: HTMLSpanElement;
+  private readonly hudMicBars: HTMLDivElement;
+  private readonly hudCaseCount: HTMLSpanElement;
+  private readonly reticleWrap: HTMLDivElement;
+  private readonly promptTitle: HTMLDivElement;
+  private readonly promptSub: HTMLDivElement;
+
+  private readonly cb: OverlayCallbacks;
+  private readonly toasts: ToastEntry[] = [];
+  private activeOverlay: OverlayType = 'title';
+  private lastState: GameState | null = null;
+  private lastSettings: UserSettings = { sensitivity: 0.0022, volume: 0.78, muted: false, ttsEnabled: false };
+  private hasSave = false;
+
+  private inspectTarget: InspectTarget | null = null;
+  private inspectReturnBoard = false;
+  private inspectUvOn = false;
+  private inspectViewer: InspectViewer | null = null;
+
+  private selectedTape: TapeId | null = null;
+  private tapeMode: TapePlaybackMode = { speed: 'normal', reverse: false };
+  private tapePlaying = false;
+  private tapeWaveCanvas: HTMLCanvasElement | null = null;
+  private readonly tapeWaveBuf = new Uint8Array(256);
+
+  private keypadCode = '';
+  private caseTab: 'evidence' | 'dossier' = 'evidence';
+  private pickA: EvidenceId | null = null;
+  private pickB: EvidenceId | null = null;
+  private hintsExpanded = false;
+
+  private renderedDialogueKey = '';
+  private actBannerTimer = 0;
+
+  constructor(container: HTMLElement, cb: OverlayCallbacks) {
+    this.cb = cb;
+    this.root = el('div', 'ui-root');
+
+    this.hudLayer = el('div', 'hud-layer is-hidden');
+
+    const tl = el('div', 'hud-corner hud-tl');
+    const recRow = el('div', 'rec-row');
+    recRow.append(el('span', 'rec-dot'), el('span', '', 'REC ● CAM-04 // SUB-07'));
+    this.hudRoom = el('div', 'hud-room', ROOM_TITLES['CR-01']);
+    this.hudClock = el('div', 'hud-meta', formatClock(0));
+    this.hudActPill = el('div', 'hud-act-pill', ACT_META[1].title);
+    tl.append(recRow, this.hudRoom, this.hudClock, this.hudActPill);
+
+    const tr = el('div', 'hud-corner hud-tr');
+    const batRow = el('div', 'hud-battery-row');
+    this.hudLampLabel = el('span', '', '[F] 照明关闭');
+    const bar = el('div', 'hud-bar');
+    this.hudBatFill = el('div', 'hud-bar-fill');
+    bar.append(this.hudBatFill);
+    this.hudBatPct = el('span', '', '100%');
+    batRow.append(this.hudLampLabel, bar, this.hudBatPct);
+    this.hudStatusBadges = el('div', 'hud-meta');
+    this.hudStatusBadges.style.display = 'flex';
+    this.hudStatusBadges.style.flexDirection = 'column';
+    this.hudStatusBadges.style.alignItems = 'flex-end';
+    this.hudStatusBadges.style.gap = '4px';
+    tr.append(batRow, this.hudStatusBadges);
+
+    const bl = el('div', 'hud-corner hud-bl');
+    const micRow = el('div', 'hud-mic-row');
+    this.hudMicBars = el('div', 'hud-mic-bars');
+    for (let i = 0; i < 6; i++) this.hudMicBars.append(el('span'));
+    this.hudMicLabel = el('span', '', '收音 22 dB');
+    micRow.append(this.hudMicBars, this.hudMicLabel);
+    bl.append(micRow);
+
+    const br = el('div', 'hud-corner hud-br');
+    const sc = el('div', 'hud-shortcuts');
+    sc.innerHTML = `<kbd>Tab</kbd> 卷宗 (<span class="js-case-count">0/${TOTAL_EVIDENCE}</span>) · <kbd>F</kbd> 白光 · <kbd>U</kbd> 紫外 · <kbd>C</kbd> 蹲伏 · <kbd>Esc</kbd> 暂停`;
+    this.hudCaseCount = sc.querySelector('.js-case-count') as HTMLSpanElement;
+    br.append(sc);
+
+    this.reticleWrap = el('div', 'reticle-wrap');
+    const prompt = el('div', 'interact-prompt');
+    this.promptTitle = el('div', 'interact-prompt-title');
+    this.promptSub = el('div', 'interact-prompt-sub');
+    prompt.append(this.promptTitle, this.promptSub);
+    this.reticleWrap.append(el('div', 'reticle-dot'), prompt);
+
+    this.hudLayer.append(tl, tr, bl, br, this.reticleWrap);
+
+    this.actBanner = el('div', 'act-banner');
+    this.actKicker = el('div', 'act-banner-kicker');
+    this.actTitle = el('div', 'act-banner-title');
+    this.actBanner.append(this.actKicker, this.actTitle, el('div', 'act-banner-rule'));
+
+    this.toastStack = el('div', 'toast-stack');
+    this.dialogueMount = el('div');
+    this.modalLayer = el('div', 'modal-layer');
+
+    this.root.append(this.hudLayer, this.actBanner, this.toastStack, this.dialogueMount, this.modalLayer);
+    container.append(this.root);
   }
 
-  get current() { return this.view; }
-  get inspected() { return this.item; }
-
-  reset() {
-    this.slots = [null, null]; this.activeSlot = 0; this.focusedEvidence = undefined;
-    this.comparison = ''; this.selectedTape = undefined; this.filters = defaultFilter();
-    this.protocolDraft = undefined; this.terminalTab = 'ACCESS_LOG';
-    this.notices.replaceChildren(); this.noticeQueue.length = 0;
+  get current(): OverlayType {
+    return this.activeOverlay;
   }
 
-  toast(message: string, tone: 'green' | 'amber' | 'violet' | 'red' = 'green') {
-    const index = this.noticeQueue.findIndex(notice => notice.element.textContent === message);
-    let element: HTMLElement;
-    if (index >= 0) {
-      // Renew the deadline without moving the visible banner or replaying its entrance.
-      element = this.noticeQueue.splice(index, 1)[0].element;
-      const fade = element.getAnimations().find(a => a instanceof CSSAnimation && a.animationName === 'toast-out');
-      if (fade) fade.currentTime = 0;
+  setHasSave(hasSave: boolean): void {
+    this.hasSave = hasSave;
+  }
+
+  setSettings(settings: UserSettings): void {
+    this.lastSettings = { ...settings };
+  }
+
+  showActBanner(act: StoryAct): void {
+    const meta = ACT_META[act];
+    this.actKicker.textContent = meta.kicker;
+    this.actTitle.textContent = meta.title;
+    this.actBanner.classList.add('is-visible');
+    window.clearTimeout(this.actBannerTimer);
+    this.actBannerTimer = window.setTimeout(() => {
+      this.actBanner.classList.remove('is-visible');
+    }, 4200);
+  }
+
+  toast(text: string, tone: ToastTone = 'default'): void {
+    const existing = this.toasts.find((t) => t.text === text);
+    if (existing) {
+      window.clearTimeout(existing.fadeTimer);
+      window.clearTimeout(existing.removeTimer);
+      existing.node.className = `toast-item tone-${tone}`;
+      this.scheduleToastRemoval(existing);
+      return;
+    }
+    const node = el('div', `toast-item tone-${tone}`, text);
+    this.toastStack.append(node);
+    const entry: ToastEntry = { text, tone, node, fadeTimer: 0, removeTimer: 0 };
+    this.toasts.push(entry);
+    while (this.toasts.length > 4) {
+      const oldest = this.toasts.shift()!;
+      window.clearTimeout(oldest.fadeTimer);
+      window.clearTimeout(oldest.removeTimer);
+      oldest.node.remove();
+    }
+    this.scheduleToastRemoval(entry);
+  }
+
+  private scheduleToastRemoval(entry: ToastEntry): void {
+    entry.fadeTimer = window.setTimeout(() => {
+      entry.node.classList.add('is-fading');
+    }, 4100);
+    entry.removeTimer = window.setTimeout(() => {
+      entry.node.remove();
+      const idx = this.toasts.indexOf(entry);
+      if (idx >= 0) this.toasts.splice(idx, 1);
+    }, 4600);
+  }
+
+  show(
+    overlay: OverlayType,
+    state: GameState,
+    opts?: { inspectTarget?: InspectTarget; returnToBoard?: boolean },
+  ): void {
+    this.cleanupTransientModal();
+    this.activeOverlay = overlay;
+    this.lastState = state;
+    if (overlay === 'inspect' && opts?.inspectTarget) {
+      this.inspectTarget = opts.inspectTarget;
+      this.inspectReturnBoard = Boolean(opts.returnToBoard);
+      this.inspectUvOn = state.flashlightMode === 'uv';
+    }
+    if (overlay === 'dorm_locker' || overlay === 'archive_cabinet') {
+      this.keypadCode = '';
+    }
+    if (overlay === 'tape_deck') {
+      if (!this.selectedTape || !state.collectedTapes.includes(this.selectedTape)) {
+        this.selectedTape = state.collectedTapes[0] ?? null;
+      }
+      this.tapePlaying = false;
+      this.tapeMode = { speed: 'normal', reverse: false };
+    }
+    this.renderModal(state);
+    this.updateHud(state, null, false);
+  }
+
+  refresh(state: GameState): void {
+    this.lastState = state;
+    if (this.activeOverlay !== 'none') {
+      if (this.activeOverlay === 'inspect') {
+        this.updateInspectTranscript(state);
+      } else {
+        this.renderModal(state);
+      }
+    }
+    this.renderDialogueDock(state);
+  }
+
+  toggleInspectUv(): void {
+    if (this.activeOverlay !== 'inspect' || !this.inspectViewer) return;
+    this.inspectUvOn = !this.inspectUvOn;
+    this.inspectViewer.setUvMode(this.inspectUvOn);
+    this.cb.onInspectUvToggle(this.inspectUvOn);
+    const btn = this.modalLayer.querySelector('.js-uv-btn');
+    if (btn) {
+      btn.classList.toggle('is-on', this.inspectUvOn);
+      btn.textContent = this.inspectUvOn ? '紫外灯 365nm：已开启 (U)' : '切换 365nm 紫外灯 (U)';
+    }
+  }
+
+  handleDialogueHotkeys(code: string, state: GameState): boolean {
+    if (!state.activeDialogueId || this.activeOverlay !== 'none') return false;
+    const match = code.match(/^Digit([1-9])$/);
+    if (!match) return false;
+    const index = Number(match[1]) - 1;
+    const choices = getAvailableDialogueChoices(state);
+    const chosen = choices[index];
+    if (!chosen) return false;
+    this.cb.onChooseDialogue(chosen.id);
+    return true;
+  }
+
+  updateHud(state: GameState, target: InteractableDef | null, isCrouching: boolean): void {
+    this.lastState = state;
+    const showHud = this.activeOverlay === 'none' && state.started && state.ending === 'none';
+    this.hudLayer.classList.toggle('is-hidden', !showHud);
+    this.hudLayer.classList.toggle('has-dialogue', Boolean(showHud && state.activeDialogueId));
+    this.renderDialogueDock(state);
+
+    if (this.tapeWaveCanvas && this.activeOverlay === 'tape_deck') {
+      this.drawTapeWave();
+    }
+    if (!showHud) return;
+
+    this.hudRoom.textContent = ROOM_TITLES[state.currentRoom] ?? state.currentRoom;
+    this.hudClock.textContent = formatClock(state.elapsedSec);
+    this.hudActPill.textContent = ACT_META[state.act].title;
+
+    const lampText =
+      state.flashlightMode === 'white'
+        ? '[F] 白光手电'
+        : state.flashlightMode === 'uv'
+          ? '[U] 365nm 紫外'
+          : '[F] 照明关闭';
+    this.hudLampLabel.textContent = lampText;
+    const pct = Math.round(state.battery);
+    this.hudBatPct.textContent = `${pct}%`;
+    this.hudBatFill.style.width = `${pct}%`;
+    this.hudBatFill.className = 'hud-bar-fill';
+    if (state.flashlightMode === 'uv') this.hudBatFill.classList.add('is-uv');
+    else if (pct <= 18) this.hudBatFill.classList.add('is-low');
+
+    const badges: string[] = [];
+    if (state.horror.blackoutActive) {
+      badges.push(
+        `<span class="hud-status-badge is-danger">全站断电 · ${state.horror.stalker.alertReason || '有人进了走廊'}</span>`,
+      );
+    } else if (isPowerOverloaded(state.zones)) {
+      const left = Math.max(0, 5 - state.horror.overloadTimerSec).toFixed(1);
+      badges.push(`<span class="hud-status-badge is-danger">机组过载 (${getActiveZoneCount(state.zones)}/2) · ${left}s 后跳闸</span>`);
+    }
+    if (isCrouching && state.flashlightMode === 'off') {
+      badges.push(`<span class="hud-status-badge is-stealth">蹲伏熄灯 · 低暴露</span>`);
+    }
+    if (state.horror.injuries > 0) {
+      badges.push(`<span class="hud-status-badge is-warn">记录仪镜片裂损 · 已负伤</span>`);
+    }
+    const badgeHtml = badges.join('');
+    if (this.hudStatusBadges.innerHTML !== badgeHtml) {
+      this.hudStatusBadges.innerHTML = badgeHtml;
+    }
+
+    const db = Math.round(state.horror.noiseDb);
+    this.hudMicLabel.textContent = `收音 ${db} dB`;
+    this.hudMicBars.classList.toggle('is-loud', db >= 65);
+    const level = Math.max(0, Math.min(1, (db - 20) / 72));
+    const bars = this.hudMicBars.children;
+    for (let i = 0; i < bars.length; i++) {
+      const h = Math.max(2, Math.round(2 + 12 * Math.max(0, level * 1.15 - i * 0.12)));
+      (bars[i] as HTMLElement).style.height = `${h}px`;
+    }
+
+    this.hudCaseCount.textContent = `${state.discoveredEvidence.length}/${TOTAL_EVIDENCE}`;
+
+    if (target) {
+      this.reticleWrap.classList.add('is-active');
+      this.promptTitle.textContent = `[E] ${target.label}`;
+      const sub =
+        target.requiresZone && !isZonePowered(state, target.requiresZone)
+          ? '未通电 · 需先去配电井合闸'
+          : target.sublabel ?? '';
+      this.promptSub.textContent = sub;
+      this.promptSub.style.display = sub ? 'block' : 'none';
     } else {
-      if (this.noticeQueue.length >= 3) this.noticeQueue.shift()!.element.remove();
-      element = el('div', 'toast ' + tone, message);
-      this.notices.append(element);
+      this.reticleWrap.classList.remove('is-active');
     }
-    this.noticeQueue.push({ element, expires: performance.now() + 4600 });
   }
 
-  show(view: OverlayType, item?: InspectionId) {
-    if (this.view === 'inspect') { this.viewer?.stop(); this.cb.inspectLamp(false); }
-    if (this.playing) this.cb.stopTape();
-    if (this.monitoring) this.cb.monitor(false);
-    this.playing = this.monitoring = false;
-    this.live = this.keypad = undefined;
-    this.view = view; this.item = item;
-    this.ui.dataset.overlay = view;
-    this.hud.hidden = view !== 'none';
-    this.layer.hidden = view === 'none'; this.layer.replaceChildren();
-    this.feed = view === 'tape_deck' ? 'ARCHIVE_DECK' : view === 'terminal' || view === 'oscilloscope' ? 'CTRL_CORE' : undefined;
-    this.powered = this.feed ? this.cb.state().circuits[this.feed] : true;
-    if (view === 'none') { this.lastHud = -Infinity; return; }
-    switch (view) {
-      case 'title': this.title(); break;
-      case 'inspect': if (item) this.inspection(item); break;
-      case 'breaker': this.breaker(); break;
-      case 'tape_deck': this.deck(); break;
-      case 'terminal': this.terminal(); break;
-      case 'oscilloscope': this.scope(); break;
-      case 'evidence_box': this.box(); break;
-      case 'evidence_board': this.board(); break;
-      case 'pause': this.pause(); break;
-      case 'ending': this.ending(); break;
-      case 'airlock_keypad': {
-        const body = this.panel('EXIT-00', '地表撤离主闸', '液压操作台');
-        body.append(button('转动主闸手轮', this.cb.openExit, 'primary-button')); break;
+  private renderDialogueDock(state: GameState): void {
+    const canShow =
+      state.started &&
+      state.ending === 'none' &&
+      state.activeDialogueId !== null &&
+      this.activeOverlay === 'none';
+    if (!canShow || !state.activeDialogueId) {
+      if (this.renderedDialogueKey !== '') {
+        this.renderedDialogueKey = '';
+        this.dialogueMount.innerHTML = '';
       }
+      return;
     }
-    this.layer.focus({ preventScroll: true });
-  }
 
-  update(state: GameState, target: InteractableDef | null, time: number) {
-    while (this.noticeQueue.length && this.noticeQueue[0].expires < time * 1000) this.noticeQueue.shift()!.element.remove();
-    if (this.feed && state.circuits[this.feed] !== this.powered) this.show(this.view, this.item);
-    if (this.view === 'none' && time - this.lastHud >= 1 / 16) {
-      this.lastHud = time;
-      setText(this.room, state.currentRoom + '  ' + ROOMS[state.currentRoom]);
-      setText(this.clock, stationTime(state.elapsedSec));
-      setText(this.lamp, { off: '[F/U] 灯光关闭', white: '[F] 白光', uv: '[U] 紫外 365nm' }[state.flashlightMode]);
-      this.lamp.classList.toggle('violet', state.flashlightMode === 'uv');
-      this.battery.value = state.battery;
-      const kw = getTotalPowerKw(state.circuits), sec = Math.ceil(state.oscilloscope.capacitorHoldSec);
-      this.hold.hidden = !sec; this.load.hidden = kw <= TRUTH_CONSTANTS.safeBudgetKw;
-      if (sec) setText(this.hold, '电容保持 ' + sec + ' s');
-      if (!this.load.hidden) {
-        this.load.className = 'status-flag ' + (getPowerStatus(state.circuits) === 'overload' ? 'red' : 'amber');
-        setText(this.load, '母线超载 ' + kw.toFixed(1) + ' kW');
-      }
-      this.reticle.classList.toggle('acquired', !!target);
-      setText(this.target, target ? '[E] ' + target.label : '');
-      const feed = target?.requiresCircuit;
-      const uvItem = target?.kind === 'badge' || target?.id === 'DOC-06';
-      setText(this.sublabel, feed && !state.circuits[feed] ? CIRCUITS[feed].code + ' 回路断开'
-        : target?.sublabel ?? (uvItem ? '可用 365nm 检验灯' : ''));
-      setText(this.count, '[Tab] 证据板（已收集 ' + state.discoveredEvidence.length + '/' + TOTAL_EVIDENCE + '）');
-      const db = Math.round(state.threat.noiseDb);
-      setText(this.noise, db + ' dB');
-      const pen = canvasPen(this.pulse);
-      if (pen) {
-        const { g, w, h } = pen; g.strokeStyle = db > 70 ? '#e0a040' : '#9fc1b0'; g.beginPath();
-        for (let x = 0; x <= w; x += 2) {
-          const y = h / 2 + Math.sin(x * .27 + time * 9) * Math.cos(x * .15 - time * 2) * (db / 92) * h * .45;
-          if (x) g.lineTo(x, y); else g.moveTo(x, y);
-        }
-        g.stroke();
-      }
+    const node = DIALOGUES[state.activeDialogueId];
+    if (!node) return;
+    const choices = getAvailableDialogueChoices(state);
+    const key = `${node.id}:${choices.map((c) => c.id).join(',')}`;
+    if (this.renderedDialogueKey === key) return;
+    this.renderedDialogueKey = key;
+
+    this.dialogueMount.innerHTML = '';
+    const dock = el('section', `dialogue-dock chan-${node.channel}`);
+
+    const head = el('div', 'dialogue-head');
+    const chanName =
+      node.channel === 'pa_intercom'
+        ? 'PA 站内广播'
+        : node.channel === 'duct_handset'
+          ? '暗道内线听筒'
+          : node.channel === 'slot_whisper'
+            ? '焊门门缝'
+            : '现场记录';
+    const speaker = el('div', 'dialogue-speaker');
+    const wave = el('span', 'dialogue-wave');
+    wave.innerHTML = '<i></i><i></i><i></i><i></i>';
+    speaker.append(wave, el('span', '', `${chanName} // ${node.speakerLabel}`));
+    head.append(speaker, el('span', 'hud-meta', '按数字键或点击回应'));
+
+    const lines = el('div', 'dialogue-lines');
+    for (const line of node.lines) {
+      lines.append(el('p', '', line));
     }
-    this.live?.(state, time);
+
+    const choiceList = el('div', 'dialogue-choices');
+    choices.forEach((choice, idx) => {
+      const isConfront = Boolean(
+        choice.requiresEvidence || choice.requiresAnyEvidence || choice.requiresContradiction || choice.angerBurst,
+      );
+      const btn = el('button', `dialogue-choice-btn${isConfront ? ' is-confront' : ''}`);
+      btn.type = 'button';
+      const prefix = isConfront ? `[${idx + 1}] 【当面质问】` : `[${idx + 1}]`;
+      btn.append(el('span', 'dialogue-choice-key', prefix), el('span', '', choice.text));
+      btn.addEventListener('click', () => this.cb.onChooseDialogue(choice.id));
+      choiceList.append(btn);
+    });
+
+    dock.append(head, lines, choiceList);
+    this.dialogueMount.append(dock);
   }
 
-  handleKey(key: string) {
-    if (this.view === 'inspect' && key.toLowerCase() === 'u' && this.item !== 'whiteboard') {
-      this.layer.querySelector<HTMLButtonElement>('[data-inspect-lamp]')?.click(); return true;
+  private cleanupTransientModal(): void {
+    if (this.inspectViewer) {
+      this.inspectViewer.dispose();
+      this.inspectViewer = null;
+      this.cb.onInspectUvToggle(false);
     }
-    if (this.keypad && (/^\d$/.test(key) || key === 'Backspace' || key === 'Delete' || key === 'Enter')) {
-      if (key === 'Enter' && document.activeElement instanceof HTMLButtonElement) return false;
-      this.keypad(key); return true;
+    if (this.tapePlaying) {
+      this.tapePlaying = false;
+      this.cb.onStopTape();
     }
-    return false;
+    this.tapeWaveCanvas = null;
   }
 
-  private panel(code: string, title: string, model: string) {
-    const shell = el('section', 'panel panel-' + this.view);
-    shell.setAttribute('role', 'dialog'); shell.setAttribute('aria-label', title); shell.setAttribute('aria-modal', 'true');
-    const header = el('header', 'panel-head'), identity = el('div', 'panel-identity');
-    identity.append(el('span', 'asset-code', code), el('h2', '', title), el('small', '', model));
-    header.append(identity, button('关闭 [Esc]', this.cb.close, 'close-button'));
-    const body = el('div', 'panel-body');
-    shell.append(header, body); this.layer.append(shell);
-    return body;
+  private renderModal(state: GameState): void {
+    this.modalLayer.innerHTML = '';
+    const open = this.activeOverlay !== 'none';
+    this.modalLayer.classList.toggle('is-open', open);
+    if (!open) return;
+
+    switch (this.activeOverlay) {
+      case 'title':
+        this.renderTitleScreen();
+        break;
+      case 'pause':
+        this.renderPauseModal();
+        break;
+      case 'inspect':
+        this.renderInspectModal(state);
+        break;
+      case 'breaker':
+        this.renderBreakerModal(state);
+        break;
+      case 'tape_deck':
+        this.renderTapeDeckModal(state);
+        break;
+      case 'dorm_locker':
+      case 'archive_cabinet':
+        this.renderKeypadModal(state, this.activeOverlay);
+        break;
+      case 'bulkhead_control':
+        this.renderBulkheadModal(state);
+        break;
+      case 'case_board':
+        this.renderCaseBoardModal(state);
+        break;
+      case 'ending':
+        this.renderEndingScreen(state);
+        break;
+    }
   }
 
-  private powerOff(body: HTMLElement) {
-    if (this.powered || !this.feed) return false;
-    const spec = CIRCUITS[this.feed], tag = el('div', 'unpowered');
-    tag.append(lampLabel('电源断开', 'amber'), el('h3', '', '设备无供电'),
-      el('p', '', '到 PWR-03 配电井合上 ' + spec.code + ' / ' + spec.id + '。'),
-      el('small', '', spec.name + '　' + spec.kw.toFixed(1) + ' kW'));
-    body.append(tag); return true;
-  }
-
-  private title() {
-    const screen = el('main', 'title-screen');
-    const mast = el('header', 'title-mast'), ident = el('div', 'station-ident');
-    const mark = el('span', 'station-mark'); mark.setAttribute('aria-hidden', 'true');
-    mark.append(el('i'), el('i'), el('i'));
-    ident.append(mark, el('span', '', '地下声学监测站'), el('small', '', 'SUB-07'));
-    mast.append(ident, lampLabel('CAM-04　在线', 'live-feed'));
-    const hero = el('section', 'title-hero');
-    const file = el('div', 'file-tab'); file.append(el('i'), '事件调查卷宗', el('span', '', 'ECHO-09'));
-    const h1 = el('h1', '', '七号静音站'); h1.append(el('span', '', 'STATION SUB-07'));
-    const premise = el('p', 'premise');
-    premise.append('封舱那晚，四个人签了退。录音里却有第五声应答。', el('br'),
-      '重走夜班的路线，把被改写的那一分钟找回来。');
+  private renderTitleScreen(): void {
+    const screen = el('div', 'title-screen');
+    const left = el('div', 'title-left');
+    left.append(
+      el('div', 'title-stamp', '● CAM-04 // 2004-11-14 23:02 // 地下二层封存站'),
+      el('h1', 'title-main', '七号封存站：夜班清场'),
+      el('div', 'title-sub', 'SUB-07 · NIGHT CLEARANCE'),
+      el(
+        'p',
+        'title-premise',
+        '一万五千元现金急单：夜班下井清点资产、关停老旧机组、天亮前交钥匙。没有手机信号，也没有人接班。当你跨进总控室的那一刻，唯一的出口气密闸在你身后砸死了——而头顶的广播喇叭里，传来了活人的咳嗽声。',
+      ),
+    );
     const actions = el('div', 'title-actions');
-    const start = button('开始新的调查', this.cb.start, 'start-button'); start.prepend(el('i', 'play-icon'));
-    const resume = button('继续上次存档', this.cb.resumeSave, 'resume-button'); resume.disabled = !this.cb.hasSave();
-    actions.append(start, resume); hero.append(file, h1, premise, actions);
-    const view = el('aside', 'feed-caption'), clock = el('time');
-    view.append(el('span', '', 'CR-01　总控室'), clock);
-    const frame = el('div', 'viewfinder-frame'); frame.setAttribute('aria-hidden', 'true');
-    frame.append(el('i'), el('i'), el('i'), el('i'));
-    const footer = el('footer', 'title-footer'); footer.append(controls());
-    screen.append(mast, frame, hero, view, footer); this.layer.append(screen);
-    this.live = (_s, t) => setText(clock, stationTime(t - this.titleStart));
-  }
-  private readonly titleStart = performance.now() / 1000;
+    const startBtn = el('button', 'btn btn-primary', '开始夜班清场');
+    startBtn.type = 'button';
+    startBtn.addEventListener('click', () => this.cb.onStartNew());
+    actions.append(startBtn);
 
-  private inspection(id: InspectionId) {
-    if (id === 'whiteboard') {
-      const body = this.panel('CR-01', '声学干涉实验板', '夜班交接');
-      const tex = createWhiteboardTexture(), picture = el('canvas', 'whiteboard-image');
-      picture.width = tex.image.width; picture.height = tex.image.height;
-      picture.getContext('2d')!.drawImage(tex.image, 0, 0); tex.dispose();
-      body.append(picture, el('p', 'bench-note', 'A、B 两道等幅，相差 180° 时相消。母线负载上限 18 kW。'));
+    if (this.hasSave) {
+      const contBtn = el('button', 'btn', '继续上次调查');
+      contBtn.type = 'button';
+      contBtn.addEventListener('click', () => this.cb.onContinue());
+      actions.append(contBtn);
+    }
+    left.append(actions);
+
+    const right = el('aside', 'title-right');
+    right.append(el('div', 'title-controls-head', '记录仪与现场操作'));
+    const grid = el('div', 'title-controls-grid');
+    const items = [
+      ['WASD', '移动（Shift 疾跑 / C 静音蹲伏）'],
+      ['鼠标 / 拖拽', '转动视角（支持指针锁定或左键拖拽）'],
+      ['F / U', '白光手电 / 365nm 紫外检漏灯'],
+      ['E', '检视实物、操作设备、使用对讲机'],
+      ['Tab', '打开案件卷宗、人物档案与拆谎台'],
+      ['1 - 5', '对讲机对话分支快速回应'],
+      ['Esc', '关闭界面 / 暂停与音量设置'],
+    ];
+    for (const [k, v] of items) {
+      grid.append(el('kbd', '', k), el('span', '', v));
+    }
+    right.append(grid, el('div', 'title-audio-tip', '建议佩戴耳机游玩。所有空间音效、管道敲击、呼吸与磁带均实时合成。'));
+
+    screen.append(left, right);
+    this.modalLayer.append(screen);
+  }
+
+  private renderInspectModal(state: GameState): void {
+    if (!this.inspectTarget) return;
+    const isWheel = this.inspectTarget === 'wheel';
+    const isTape = !isWheel && this.inspectTarget in TAPES;
+    const doc = !isWheel && !isTape ? DOCUMENTS[this.inspectTarget as DocumentId] : null;
+    const tape = isTape ? TAPES[this.inspectTarget as TapeId] : null;
+
+    const backdrop = el('div', 'modal-backdrop');
+    const shell = el('div', 'modal-shell');
+    const header = el('div', 'modal-header');
+    const titleGroup = el('div', 'modal-title-group');
+    titleGroup.append(
+      el('span', 'modal-kicker', isWheel ? 'KEY ITEM // 机械部件' : isTape ? 'AUDIO TAPE // 磁带物证' : `EVIDENCE // ${doc!.id}`),
+      el('h2', 'modal-title', isWheel ? '地表气密主闸液压手轮' : isTape ? tape!.label : doc!.title),
+    );
+    const closeBtn = el('button', 'btn btn-ghost', this.inspectReturnBoard ? '返回卷宗 (Esc)' : '收起物证 (Esc)');
+    closeBtn.type = 'button';
+    closeBtn.addEventListener('click', () => {
+      if (this.inspectReturnBoard) this.cb.onOpenCaseBoard();
+      else this.cb.onCloseOverlay();
+    });
+    header.append(titleGroup, closeBtn);
+
+    const body = el('div', 'modal-body');
+    const grid = el('div', 'inspect-grid');
+
+    const stageWrap = el('div', 'inspect-stage-wrap');
+    const canvas = el('canvas', 'inspect-canvas');
+    stageWrap.append(canvas);
+
+    const bar = el('div', 'inspect-stage-bar');
+    const leftBtns = el('div');
+    leftBtns.style.display = 'flex';
+    leftBtns.style.gap = '8px';
+    const flipBtn = el('button', 'btn', '翻转背面');
+    flipBtn.type = 'button';
+    flipBtn.addEventListener('click', () => {
+      this.inspectViewer?.flip();
+      if (doc) this.cb.onInspectBack(doc.id);
+    });
+    const uvBtn = el(
+      'button',
+      `btn btn-uv js-uv-btn${this.inspectUvOn ? ' is-on' : ''}`,
+      this.inspectUvOn ? '紫外灯 365nm：已开启 (U)' : '切换 365nm 紫外灯 (U)',
+    );
+    uvBtn.type = 'button';
+    uvBtn.addEventListener('click', () => this.toggleInspectUv());
+    leftBtns.append(flipBtn, uvBtn);
+    bar.append(leftBtns, el('span', 'hud-meta', '拖动 360° 旋转 · 滚轮缩放'));
+    stageWrap.append(bar);
+
+    const transcript = el('div', 'inspect-transcript js-inspect-transcript');
+    grid.append(stageWrap, transcript);
+    body.append(grid);
+    shell.append(header, body);
+    backdrop.append(shell);
+    this.modalLayer.append(backdrop);
+
+    this.updateInspectTranscript(state);
+
+    this.inspectViewer = new InspectViewer(canvas, () => {
+      if (doc) this.cb.onInspectUvReveal(doc.id);
+    });
+    if (isWheel) this.inspectViewer.setItem('wheel');
+    else if (tape) this.inspectViewer.setItem(tape);
+    else if (doc) this.inspectViewer.setItem(doc);
+    this.inspectViewer.setUvMode(this.inspectUvOn);
+    this.inspectViewer.start();
+  }
+
+  private updateInspectTranscript(state: GameState): void {
+    const host = this.modalLayer.querySelector('.js-inspect-transcript');
+    if (!host || !this.inspectTarget) return;
+    host.innerHTML = '';
+
+    if (this.inspectTarget === 'wheel') {
+      const sec = el('div', 'doc-section');
+      sec.append(
+        el('div', 'doc-section-label', '机械部件说明'),
+        el('p', '', '沉重的铸铁辐条液压手轮，边缘磨得发亮，轴套内还沾着新鲜机油。'),
+        el('p', '', '将其安装回东头地表气密主闸 EXIT-00 的空轴上，并在配电井接通【第四路 · 地表主闸】电源即可手动启闸。'),
+      );
+      host.append(sec);
       return;
     }
-    const doc = id in DOCUMENTS ? DOCUMENTS[id as DocumentId] : undefined;
-    const tape = doc ? undefined : TAPES[id as TapeId];
-    const body = this.panel(id, doc?.title ?? tape!.label, '物证检视台');
-    const split = el('div', 'inspection'), stage = el('div', 'inspect-stage');
-    const canvas = this.viewer?.canvas ?? instrument('物证三维检视，拖动旋转，滚轮缩放', 'inspect-canvas');
-    stage.append(canvas, el('small', 'inspect-instruction', '拖动旋转 360°　·　滚轮缩放'));
-    const reader = el('article', 'transcription');
-    reader.append(el('div', 'engraved', '原件誊录'), el('h3', '', doc?.subtitle ?? tape!.label));
-    if (doc) {
-      reader.append(el('h4', '', '正面'), ...paragraphs(doc.frontText), el('h4', '', '背面'), ...paragraphs(doc.backText));
+
+    if (this.inspectTarget in TAPES) {
+      const tape = TAPES[this.inspectTarget as TapeId];
+      const decoded = state.decodedTapes.includes(tape.id);
+      const sec = el('div', 'doc-section');
+      sec.append(
+        el('div', 'doc-section-label', '磁带标注'),
+        el('p', '', tape.normalTranscript),
+        el('p', '', `听辨提示：${tape.hintText}`),
+      );
+      host.append(sec);
+      if (decoded) {
+        const dec = el('div', 'doc-section is-uv');
+        dec.append(el('div', 'doc-section-label', '已还原的录音原话'), el('p', '', tape.decodedTranscript));
+        host.append(dec);
+      }
+      return;
+    }
+
+    const doc = DOCUMENTS[this.inspectTarget as DocumentId];
+    const frontSec = el('div', 'doc-section');
+    frontSec.append(el('div', 'doc-section-label', `正面记录 · ${doc.subtitle}`));
+    for (const line of doc.frontText) frontSec.append(el('p', '', line));
+    host.append(frontSec);
+
+    if (doc.backText.length > 0) {
+      const backSec = el('div', 'doc-section');
+      backSec.append(el('div', 'doc-section-label', '背面细节（点击「翻转背面」细查）'));
+      for (const line of doc.backText) backSec.append(el('p', '', line));
+      host.append(backSec);
+    }
+
+    const hasUv = Boolean(doc.uvFrontText?.length || doc.uvBackText?.length);
+    if (hasUv) {
+      const scanned = state.uvScannedDocuments.includes(doc.id);
+      const uvSec = el('div', `doc-section${scanned ? ' is-uv' : ''}`);
+      uvSec.append(el('div', 'doc-section-label', scanned ? '365nm 紫外荧光显影' : '紫外显影区（未照射）'));
+      if (scanned) {
+        for (const line of [...(doc.uvFrontText ?? []), ...(doc.uvBackText ?? [])]) {
+          uvSec.append(el('p', '', line));
+        }
+      } else {
+        uvSec.append(el('p', '', '表面似乎有荧光粉笔或旧检验液的暗痕。点击左侧「切换 365nm 紫外灯」并翻转旋转查看。'));
+      }
+      host.append(uvSec);
+    }
+
+    if (doc.horrorNote) {
+      host.append(el('div', 'doc-horror-note', doc.horrorNote));
+    }
+  }
+
+  private renderBreakerModal(state: GameState): void {
+    const backdrop = el('div', 'modal-backdrop');
+    const shell = el('div', 'modal-shell is-medium');
+    const header = el('div', 'modal-header');
+    const tg = el('div', 'modal-title-group');
+    tg.append(el('span', 'modal-kicker', 'PWR-03 // 老柴油机四区分路配电柜'), el('h2', 'modal-title', '站内区域供电分配'));
+    const close = el('button', 'btn btn-ghost', '关闭 (Esc)');
+    close.type = 'button';
+    close.addEventListener('click', () => this.cb.onCloseOverlay());
+    header.append(tg, close);
+
+    const body = el('div', 'modal-body');
+    const activeCount = getActiveZoneCount(state.zones);
+    const overloaded = isPowerOverloaded(state.zones);
+
+    const loadBar = el('div', 'breaker-load-bar');
+    const loadInfo = el('div');
+    loadInfo.append(
+      el(
+        'div',
+        '',
+        state.horror.blackoutActive
+          ? '全站主断路器已被北阁强制拉断，无法操作。'
+          : overloaded
+            ? `警告：当前合闸 ${activeCount} 路，超出老柴油机负荷！5 秒内必跳全黑！`
+            : `当前负荷：${activeCount} / ${STORY_CONSTANTS.maxSafeZones} 路（老柴油机最多同时稳定带 2 个区）`,
+      ),
+      el('div', 'hud-meta', '要进暗室或听磁带，先落下一路不需要的照明再合新闸。'),
+    );
+    const pips = el('div', 'breaker-pips');
+    for (let i = 0; i < 4; i++) {
+      const cls = i < activeCount ? (overloaded ? 'breaker-pip is-over' : 'breaker-pip is-safe') : 'breaker-pip';
+      pips.append(el('div', cls));
+    }
+    loadBar.append(loadInfo, pips);
+
+    const grid = el('div', 'breaker-grid');
+    for (const zone of POWER_ZONE_LIST) {
+      const on = state.zones[zone.id] && !state.horror.blackoutActive;
+      const card = el('button', `breaker-card${on ? ' is-on' : ''}`);
+      card.type = 'button';
+      card.disabled = state.horror.blackoutActive;
+      const top = el('div', 'breaker-card-top');
+      top.append(el('span', 'breaker-code', `第${zone.code}路`), el('span', 'breaker-switch', on ? '已合闸 ON' : '已断开 OFF'));
+      card.append(top, el('div', 'breaker-name', zone.name), el('div', 'breaker-desc', zone.description));
+      card.addEventListener('click', () => this.cb.onToggleZone(zone.id));
+      grid.append(card);
+    }
+
+    body.append(loadBar, grid);
+    shell.append(header, body);
+    backdrop.append(shell);
+    this.modalLayer.append(backdrop);
+  }
+
+  private renderTapeDeckModal(state: GameState): void {
+    const powered = isZonePowered(state, 'ZONE_DORM_ARC');
+    const backdrop = el('div', 'modal-backdrop');
+    const shell = el('div', 'modal-shell is-medium');
+    const header = el('div', 'modal-header');
+    const tg = el('div', 'modal-title-group');
+    tg.append(el('span', 'modal-kicker', 'ARC-05 // 双速磁带放音分析机'), el('h2', 'modal-title', '站内磁带听辨台'));
+    const close = el('button', 'btn btn-ghost', '关闭 (Esc)');
+    close.type = 'button';
+    close.addEventListener('click', () => this.cb.onCloseOverlay());
+    header.append(tg, close);
+
+    const body = el('div', 'modal-body');
+    if (!powered) {
+      body.append(
+        el('div', 'doc-horror-note', '磁带机指示灯全暗。请先前往 PWR-03 旧泵房配电柜，合上【第二路 · 宿舍与档案室】电源。'),
+      );
+      shell.append(header, body);
+      backdrop.append(shell);
+      this.modalLayer.append(backdrop);
+      return;
+    }
+
+    const grid = el('div', 'tape-deck-grid');
+    const list = el('div', 'tape-slot-list');
+    const allTapes: TapeId[] = ['TAPE-WANG', 'TAPE-2001'];
+    for (const id of allTapes) {
+      const owned = state.collectedTapes.includes(id);
+      const decoded = state.decodedTapes.includes(id);
+      const spec = TAPES[id];
+      const slot = el(
+        'button',
+        `tape-slot${this.selectedTape === id ? ' is-selected' : ''}${!owned ? ' is-empty' : ''}`,
+      );
+      slot.type = 'button';
+      slot.disabled = !owned;
+      slot.append(
+        el('div', 'breaker-code', owned ? (decoded ? '已还原原声' : '已拾取 · 待听辨') : '空带槽 · 未找到'),
+        el('div', '', owned ? spec.label : '尚未在档案室找到该磁带'),
+      );
+      slot.addEventListener('click', () => {
+        if (this.tapePlaying) {
+          this.tapePlaying = false;
+          this.cb.onStopTape();
+        }
+        this.selectedTape = id;
+        this.tapeMode = { speed: 'normal', reverse: false };
+        this.renderModal(state);
+      });
+      list.append(slot);
+    }
+
+    const deck = el('div');
+    this.tapeWaveCanvas = el('canvas', 'tape-wave-canvas');
+    this.tapeWaveCanvas.width = 520;
+    this.tapeWaveCanvas.height = 112;
+    deck.append(this.tapeWaveCanvas);
+
+    const spec = this.selectedTape ? TAPES[this.selectedTape] : null;
+    const controls = el('div', 'tape-controls');
+
+    const playBtn = el('button', `btn ${this.tapePlaying ? 'btn-danger' : 'btn-primary'}`, this.tapePlaying ? '停止放音' : '开始放音');
+    playBtn.type = 'button';
+    playBtn.disabled = !spec;
+    playBtn.addEventListener('click', () => {
+      if (!spec) return;
+      if (this.tapePlaying) {
+        this.tapePlaying = false;
+        this.cb.onStopTape();
+      } else {
+        this.tapePlaying = true;
+        this.cb.onStartTape(spec.id, this.tapeMode);
+      }
+      this.renderModal(this.lastState ?? state);
+    });
+
+    const slowBtn = el(
+      'button',
+      `btn${this.tapeMode.speed === 'slow' ? ' btn-primary' : ''}`,
+      this.tapeMode.speed === 'slow' ? '0.5x 慢放：开' : '0.5x 慢放：关',
+    );
+    slowBtn.type = 'button';
+    slowBtn.disabled = !spec;
+    slowBtn.addEventListener('click', () => {
+      if (!spec) return;
+      this.tapeMode = { ...this.tapeMode, speed: this.tapeMode.speed === 'slow' ? 'normal' : 'slow' };
+      if (this.tapePlaying) this.cb.onUpdateTapeMode(spec.id, this.tapeMode);
+      this.renderModal(this.lastState ?? state);
+    });
+
+    const revBtn = el(
+      'button',
+      `btn${this.tapeMode.reverse ? ' btn-primary' : ''}`,
+      this.tapeMode.reverse ? '倒放：开' : '倒放：关',
+    );
+    revBtn.type = 'button';
+    revBtn.disabled = !spec;
+    revBtn.addEventListener('click', () => {
+      if (!spec) return;
+      this.tapeMode = { ...this.tapeMode, reverse: !this.tapeMode.reverse };
+      if (this.tapePlaying) this.cb.onUpdateTapeMode(spec.id, this.tapeMode);
+      this.renderModal(this.lastState ?? state);
+    });
+
+    controls.append(playBtn, slowBtn, revBtn);
+    deck.append(controls);
+
+    const matched = Boolean(spec && evaluateTapePlayback(spec.id, this.tapeMode));
+    const decodedAlready = Boolean(spec && state.decodedTapes.includes(spec.id));
+    const showDecoded = Boolean(spec && ((this.tapePlaying && matched) || decodedAlready));
+
+    const box = el('div', `tape-transcript-box${showDecoded ? ' is-decoded' : ''}`);
+    if (!spec) {
+      box.textContent = '先在档案室找到录音带，再放入卡座听辨。';
+    } else if (showDecoded) {
+      box.append(
+        el('div', 'doc-section-label', '人声已清晰还原'),
+        el('p', '', spec.decodedTranscript),
+      );
     } else {
-      reader.append(...paragraphs([tape!.normalTranscript, tape!.processedHint]));
+      box.append(
+        el('div', 'doc-section-label', this.tapePlaying ? '当前听辨记录（杂音/语速异常）' : '带盒注记'),
+        el('p', '', spec.normalTranscript),
+        el('p', 'hud-meta', `提示：${spec.hintText}`),
+      );
     }
-    const uv = el('div', 'uv-reading'); uv.hidden = true; reader.append(uv);
-    const revealed = (side: Side) => {
-      const lines = side === 'front' ? doc?.uvFrontText : doc?.uvBackText;
-      if (!doc || !lines?.length) return;
-      uv.hidden = false;
-      uv.append(el('h4', '', '365nm 显影 / ' + (side === 'front' ? '正面' : '背面')), ...paragraphs(lines));
-      this.cb.scan(doc.id);
-      uv.scrollIntoView({ block: 'nearest' });
-    };
-    const strip = el('div', 'tool-strip');
-    const lamp = button('', () => {
-      this.inspectUv = !this.inspectUv; this.viewer?.setUvMode(this.inspectUv); this.cb.inspectLamp(this.inspectUv);
-      syncLamp();
-    });
-    const syncLamp = () => {
-      setText(lamp, this.inspectUv ? '[U] 365nm 紫外灯 → 白光' : '[U] 白光 → 365nm 紫外灯');
-      lamp.setAttribute('aria-pressed', String(this.inspectUv)); lamp.classList.toggle('uv-active', this.inspectUv);
-    };
-    lamp.dataset.inspectLamp = '';
-    strip.append(button('翻转正/背面', () => { this.viewer?.flip(); this.cb.flipPaper(); }), lamp);
-    const bench = el('div', 'inspect-bench'); bench.append(stage, strip);
-    split.append(bench, reader); body.append(split);
-    this.viewer ??= new InspectViewer(canvas);
-    this.viewer.renderer.shadowMap.type = PCFShadowMap;
-    this.viewer.onUvRevealed = revealed;
-    this.viewer.setItem(doc ?? tape!);
-    this.inspectUv = this.cb.state().flashlightMode === 'uv' && this.cb.state().battery > 0;
-    this.viewer.setUvMode(this.inspectUv); syncLamp(); this.cb.inspectLamp(this.inspectUv); this.viewer.start();
+    deck.append(box);
+
+    grid.append(list, deck);
+    body.append(grid);
+    shell.append(header, body);
+    backdrop.append(shell);
+    this.modalLayer.append(backdrop);
+    this.drawTapeWave();
   }
 
-  private breaker() {
-    const body = this.panel('PWR-03', '六回路配电柜', '低压母线 / MDB-03');
-    const rack = el('div', 'breaker-rack'), meter = el('section', 'load-panel');
-    const dial = instrument('母线负载指针表，0 至 32 千瓦', 'kw-gauge');
-    const readout = el('output', 'load-reading'), status = lampLabel('母线稳定');
-    meter.append(el('h3', 'engraved', '母线有功功率'), dial, readout, status,
-      el('p', 'bench-note', '连续额定 18 kW。超过 20 kW 持续六秒，保护器切断非必要回路。'));
-    const bank = el('div', 'breaker-bank');
-    const switches = CIRCUIT_LIST.map(spec => {
-      const b = button('', () => { this.cb.circuit(spec.id); sync(this.cb.state()); }, 'breaker-switch');
-      b.dataset.circuit = spec.id;
-      const top = el('div', 'switch-meta'); top.append(el('span', '', spec.code), el('span', '', spec.kw.toFixed(1) + ' kW'));
-      const well = el('span', 'toggle-well'); well.append(el('i', 'toggle-lever'));
-      const contact = el('span', 'contact');
-      const mechanism = el('div', 'switch-mechanism'); mechanism.append(well, contact);
-      b.append(top, mechanism, el('strong', '', spec.name), el('small', '', spec.description));
-      bank.append(b); return { spec, b, contact };
-    });
-    rack.append(meter, bank); body.append(rack);
-    let lastKw = -1, lastWidth = 0;
-    const sync = (s: GameState) => {
-      const kw = getTotalPowerKw(s.circuits), mode = getPowerStatus(s.circuits);
-      if (kw !== lastKw || dial.clientWidth !== lastWidth) {
-        drawGauge(dial, kw); lastKw = kw; lastWidth = dial.clientWidth;
-      }
-      setText(readout, kw.toFixed(1) + ' / 32 kW');
-      status.className = 'lamp-label ' + ({ safe: 'green', warning: 'amber', overload: 'red' }[mode]);
-      setText(status, { safe: '● 母线稳定', warning: '● 负载警戒', overload: '● 过载脱扣 ' + Math.ceil(6 - s.threat.overloadTimerSec) + ' s' }[mode]);
-      for (const { spec, b, contact } of switches) {
-        const on = s.circuits[spec.id];
-        if (b.getAttribute('aria-pressed') !== String(on)) b.setAttribute('aria-pressed', String(on));
-        setText(contact, on ? '合闸 ON' : '分闸 OFF');
-      }
-    };
-    sync(this.cb.state()); this.live = sync;
+  private drawTapeWave(): void {
+    const c = this.tapeWaveCanvas;
+    if (!c) return;
+    const g = c.getContext('2d');
+    if (!g) return;
+    const w = c.width;
+    const h = c.height;
+    g.fillStyle = '#060908';
+    g.fillRect(0, 0, w, h);
+
+    g.strokeStyle = 'rgba(255,255,255,0.06)';
+    g.lineWidth = 1;
+    g.beginPath();
+    g.moveTo(0, h / 2);
+    g.lineTo(w, h / 2);
+    g.stroke();
+
+    this.cb.getTapeWave(this.tapeWaveBuf);
+    g.strokeStyle = this.tapePlaying ? '#d88f3b' : '#4a5550';
+    g.lineWidth = 1.6;
+    g.beginPath();
+    for (let i = 0; i < this.tapeWaveBuf.length; i++) {
+      const x = (i / (this.tapeWaveBuf.length - 1)) * w;
+      const v = (this.tapeWaveBuf[i] - 128) / 128;
+      const y = h / 2 + v * (h * 0.42);
+      if (i === 0) g.moveTo(x, y);
+      else g.lineTo(x, y);
+    }
+    g.stroke();
   }
 
-  private deck() {
-    const body = this.panel('ARC-04', '磁带取证分析仪', '双道监听 / DSP');
-    if (this.powerOff(body)) return;
-    const s = this.cb.state();
-    if (!this.selectedTape || !s.collectedTapes.includes(this.selectedTape)) this.selectedTape = s.collectedTapes[0];
-    const transport = el('div', 'deck-layout'), bay = el('section', 'tape-bay'), head = el('div', 'tape-window');
-    const reels = el('div', 'tape-reels'); reels.append(el('i'), el('i'));
-    const tapeName = el('strong', 'tape-label'); head.append(reels, tapeName);
-    const slots = el('div', 'button-row tape-slots');
-    const tapes = Object.values(TAPES).map(tape => {
-      const found = s.collectedTapes.includes(tape.id);
-      const b = button(found ? tape.id : tape.id + ' · 空槽', () => {
-        if (this.selectedTape === tape.id) return;
-        this.cb.stopTape(); this.playing = false; this.selectedTape = tape.id; sync();
+  private renderKeypadModal(state: GameState, kind: 'dorm_locker' | 'archive_cabinet'): void {
+    const isDorm = kind === 'dorm_locker';
+    const hasKey = !isDorm && state.keyItems.includes('ITEM-ARC-KEY');
+    const backdrop = el('div', 'modal-backdrop');
+    const shell = el('div', 'modal-shell is-narrow');
+    const header = el('div', 'modal-header');
+    const tg = el('div', 'modal-title-group');
+    tg.append(
+      el('span', 'modal-kicker', isDorm ? 'DOR-04 // 四位机械拨轮锁' : 'ARC-05 // 档案物证铁柜'),
+      el('h2', 'modal-title', isDorm ? '周海的个人铁皮衣柜' : '监控物证铁柜'),
+    );
+    const close = el('button', 'btn btn-ghost', '离开 (Esc)');
+    close.type = 'button';
+    close.addEventListener('click', () => this.cb.onCloseOverlay());
+    header.append(tg, close);
+
+    const body = el('div', 'modal-body');
+    if (hasKey) {
+      const keyBtn = el('button', 'btn btn-primary', '直接用衣柜里拿到的「档案室物证柜钥匙」开锁');
+      keyBtn.type = 'button';
+      keyBtn.style.width = '100%';
+      keyBtn.style.marginBottom = '14px';
+      keyBtn.addEventListener('click', () => {
+        if (this.cb.onUnlockArchiveCabinet()) this.cb.onCloseOverlay();
       });
-      b.disabled = !found; slots.append(b); return { id: tape.id, b };
-    });
-    const play = button('▶ 播放', () => {
-      if (!this.selectedTape) return;
-      this.playing = true; this.cb.playTape(this.selectedTape, this.filters); sync();
-    }, 'key-button transport-key');
-    const stop = button('■ 停止', () => { this.cb.stopTape(); this.playing = false; sync(); }, 'key-button transport-key');
-    const keys = el('div', 'button-row'); keys.append(play, stop);
-    bay.append(head, slots, keys);
-    const analysis = el('section', 'deck-analysis'), wave = instrument('磁带输出波形', 'deck-wave');
-    const switches = el('div', 'filter-bank'), dsp = [
-      ['reverse', '倒放 REV'], ['halfSpeed', '0.5× 慢放'], ['bandpass', '带通降噪 300–1200 Hz'],
-    ] as const;
-    const filters = dsp.map(([key, name]) => {
-      const b = button(name, () => {
-        this.filters = { ...this.filters, [key]: !this.filters[key] };
-        if (this.playing && this.selectedTape) this.cb.filterTape(this.selectedTape, this.filters);
-        sync();
-      }, 'dsp-switch');
-      switches.append(b); return { key, b };
-    });
-    const clarity = el('meter'), clarityText = el('output');
-    clarity.min = 0; clarity.max = 100; clarity.setAttribute('aria-label', '信号清晰度');
-    const meter = el('div', 'clarity'); meter.append(el('span', '', '信号清晰度'), clarity, clarityText);
-    analysis.append(el('h3', 'engraved', '监听输出'), wave, switches, meter);
-    transport.append(bay, analysis);
-    const transcript = el('div', 'transcript'), note = el('p');
-    transcript.append(el('h3', 'engraved', '监听誊录'), note); body.append(transport, transcript);
-    const sync = () => {
-      const id = this.selectedTape, result = id ? evaluateTapeFilter(id, this.filters) : undefined;
-      head.classList.toggle('spinning', this.playing);
-      setText(tapeName, id ? TAPES[id].label : '磁带仓空');
-      for (const tape of tapes) tape.b.setAttribute('aria-pressed', String(tape.id === id));
-      for (const f of filters) { f.b.disabled = !id; f.b.setAttribute('aria-pressed', String(this.filters[f.key])); }
-      play.disabled = !id || this.playing; stop.disabled = !this.playing;
-      const quality = this.playing && result ? Math.round(Math.min(1, result.signalQuality) * 100) : 0;
-      clarity.value = quality; setText(clarityText, quality + '%');
-      setText(note, id ? this.playing && result ? result.transcript : TAPES[id].normalTranscript
-        : '尚未收存磁带。到总控室的西侧钢架或档案柜查找原带。');
-      transcript.classList.toggle('decoded', this.playing && !!result?.matched);
-    };
-    sync();
-    const samples = new Uint8Array(512), normalized = new Float32Array(samples.length);
-    this.live = () => {
-      const pen = canvasPen(wave); if (!pen) return;
-      this.cb.tapeSamples(samples);
-      for (let i = 0; i < samples.length; i++) normalized[i] = (samples[i] - 128) / 128;
-      grid(pen.g, pen.w, pen.h, 4); trace(pen.g, normalized, pen.w, pen.h / 2, pen.h * .48, '#79deb0');
-    };
+      body.append(keyBtn);
+    }
+
+    const hint = el(
+      'p',
+      'hud-meta',
+      isDorm
+        ? '提示：铺位牌写着“柜锁用回家那天的月和日”，抬头看看周海床头那本挂历。'
+        : '提示：可用衣柜里的钥匙开锁，或输入王磊留在安全帽帽衬里的四位编号。',
+    );
+    hint.style.marginTop = '0';
+
+    const disp = el('div', 'keypad-display', this.keypadCode.padEnd(4, '·'));
+    const grid = el('div', 'keypad-grid');
+    const keys = ['1', '2', '3', '4', '5', '6', '7', '8', '9', '清除', '0', '开锁'];
+    for (const k of keys) {
+      const btn = el('button', 'keypad-btn', k);
+      btn.type = 'button';
+      btn.addEventListener('click', () => {
+        if (k === '清除') {
+          this.keypadCode = '';
+          this.renderModal(this.lastState ?? state);
+        } else if (k === '开锁') {
+          const ok = isDorm
+            ? this.cb.onUnlockDormLocker(this.keypadCode)
+            : this.cb.onUnlockArchiveCabinet(this.keypadCode);
+          if (ok) this.cb.onCloseOverlay();
+          else {
+            this.keypadCode = '';
+            this.renderModal(this.lastState ?? state);
+          }
+        } else if (this.keypadCode.length < 4) {
+          this.keypadCode += k;
+          this.renderModal(this.lastState ?? state);
+        }
+      });
+      grid.append(btn);
+    }
+
+    body.append(hint, disp, grid);
+    shell.append(header, body);
+    backdrop.append(shell);
+    this.modalLayer.append(backdrop);
   }
 
-  private terminal() {
-    const body = this.panel('CR-01', '审计终端', 'CRT / AUDIT-01');
-    if (this.powerOff(body)) return;
-    const tabs = el('nav', 'terminal-tabs'), screen = el('section', 'crt terminal-screen');
-    const tabNames: [TerminalTab, string][] = [
-      ['ACCESS_LOG', '门禁审计 ACCESS_LOG'], ['VOLT_LOG', '配电遥测 VOLT_LOG'],
-      ['ECHO_09_REPORT', '实验与人员 ECHO-09'], ['PROTOCOL', '撤离协议 PROTOCOL'],
-    ];
-    const buttons = tabNames.map(([id, name]) => {
-      const b = button(name, () => { this.terminalTab = id; this.cb.keypadClick(); render(); }, 'terminal-tab');
-      tabs.append(b); return { id, b };
-    });
-    const render = () => {
-      screen.replaceChildren();
-      for (const { id, b } of buttons) b.setAttribute('aria-pressed', String(id === this.terminalTab));
-      if (this.terminalTab === 'PROTOCOL') { this.protocol(screen, render); return; }
-      if (this.terminalTab === 'ACCESS_LOG') this.cb.readAudit();
-      const rows = el('div', 'log-rows');
-      for (const entry of TERMINAL_LOGS[this.terminalTab]) {
-        const row = el('div', 'log-row');
-        row.append(el('time', '', entry.time), el('b', '', entry.source), el('p', '', entry.message)); rows.append(row);
-      }
-      screen.append(el('h3', 'crt-heading', this.terminalTab + ' / 2001-11-14'), rows);
-      if (this.terminalTab === 'ECHO_09_REPORT') for (const person of STAFF_PROFILES) {
-        const record = el('section', 'personnel');
-        record.append(el('h4', '', person.id + '　' + person.name + ' / ' + person.role), el('small', '', person.clearance), el('p', '', person.bio));
-        screen.append(record);
-      }
-    };
-    body.append(tabs, screen); render();
-  }
+  private renderBulkheadModal(state: GameState): void {
+    const backdrop = el('div', 'modal-backdrop');
+    const shell = el('div', 'modal-shell is-medium');
+    const header = el('div', 'modal-header');
+    const tg = el('div', 'modal-title-group');
+    tg.append(el('span', 'modal-kicker', 'DUCT-07 // 不可逆防爆隔断总阀'), el('h2', 'modal-title', '双侧防爆隔断抉择'));
+    const close = el('button', 'btn btn-ghost', '离开 (Esc)');
+    close.type = 'button';
+    close.addEventListener('click', () => this.cb.onCloseOverlay());
+    header.append(tg, close);
 
-  private protocol(screen: HTMLElement, refresh: () => void) {
-    const s = this.cb.state(), draft = this.protocolDraft ?? s.protocolSubmission;
-    screen.append(el('h3', 'crt-heading', '撤离协议 / 取证复核'));
-    if (s.protocolVerified) {
-      screen.append(lampLabel('协议已核验通过'), el('p', '', s.protocolSubmission.culprit + '　/　' + s.protocolSubmission.timestamp + '　/　' + s.protocolSubmission.anchorCircuit));
+    const body = el('div', 'modal-body');
+    if (state.act < 4) {
+      body.append(
+        el(
+          'div',
+          'doc-horror-note',
+          '防爆总阀仍在机械锁止状态。你需要先弄清两人的真实身份、撑过断电危机进入第四幕，才能最终落闸。',
+        ),
+      );
+      shell.append(header, body);
+      backdrop.append(shell);
+      this.modalLayer.append(backdrop);
       return;
     }
-    const form = el('form', 'protocol-form'), suspect = el('select'), anchor = el('select'), time = el('input');
-    suspect.append(option('', '选择责任人'), ...STAFF_PROFILES.map(p => option(p.id, p.id + '　' + p.name)));
-    anchor.append(option('', '选择声锚回路'), ...CIRCUIT_LIST.map(c => option(c.id, c.code + '　' + c.name + ' / ' + c.id)));
-    time.type = 'text'; time.placeholder = 'HH:MM'; time.maxLength = 5; time.pattern = '([01][0-9]|2[0-3]):[0-5][0-9]';
-    suspect.required = anchor.required = time.required = true;
-    suspect.value = draft.culprit; time.value = draft.timestamp; anchor.value = draft.anchorCircuit;
-    const fields = () => ({ culprit: suspect.value as ForensicSubmission['culprit'], timestamp: time.value, anchorCircuit: anchor.value as ForensicSubmission['anchorCircuit'] });
-    form.addEventListener('input', () => { this.protocolDraft = fields(); });
-    form.append(field('责任人', suspect), field('失稳时分 HH:MM', time), field('声锚回路', anchor));
-    const submit = el('button', 'crt-submit', '提交核验'); submit.type = 'submit';
-    form.append(el('p', 'protocol-warning', '剩余尝试 ' + (2 - s.protocolAttempts) + ' / 2　·　两次错误将启动零号协议，永久封站。'), submit);
-    form.addEventListener('submit', e => {
-      e.preventDefault(); this.protocolDraft = fields(); this.cb.submit(this.protocolDraft);
-      if (this.view === 'terminal') refresh();
+
+    const already = state.bulkheadChoice !== 'none';
+    const allowBoth = canSealBoth(state);
+    body.append(
+      el(
+        'p',
+        'hud-meta',
+        already
+          ? '隔断总阀已不可逆落下。请确保安装好液压手轮并给【第四路 · 地表主闸】通电，然后前往 EXIT-00 撤离。'
+          : '两道防爆铁闸一旦合死，在里面的人就再也出不来。根据你亲眼看到的证物做出抉择：',
+      ),
+    );
+
+    const grid = el('div', 'bulkhead-grid');
+
+    const optShen = el('div', `bulkhead-card${state.bulkheadChoice === 'SEAL_SHEN' ? ' is-chosen' : ''}`);
+    optShen.append(
+      el('div', 'breaker-code', '选择 A · 顺从北阁广播'),
+      el('div', 'breaker-name', '永久封死东南暗道（锁死沈岚）'),
+      el('div', 'breaker-desc', '照喇叭里那个自称“周海”的男人说的做，把暗道里的沈岚彻底封死在里面，换取他替你放开主闸。'),
+    );
+    const btnShen = el('button', 'btn btn-danger', state.bulkheadChoice === 'SEAL_SHEN' ? '已落下东南闸' : '拉下东南闸');
+    btnShen.type = 'button';
+    btnShen.disabled = already;
+    btnShen.addEventListener('click', () => {
+      this.cb.onChooseBulkhead('SEAL_SHEN');
+      this.cb.onCloseOverlay();
     });
-    screen.append(form);
-  }
+    optShen.append(btnShen);
 
-  private scope() {
-    const body = this.panel('CR-01', '主示波器与反相合成器', '双踪 / OSC-02');
-    if (this.powerOff(body)) return;
-    const scope = this.cb.state().oscilloscope;
-    const device = el('div', 'scope-device'), glass = el('div', 'crt scope-glass');
-    const display = instrument('A 异常波、B 反相波与两道合成残差', 'scope-canvas');
-    const legend = el('div', 'trace-legend'); legend.append(el('span', 'amber', 'A　异常波'), el('span', 'cyan', 'B　反相波'), el('span', '', 'Σ　合成残差'));
-    glass.append(legend, display);
-    const dials = el('div', 'scope-dials');
-    const adjust = (name: 'frequencyHz' | 'phaseDeg', value: number) => {
-      this.cb.tune({ [name]: value }); sync(this.cb.state());
-    };
-    const dial = (name: 'frequencyHz' | 'phaseDeg', label: string, unit: string, min: number, max: number, step: number, increments: number[]) => {
-      const group = el('div', 'dial-control'), title = el('div', 'dial-heading'), value = el('output');
-      title.append(el('strong', '', label), value);
-      const slider = lineRange(label, min, max, step, scope[name], n => adjust(name, n));
-      const fine = el('div', 'fine-steps');
-      for (const n of increments) fine.append(button((n < 0 ? '−' : '+') + Math.abs(n) + unit, () => {
-        const next = this.cb.state().oscilloscope[name] + n;
-        adjust(name, name === 'phaseDeg' ? (next + 360) % 360 : Math.min(max, Math.max(min, next)));
-      }));
-      group.append(title, slider, fine); dials.append(group);
-      return (state: OscilloscopeState) => {
-        const n = state[name];
-        if (slider.valueAsNumber !== n && !(name === 'phaseDeg' && n === 0 && slider.valueAsNumber === 360)) slider.value = String(n);
-        setText(value, (name === 'frequencyHz' ? n.toFixed(1) : n.toFixed(0)) + unit);
-      };
-    };
-    const freq = dial('frequencyHz', '载波频率', ' Hz', 20, 80, .5, [-.5, .5]);
-    const phase = dial('phaseDeg', '相位偏移', '°', 0, 360, 1, [-5, -1, 1, 5]);
-    const harmonic = el('div', 'dial-control'), ratios = el('div', 'button-row');
-    const ratioButtons = RATIOS.map(([n, label]) => {
-      const b = button(label, () => { this.cb.tune({ harmonicRatio: n }); sync(this.cb.state()); });
-      ratios.append(b); return { n, b };
+    const optChen = el('div', `bulkhead-card${state.bulkheadChoice === 'SEAL_CHEN' ? ' is-chosen' : ''}`);
+    optChen.append(
+      el('div', 'breaker-code', '选择 B · 信任暗道沈岚'),
+      el('div', 'breaker-name', '永久封死北侧夹层（锁死陈默）'),
+      el('div', 'breaker-desc', '把冒充周海的真凶陈默彻底封死在北阁里，放暗道里的沈岚出来接应你打开地表气密主闸。'),
+    );
+    const btnChen = el('button', 'btn btn-primary', state.bulkheadChoice === 'SEAL_CHEN' ? '已落下北阁闸' : '拉下北阁闸');
+    btnChen.type = 'button';
+    btnChen.disabled = already;
+    btnChen.addEventListener('click', () => {
+      this.cb.onChooseBulkhead('SEAL_CHEN');
+      this.cb.onCloseOverlay();
     });
-    harmonic.append(el('strong', '', '谐波比'), ratios);
-    const monitor = button('音频监听', () => {
-      this.monitoring = !this.monitoring; this.cb.monitor(this.monitoring);
-      monitor.setAttribute('aria-pressed', String(this.monitoring));
-    }, 'dsp-switch');
-    monitor.setAttribute('aria-pressed', 'false');
-    dials.append(harmonic, monitor); device.append(glass, dials);
-    const read = el('div', 'scope-readout'), rms = el('output'), status = el('strong'), feed = el('p', 'bench-note');
-    read.append(el('span', '', '残余振幅 / Residual RMS'), rms, status); body.append(device, read, feed);
-    let last = '', capture = scopeCapture(scope), preview = 0;
-    const sync = (s: GameState) => {
-      const osc = s.oscilloscope, amp = s.circuits.CHAMBER_AMP;
-      const key = [osc.frequencyHz, osc.phaseDeg, osc.harmonicRatio].join('/');
-      if (key !== last) {
-        last = key; capture = scopeCapture(osc);
-        preview = computeWaveInterference(osc.frequencyHz, osc.phaseDeg, osc.harmonicRatio).residualPercent;
-        freq(osc); phase(osc);
-        for (const { n, b } of ratioButtons) b.setAttribute('aria-pressed', String(n === osc.harmonicRatio));
-      }
-      setText(rms, (amp ? osc.residualPercent : preview).toFixed(1) + '%');
-      setText(status, { idle: '未锁定', cancelled: '消音锁定 PHASE CANCELLED（电容保持 ' + Math.ceil(osc.capacitorHoldSec) + 's）',
-        constructive: '同频共振 CONSTRUCTIVE AMPLIFICATION' }[osc.mode]);
-      status.className = osc.mode === 'constructive' ? 'red' : osc.mode === 'cancelled' ? 'green' : 'muted';
-      setText(feed, amp ? '● C-05 功放已接通　·　消音锁定时自动充入 90 秒储能保持器。'
-        : 'C-05 / CHAMBER_AMP 断开。当前为本机预览；合上功放回路后可锁相并充入 90 秒储能保持器。');
-    };
-    sync(this.cb.state());
-    this.live = (s, time) => {
-      sync(s); const pen = canvasPen(display); if (!pen) return;
-      const { g, w, h } = pen; grid(g, w, h, 9);
-      trace(g, capture.a, w, h * .17, h * .095, '#e0a040');
-      trace(g, capture.b, w, h * .50, h * .095, '#76d9dd');
-      trace(g, capture.sum, w, h * .83, h * .058, preview >= 150 ? '#e77767' : '#69e89c');
-      g.fillStyle = '#a5e5bd13'; g.fillRect((time * .37 % 1) * w, 0, Math.max(2, w * .012), h);
-    };
+    optChen.append(btnChen);
+
+    const optBoth = el('div', `bulkhead-card is-secret${state.bulkheadChoice === 'SEAL_BOTH' ? ' is-chosen' : ''}`);
+    optBoth.append(
+      el('div', 'breaker-code', '选择 C · 隐藏终极路线'),
+      el('div', 'breaker-name', '双侧同时反锁（两人都别出来）'),
+      el(
+        'div',
+        'breaker-desc',
+        allowBoth
+          ? '你手里同时攥着陈默害人、以及沈岚亲手按住04号并连领十四个月封口费的铁证。把这两个满手鲜血的人一起锁死在地下，独自带着全部罪证报警！'
+          : '【需掌握双方罪证才可决断】你还缺能同时钉死陈默与沈岚两人的关键实证（留意档案柜里的拍立得背面与暗道松板后的总账）。',
+      ),
+    );
+    const btnBoth = el(
+      'button',
+      'btn btn-danger',
+      state.bulkheadChoice === 'SEAL_BOTH' ? '已双侧封死' : allowBoth ? '同时拉下双侧总闸' : '证据不足',
+    );
+    btnBoth.type = 'button';
+    btnBoth.disabled = already || !allowBoth;
+    btnBoth.addEventListener('click', () => {
+      this.cb.onChooseBulkhead('SEAL_BOTH');
+      this.cb.onCloseOverlay();
+    });
+    optBoth.append(btnBoth);
+
+    grid.append(optShen, optChen, optBoth);
+    body.append(grid);
+    shell.append(header, body);
+    backdrop.append(shell);
+    this.modalLayer.append(backdrop);
   }
 
-  private box() {
-    const body = this.panel('ARC-04', '物证箱机械密码锁', '四位检修锁');
-    const station = el('div', 'keypad-station'), read = el('output', 'keypad-display'), pad = el('div', 'keypad');
-    const note = el('p', 'bench-note'); note.setAttribute('role', 'status');
-    const open = () => {
-      read.textContent = 'OPEN'; pad.hidden = true; note.textContent = '箱盖已打开。TAPE-C 和 DOC-05 现可在箱内检取。';
-    };
-    let digits = '';
-    const draw = () => setText(read, digits.padEnd(4, '–').split('').join(' '));
-    const press = (key: string) => {
-      if (this.cb.state().evidenceBoxUnlocked) return;
-      if (key === 'Enter') {
-        if (digits.length === 4 && this.cb.unlockBox(digits)) { open(); return; }
-        if (digits.length < 4) this.cb.keypadClick();
-        setText(note, digits.length === 4 ? '拨码不符。请核对编号后重试。' : '请输入完整的四位编号。');
-        digits = ''; draw(); return;
-      }
-      this.cb.keypadClick();
-      if (key === 'Delete') digits = '';
-      else if (key === 'Backspace') digits = digits.slice(0, -1);
-      else if (digits.length < 4) digits += key;
-      draw();
-    };
-    this.keypad = press;
-    for (const key of ['1', '2', '3', '4', '5', '6', '7', '8', '9', '清除', '0', '确认']) {
-      pad.append(button(key, () => press(key === '清除' ? 'Delete' : key === '确认' ? 'Enter' : key), 'keycap'));
-    }
-    station.append(read, pad, note); body.append(station);
-    if (this.cb.state().evidenceBoxUnlocked) open(); else { draw(); note.textContent = '输入物证箱的四位检修编号。'; }
-  }
+  private renderCaseBoardModal(state: GameState): void {
+    const backdrop = el('div', 'modal-backdrop');
+    const shell = el('div', 'modal-shell');
+    const header = el('div', 'modal-header');
+    const tg = el('div', 'modal-title-group');
+    tg.append(
+      el('span', 'modal-kicker', `${ACT_META[state.act].title} // 物证 ${state.discoveredEvidence.length}/${TOTAL_EVIDENCE} · 戳穿谎言 ${state.solvedContradictions.length}/${CONTRADICTIONS.length}`),
+      el('h2', 'modal-title', '许明的随身案件卷宗'),
+    );
+    const close = el('button', 'btn btn-ghost', '合上卷宗 (Tab / Esc)');
+    close.type = 'button';
+    close.addEventListener('click', () => this.cb.onCloseOverlay());
+    header.append(tg, close);
 
-  private board() {
-    const body = this.panel('ECHO-09', '证据与矛盾推理板', '现场卷宗');
-    const columns = el('div', 'board-columns'), inventory = el('section', 'inventory');
-    const bench = el('section', 'compare-bench'), memo = el('section', 'memo');
-    const s = this.cb.state();
-    inventory.append(el('h3', 'board-heading', '已收存物证　' + s.discoveredEvidence.length + '/' + TOTAL_EVIDENCE));
-    const cards = new Map<EvidenceId, HTMLButtonElement>();
-    const groups = [
-      ['文书与实物', ['书证', '实物']], ['磁带与录音', ['录音']], ['审计记录', ['审计']], ['紫外与检验线索', ['检验']],
-    ] as const;
-    for (const [name, categories] of groups) {
-      const items = s.discoveredEvidence.filter(id => (categories as readonly string[]).includes(EVIDENCE_CATALOG[id].category));
-      inventory.append(el('h4', 'group-heading', name + '　' + items.length));
-      for (const id of items) {
-        const record = EVIDENCE_CATALOG[id];
-        const b = button('', () => {
-          this.focusedEvidence = id; this.comparison = '';
-          if (!this.slots.includes(id)) {
-            this.slots[this.activeSlot] = id; this.activeSlot = this.activeSlot === 0 ? 1 : 0;
+    const tabs = el('div', 'case-tabs');
+    const t1 = el('button', `case-tab${this.caseTab === 'evidence' ? ' is-active' : ''}`, '物证与谎言拆穿台');
+    t1.type = 'button';
+    t1.addEventListener('click', () => {
+      this.caseTab = 'evidence';
+      this.renderModal(state);
+    });
+    const t2 = el('button', `case-tab${this.caseTab === 'dossier' ? ' is-active' : ''}`, '人物档案与携带物品');
+    t2.type = 'button';
+    t2.addEventListener('click', () => {
+      this.caseTab = 'dossier';
+      this.renderModal(state);
+    });
+    tabs.append(t1, t2);
+
+    const body = el('div', 'modal-body');
+
+    if (this.caseTab === 'dossier') {
+      const itemsBar = el('div', 'doc-section');
+      itemsBar.style.marginBottom = '14px';
+      const invNames: string[] = [];
+      if (state.keyItems.includes('ITEM-ARC-KEY')) invNames.push('档案室物证柜钥匙');
+      if (state.keyItems.includes('ITEM-WHEEL-MAIN')) invNames.push('主液压手轮（隔离室）');
+      if (state.keyItems.includes('ITEM-WHEEL-BACKUP')) invNames.push('备用液压手轮（王磊暗格）');
+      if (state.wheelMountedOnExit) invNames.push('【手轮已安装至 EXIT-00】');
+      itemsBar.append(
+        el('div', 'doc-section-label', '随身携带关键物品'),
+        el('p', '', invNames.length ? invNames.join(' · ') : '目前仅有随身记录仪、双光手电（白光 / 365nm 紫外）与工具包。'),
+      );
+
+      const grid = el('div', 'dossier-grid');
+      for (const person of CHARACTER_DOSSIERS) {
+        const card = el('div', 'dossier-card');
+        card.append(
+          el('h4', '', person.name),
+          el('div', 'dossier-role', `${person.role} · ${person.claimedStatus}`),
+          el('p', 'evidence-card-desc', person.knownTraits),
+          el('p', 'hud-meta', `细节印象：${person.portraitHint}`),
+        );
+        grid.append(card);
+      }
+      body.append(itemsBar, grid);
+    } else {
+      const cols = el('div', 'case-3col');
+
+      const left = el('div', 'case-pane');
+      left.append(el('div', 'case-pane-title', `已收集物证 (${state.discoveredEvidence.length}/${TOTAL_EVIDENCE})`));
+      if (state.discoveredEvidence.length === 0) {
+        left.append(el('p', 'hud-meta', '尚未收集物证。先环顾总控室桌面与走廊地面，按 E 检视可疑物品。'));
+      }
+      for (const id of state.discoveredEvidence) {
+        const entry = EVIDENCE_CATALOG[id];
+        if (!entry) continue;
+        const isA = this.pickA === id;
+        const isB = this.pickB === id;
+        const card = el('div', `evidence-card${isA ? ' is-picked-a' : isB ? ' is-picked-b' : ''}`);
+        const head = el('div', 'evidence-card-head');
+        head.append(el('span', '', entry.title), el('span', 'evidence-tag', entry.category));
+        card.append(head, el('div', 'evidence-card-desc', entry.detail));
+
+        const row = el('div');
+        row.style.display = 'flex';
+        row.style.gap = '6px';
+        row.style.marginTop = '8px';
+
+        const selBtn = el('button', 'btn btn-ghost', isA ? '已选入槽位 A' : isB ? '已选入槽位 B' : '选入比对');
+        selBtn.type = 'button';
+        selBtn.style.padding = '4px 9px';
+        selBtn.style.fontSize = '11.5px';
+        selBtn.addEventListener('click', () => {
+          if (this.pickA === id) this.pickA = null;
+          else if (this.pickB === id) this.pickB = null;
+          else if (!this.pickA) this.pickA = id;
+          else if (!this.pickB) this.pickB = id;
+          else {
+            this.pickA = this.pickB;
+            this.pickB = id;
           }
-          renderBench();
-        }, 'evidence-card');
-        b.dataset.evidence = id;
-        b.append(el('small', '', id + '　/　' + record.roomId), el('strong', '', record.title));
-        cards.set(id, b); inventory.append(b);
+          this.renderModal(state);
+        });
+        row.append(selBtn);
+
+        if (id in DOCUMENTS || id in TAPES) {
+          const inspectBtn = el('button', 'btn btn-ghost', '3D 重看');
+          inspectBtn.type = 'button';
+          inspectBtn.style.padding = '4px 9px';
+          inspectBtn.style.fontSize = '11.5px';
+          inspectBtn.addEventListener('click', () => this.cb.onOpenInspect(id as InspectTarget, true));
+          row.append(inspectBtn);
+        }
+        card.append(row);
+        left.append(card);
       }
-      if (!items.length) inventory.append(el('p', 'empty-file', '尚无记录'));
-    }
-    const renderBench = () => {
-      bench.replaceChildren(el('h3', 'board-heading', '矛盾交叉比对台'));
-      for (const [id, b] of cards) b.setAttribute('aria-pressed', String(this.slots.includes(id)));
-      const pair = el('div', 'compare-slots');
-      this.slots.forEach((id, i) => {
-        const b = button('', () => {
-          this.activeSlot = i === 0 ? 0 : 1;
-          if (id) this.focusedEvidence = id;
-          renderBench();
-        }, 'compare-slot');
-        b.setAttribute('aria-pressed', String(i === this.activeSlot));
-        b.append(el('small', '', i === 0 ? '物证 A' : '物证 B'), el('strong', '', id ? EVIDENCE_CATALOG[id].title : '从左栏选取物证'));
-        pair.append(b);
+
+      const center = el('div', 'case-pane');
+      center.append(el('div', 'case-pane-title', `「戳穿谎言」交叉比对台 (${state.solvedContradictions.length}/${CONTRADICTIONS.length})`));
+      const linker = el('div', 'linker-box');
+      const slotA = el('div', 'linker-slot');
+      slotA.append(el('strong', '', '线索 A'), el('span', '', this.pickA ? EVIDENCE_CATALOG[this.pickA].title : '点击任意物证卡片选入'));
+      const slotB = el('div', 'linker-slot');
+      slotB.append(el('strong', '', '线索 B'), el('span', '', this.pickB ? EVIDENCE_CATALOG[this.pickB].title : '再选另一条矛盾物证'));
+      linker.append(slotA, slotB);
+
+      const linkActions = el('div');
+      linkActions.style.display = 'flex';
+      linkActions.style.gap = '8px';
+      const compareBtn = el('button', 'btn btn-primary', '交叉比对，戳穿破绽');
+      compareBtn.type = 'button';
+      compareBtn.disabled = !(this.pickA && this.pickB && this.pickA !== this.pickB);
+      compareBtn.addEventListener('click', () => {
+        if (!this.pickA || !this.pickB) return;
+        const res = this.cb.onLinkContradiction(this.pickA, this.pickB);
+        if (res.matched) {
+          this.pickA = null;
+          this.pickB = null;
+        }
+        this.renderModal(this.lastState ?? state);
       });
-      const submit = button('执行交叉比对', () => {
-        const [a, b] = this.slots;
-        if (a && b) { this.comparison = this.cb.compare(a, b); renderBench(); }
-      }, 'primary-button');
-      submit.disabled = !this.slots[0] || !this.slots[1];
-      bench.append(pair, submit);
-      const result = el('p', 'compare-result', this.comparison); result.setAttribute('role', 'status'); bench.append(result);
-      if (this.focusedEvidence) {
-        const record = EVIDENCE_CATALOG[this.focusedEvidence], detail = el('article', 'case-detail');
-        detail.append(el('small', '', record.id + ' / ' + record.roomId), el('h4', '', record.title), el('p', '', record.detail));
-        if (s.discoveredDocuments.includes(record.id as DocumentId)) {
-          detail.append(button('三维检视原件', () => this.cb.inspect(record.id as DocumentId)));
-        }
-        bench.append(detail);
+      const clearBtn = el('button', 'btn btn-ghost', '清空');
+      clearBtn.type = 'button';
+      clearBtn.addEventListener('click', () => {
+        this.pickA = null;
+        this.pickB = null;
+        this.renderModal(state);
+      });
+      linkActions.append(compareBtn, clearBtn);
+      center.append(linker, linkActions);
+
+      for (const c of CONTRADICTIONS) {
+        if (!state.solvedContradictions.includes(c.id)) continue;
+        const box = el('div', 'contradiction-solved');
+        box.append(el('h4', '', `✓ ${c.title}`), el('p', '', c.conclusion));
+        center.append(box);
       }
-      const solved = CONTRADICTIONS.filter(c => this.cb.state().solvedContradictions.includes(c.id));
-      bench.append(el('h4', 'group-heading', '已证实的矛盾　' + solved.length + '/' + CONTRADICTIONS.length));
-      for (const link of solved) {
-        const detail = el('article', 'solved-link');
-        detail.append(el('small', '', link.evidenceA + ' × ' + link.evidenceB), el('h4', '', link.title), el('p', '', link.conclusion)); bench.append(detail);
+
+      const right = el('div', 'case-pane');
+      right.append(el('div', 'case-pane-title', '随身备忘录'));
+      const notes = el('textarea', 'notes-area');
+      notes.placeholder = '记下密码、怀疑对象、或话里的漏洞……';
+      notes.value = state.notes;
+      notes.addEventListener('input', () => this.cb.onNotesChange(notes.value));
+      right.append(notes);
+
+      const hintToggle = el(
+        'button',
+        'btn btn-ghost',
+        this.hintsExpanded ? '收起三级温和提示 ▲' : '卡关了？展开三级温和提示 ▼',
+      );
+      hintToggle.type = 'button';
+      hintToggle.addEventListener('click', () => {
+        this.hintsExpanded = !this.hintsExpanded;
+        this.renderModal(state);
+      });
+      right.append(hintToggle);
+
+      if (this.hintsExpanded) {
+        for (const h of HINT_TIERS) {
+          const level = state.hintLevelsUnlocked[h.id] ?? 0;
+          const card = el('div', 'hint-card');
+          card.append(el('div', 'breaker-code', `第 ${h.act} 幕 · ${h.title}`));
+          if (level >= 1) card.append(el('p', '', `提示一：${h.tier1}`));
+          if (level >= 2) card.append(el('p', '', `提示二：${h.tier2}`));
+          if (level >= 3) card.append(el('p', '', `提示三：${h.tier3}`));
+          if (level < 3) {
+            const unlockBtn = el('button', 'btn btn-ghost', `解锁第 ${level + 1} 级提示`);
+            unlockBtn.type = 'button';
+            unlockBtn.style.padding = '4px 10px';
+            unlockBtn.style.fontSize = '11.5px';
+            unlockBtn.addEventListener('click', () => {
+              this.cb.onUnlockHint(h.id);
+              this.renderModal(this.lastState ?? state);
+            });
+            card.append(unlockBtn);
+          }
+          right.append(card);
+        }
       }
-      if (!solved.length) bench.append(el('p', 'empty-file', '比对两份物证后，调查结论将记录在这里。'));
-    };
-    renderBench();
-    const notes = el('textarea'); notes.value = s.notes; notes.placeholder = '记下待核对的时刻、编号或证词……';
-    notes.setAttribute('aria-label', '调查备忘录'); notes.addEventListener('input', () => this.cb.writeNote(notes.value));
-    memo.append(el('h3', 'board-heading', '调查备忘录'), notes);
-    const hints = el('details', 'hint-drawer');
-    hints.append(el('summary', '', '三级温和提示'));
-    for (const stage of HINT_TIERS) {
-      const section = el('section', 'hint-stage');
-      const render = () => {
-        const level = this.cb.state().hintLevelsUnlocked[stage.id] ?? 0;
-        section.replaceChildren(el('h4', '', stage.title));
-        for (const [i, line] of [stage.tier1, stage.tier2, stage.tier3].slice(0, level).entries()) {
-          section.append(el('p', '', '第 ' + (i + 1) + ' 级　' + line));
-        }
-        if (level < 3) {
-          const unlock = button('解锁第 ' + (level + 1) + ' 级提示', () => { this.cb.unlockHint(stage.id); render(); });
-          unlock.setAttribute('aria-label', stage.title + ' · ' + unlock.textContent); section.append(unlock);
-        }
-      };
-      render(); hints.append(section);
+
+      cols.append(left, center, right);
+      body.append(cols);
     }
-    memo.append(hints); columns.append(inventory, bench, memo); body.append(columns);
+
+    shell.append(header, tabs, body);
+    backdrop.append(shell);
+    this.modalLayer.append(backdrop);
   }
 
-  private pause() {
-    const body = this.panel('CAM-04', '调查已暂停', '记录仪设置');
-    const prefs = this.cb.settings(), settings = el('section', 'settings');
-    const sensitivity = el('output', '', prefs.sensitivity.toFixed(4));
-    const sens = lineRange('鼠标灵敏度', .0005, .005, .0001, prefs.sensitivity, n => {
-      sensitivity.textContent = n.toFixed(4); this.cb.configure({ sensitivity: n });
+  private renderPauseModal(): void {
+    const backdrop = el('div', 'modal-backdrop');
+    const shell = el('div', 'modal-shell is-narrow');
+    const header = el('div', 'modal-header');
+    const tg = el('div', 'modal-title-group');
+    tg.append(el('span', 'modal-kicker', 'CAM-04 // RECORDING PAUSED'), el('h2', 'modal-title', '调查已暂停'));
+    header.append(tg);
+
+    const body = el('div', 'modal-body');
+
+    const sensRow = el('div', 'setting-row');
+    sensRow.append(el('span', '', '视角灵敏度'));
+    const sens = el('input');
+    sens.type = 'range';
+    sens.min = '0.0008';
+    sens.max = '0.0045';
+    sens.step = '0.0001';
+    sens.value = String(this.lastSettings.sensitivity);
+    sens.addEventListener('input', () => this.cb.onSettingsChange({ sensitivity: Number(sens.value) }));
+    sensRow.append(sens);
+
+    const volRow = el('div', 'setting-row');
+    volRow.append(el('span', '', '主音量'));
+    const vol = el('input');
+    vol.type = 'range';
+    vol.min = '0';
+    vol.max = '1';
+    vol.step = '0.02';
+    vol.value = String(this.lastSettings.volume);
+    vol.addEventListener('input', () => this.cb.onSettingsChange({ volume: Number(vol.value) }));
+    volRow.append(vol);
+
+    const muteRow = el('div', 'setting-row');
+    muteRow.append(el('span', '', '静音'));
+    const muteBtn = el('button', 'btn btn-ghost', this.lastSettings.muted ? '已静音' : '开启声音');
+    muteBtn.type = 'button';
+    muteBtn.addEventListener('click', () => {
+      this.lastSettings.muted = !this.lastSettings.muted;
+      this.cb.onSettingsChange({ muted: this.lastSettings.muted });
+      this.renderModal(this.lastState!);
     });
-    const volume = el('output', '', Math.round(prefs.volume * 100) + '%');
-    const master = lineRange('主音量', 0, 100, 1, Math.round(prefs.volume * 100), n => {
-      volume.textContent = n + '%'; this.cb.configure({ volume: n / 100 });
+    muteRow.append(muteBtn);
+
+    const ttsRow = el('div', 'setting-row');
+    ttsRow.append(el('span', '', '对讲机系统语音朗读（可选，默认关闭）'));
+    const ttsBtn = el('button', 'btn btn-ghost', this.lastSettings.ttsEnabled ? '已开启' : '已关闭');
+    ttsBtn.type = 'button';
+    ttsBtn.addEventListener('click', () => {
+      this.lastSettings.ttsEnabled = !this.lastSettings.ttsEnabled;
+      this.cb.onSettingsChange({ ttsEnabled: this.lastSettings.ttsEnabled });
+      this.renderModal(this.lastState!);
     });
-    const mute = button('静音', () => {
-      const muted = !this.cb.settings().muted; this.cb.configure({ muted }); mute.setAttribute('aria-pressed', String(muted));
-    }, 'dsp-switch');
-    mute.setAttribute('aria-pressed', String(prefs.muted));
-    const sensLabel = field('鼠标灵敏度', sens), volLabel = field('主音量', master);
-    sensLabel.append(sensitivity); volLabel.append(volume);
-    settings.append(sensLabel, volLabel, mute);
-    const actions = el('div', 'pause-actions'), reset = button('重置调查', () => {
-      reset.hidden = true; confirm.hidden = false; confirm.focus();
-    });
-    const confirm = button('清除存档并重新调查', this.cb.start, 'key-button danger');
-    confirm.hidden = true;
-    actions.append(button('继续调查', this.cb.close, 'primary-button'), button('立即保存', this.cb.save), reset, confirm);
-    body.append(settings, actions, el('h3', 'engraved', '操作指南'), controls());
+    ttsRow.append(ttsBtn);
+
+    const btns = el('div');
+    btns.style.display = 'flex';
+    btns.style.flexWrap = 'wrap';
+    btns.style.gap = '10px';
+    btns.style.marginTop = '18px';
+    const resBtn = el('button', 'btn btn-primary', '继续调查');
+    resBtn.type = 'button';
+    resBtn.addEventListener('click', () => this.cb.onResume());
+    const saveBtn = el('button', 'btn', '立即存档');
+    saveBtn.type = 'button';
+    saveBtn.addEventListener('click', () => this.cb.onSave());
+    const resetBtn = el('button', 'btn btn-danger', '重开本夜班');
+    resetBtn.type = 'button';
+    resetBtn.addEventListener('click', () => this.cb.onReset());
+    btns.append(resBtn, saveBtn, resetBtn);
+
+    body.append(sensRow, volRow, muteRow, ttsRow, btns);
+    shell.append(header, body);
+    backdrop.append(shell);
+    this.modalLayer.append(backdrop);
   }
 
-  private ending() {
-    const s = this.cb.state();
-    if (s.ending === 'none') return;
-    const records = {
-      true_zero_phase: {
-        code: 'ZERO PHASE', title: '零点消音', tag: '撤离完成', lines: [
-          '手轮转过最后半圈，走廊的低鸣停了。门缝里落进一线天光。你听见自己的鞋底离开格栅，第一次没有回声。',
-          '地面值班员接过封袋。原始纸带、母钟报时和被改写的通行表，终于回到同一份卷宗里。',
-        ], finding: '核验记录指认陈默（CHEN-02）。失稳时刻 23:17，声锚为 CHAMBER_AMP。撤离时铜环已取得反相消音。',
-      },
-      bad_protocol_zero: {
-        code: 'PROTOCOL ZERO', title: '永久静默', tag: '永久封锁', lines: [
-          '第二声拒绝音之后，灯从主廊尽头逐盏熄灭。门岗无人接听。磁带机自行压下放音键，播出你刚进站时的脚步。',
-          '到第七步，带上的人停了下来。你还站在终端前，听着录音里下一扇门慢慢合拢。',
-        ], finding: '两次撤离复核均未通过。控制机已封存最后一次提交，现场记录随零号协议归档。',
-      },
-      secret_echo_10: {
-        code: 'ECHO-10', title: '同频共鸣', tag: '新增录音', lines: [
-          '你踏进铜环，椅下的两个声部合成一声。记录仪退回 2001-11-14 23:17:00。话筒插头垂在地上，电平表却随你的呼吸起落。',
-          '档案室的空白带首写进了第十个编号。这一次，报出“空椅”的人用的是你的声音。',
-        ], finding: '换能阵列在同相叠加时记录到环内响应。归档序列由 ECHO-09 延续至 ECHO-10。',
-      },
-    };
-    const record = records[s.ending], screen = el('main', 'debrief ' + s.ending);
-    const story = el('section', 'debrief-story'), file = el('div', 'file-tab', 'ECHO-09 / 调查结案');
-    story.append(file, el('h1', '', record.title), el('div', 'ending-code', record.code), ...paragraphs(record.lines));
-    const report = el('section', 'debrief-report');
-    report.append(lampLabel(record.tag), el('h2', '', '取证摘要'), el('p', '', record.finding));
-    const stats = el('dl');
-    const figures = [
-      ['调查历时', timestamp(s.elapsedSec)], ['收存物证', s.discoveredEvidence.length + ' / ' + TOTAL_EVIDENCE],
-      ['已解矛盾', s.solvedContradictions.length + ' / ' + CONTRADICTIONS.length], ['峰值声学威胁', Math.round(s.threat.peakLevel) + ' / 100'],
+  private renderEndingScreen(state: GameState): void {
+    if (state.ending === 'none') return;
+    const meta = ENDING_META[state.ending];
+    const scene = ENDING_SCENES[state.ending];
+    const screen = el('div', 'ending-screen');
+    const card = el('div', `ending-card ${meta.tone}`);
+
+    const left = el('div', 'ending-story');
+    left.append(
+      el('div', 'ending-kicker', meta.kicker),
+      el('h1', 'ending-title', scene.title),
+    );
+    for (const line of scene.lines) {
+      left.append(el('p', '', line));
+    }
+
+    const right = el('div', 'ending-stats');
+    const top = el('div');
+    top.append(el('div', 'ending-kicker', meta.badge));
+    const dl = el('dl');
+    const choiceText =
+      state.bulkheadChoice === 'SEAL_BOTH'
+        ? '双侧永久反锁'
+        : state.bulkheadChoice === 'SEAL_CHEN'
+          ? '封死北阁（陈默）'
+          : state.bulkheadChoice === 'SEAL_SHEN'
+            ? '封死暗道（沈岚）'
+            : '未落闸';
+    const rows: [string, string][] = [
+      ['夜班耗时', formatDuration(state.elapsedSec)],
+      ['收集物证', `${state.discoveredEvidence.length} / ${TOTAL_EVIDENCE}`],
+      ['戳穿谎言', `${state.solvedContradictions.length} / ${CONTRADICTIONS.length}`],
+      ['最终隔断抉择', choiceText],
+      ['负伤次数', `${state.horror.injuries} 次`],
+      ['峰值惊悸度', `${Math.round(state.horror.peakDread)} / 100`],
     ];
-    for (const [name, n] of figures) stats.append(el('dt', '', name), el('dd', '', n));
-    report.append(stats, button('重新开始调查', this.cb.start, 'primary-button'));
-    screen.append(story, report); this.layer.append(screen);
+    for (const [k, v] of rows) dl.append(el('dt', '', k), el('dd', '', v));
+    top.append(dl);
+
+    const replayBtn = el('button', 'btn btn-primary', '重新开始夜班清场');
+    replayBtn.type = 'button';
+    replayBtn.addEventListener('click', () => this.cb.onStartNew());
+    right.append(top, replayBtn);
+
+    card.append(left, right);
+    screen.append(card);
+    this.modalLayer.append(screen);
   }
 
-  dispose() {
-    this.viewer?.dispose(); this.viewer = undefined;
-    if (this.playing) this.cb.stopTape();
-    if (this.monitoring) this.cb.monitor(false);
-    this.ui.remove(); this.noticeQueue.length = 0;
+  dispose(): void {
+    this.cleanupTransientModal();
+    window.clearTimeout(this.actBannerTimer);
+    for (const t of this.toasts) {
+      window.clearTimeout(t.fadeTimer);
+      window.clearTimeout(t.removeTimer);
+    }
+    this.toasts.length = 0;
+    this.root.remove();
   }
 }

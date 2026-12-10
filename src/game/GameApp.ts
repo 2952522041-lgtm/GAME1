@@ -1,599 +1,920 @@
 import * as THREE from 'three';
 import { SoundEngine } from '../audio/soundEngine';
-import { CIRCUITS, CONTRADICTIONS, DOCUMENTS, TAPES } from '../data/truthTable';
+import { CONTRADICTIONS, DIALOGUES, DOCUMENTS, POWER_ZONES, TAPES } from '../data/storyData';
 import { BodycamOverlay, configureRealisticRenderer } from '../graphics/bodycamPost';
 import { buildBunkerWorld, type BunkerWorld } from '../graphics/worldBuilder';
-import { FpsController } from '../player/fpsController';
-import {
-  applyTapeDecode, canOpenExitAirlock, collectTape, createInitialGameState, discoverDocument,
-  getTotalPowerKw, markTerminalAuditViewed, submitForensicProtocol, tickOscilloscopeCapacitor,
-  toggleCircuit, TRANSDUCER_RING, triggerExitAirlock, triggerSecretEnding, tryLinkContradiction,
-  tryUnlockEvidenceBox, unlockNextHintTier, updateOscilloscope, uvScanDocument,
-} from '../systems/puzzleEngine';
+import { FpsController, type TargetedInteractable } from '../player/fpsController';
+import { stepHorrorDirector } from '../systems/horrorDirector';
 import { clearGameState, hasSavedGame, loadGameState, saveGameState } from '../systems/saveSystem';
-import { stepThreatDirector } from '../systems/threatDirector';
+import {
+  applyTapeDecode,
+  attemptExitEscape,
+  chooseBulkheadSeal,
+  chooseDialogueOption,
+  collectKeyItem,
+  collectTape,
+  createInitialGameState,
+  discoverBloodTrail,
+  discoverDocument,
+  inspectDocumentBack,
+  isPowerOverloaded,
+  isZonePowered,
+  mountExitWheel,
+  startDialogue,
+  togglePowerZone,
+  tryLinkContradiction,
+  tryOpenSecretStash,
+  tryUnlockArchiveCabinet,
+  tryUnlockDormLocker,
+  unlockNextHintTier,
+  uvScanDocument,
+} from '../systems/storyEngine';
 import type {
-  AnomalyEvent, CircuitId, DocumentId, EndingType, EvidenceId, ForensicSubmission, GameState,
-  InteractableDef, OverlayType, RoomId, TapeFilterState, TapeId,
+  BulkheadChoice,
+  DocumentId,
+  EndingType,
+  EvidenceId,
+  GameState,
+  KeyItemId,
+  OverlayType,
+  PowerZoneId,
+  StoryAct,
+  TapeId,
+  TapePlaybackMode,
 } from '../types';
-import { OverlayManager, type InspectionId, type Settings } from '../ui/overlays';
+import { OverlayManager, type InspectTarget, type UserSettings } from '../ui/overlays';
 
-type Ending = Exclude<EndingType, 'none'>;
-type ReturnView = { view: OverlayType; item?: InspectionId };
-const SETTINGS_KEY = 'station_sub07_settings_v1';
-const CUT_ORDER: CircuitId[] = ['CORRIDOR_LIGHT', 'ARCHIVE_DECK', 'CHAMBER_LOCK', 'CHAMBER_AMP', 'AIRLOCK_HYDRO', 'CTRL_CORE'];
-const UP = new THREE.Vector3(0, 1, 0);
-const clamp = THREE.MathUtils.clamp;
+const SETTINGS_KEY = 'station_sub07_v2_settings';
 
-interface DebugReader {
-  readonly currentRoom: RoomId;
-  readonly overlay: OverlayType;
-  readonly state: GameState;
-  snapshot(): GameState;
-  openOverlay?(view: OverlayType, item?: InspectionId): void;
-  teleport?(pos: [number, number, number], yaw?: number, pitch?: number): void;
+interface EndingSequence {
+  ending: Exclude<EndingType, 'none'>;
+  elapsedSec: number;
+  durationSec: number;
 }
-declare global { interface Window { readonly __SUB07_DEBUG__?: DebugReader } }
 
-function readSettings(): Settings {
-  const defaults = { sensitivity: .002, volume: .8, muted: false };
-  try {
-    const data = JSON.parse(localStorage.getItem(SETTINGS_KEY) ?? '{}');
-    return {
-      sensitivity: Number.isFinite(data.sensitivity) ? clamp(data.sensitivity, .0005, .005) : defaults.sensitivity,
-      volume: Number.isFinite(data.volume) ? clamp(data.volume, 0, 1) : defaults.volume,
-      muted: typeof data.muted === 'boolean' ? data.muted : defaults.muted,
+declare global {
+  interface Window {
+    __SUB07_DEBUG__?: {
+      getState: () => GameState;
+      teleport?: (pos: [number, number, number], yaw?: number, pitch?: number) => void;
+      openOverlay?: (overlay: OverlayType, target?: InspectTarget) => void;
+      startNew?: () => void;
+      triggerAct3?: () => void;
     };
-  } catch { return defaults; }
+  }
 }
 
 export class GameApp {
-  private readonly scene = new THREE.Scene();
-  private readonly camera = new THREE.PerspectiveCamera(64, 1, .055, 65);
+  private readonly host: HTMLElement;
   private readonly renderer: THREE.WebGLRenderer;
+  private readonly scene: THREE.Scene;
+  private readonly camera: THREE.PerspectiveCamera;
   private readonly world: BunkerWorld;
   private readonly player: FpsController;
-  private readonly sound = new SoundEngine();
-  private readonly sensor: BodycamOverlay;
+  private readonly sound: SoundEngine;
+  private readonly bodycam: BodycamOverlay;
   private readonly ui: OverlayManager;
-  private readonly shutter = document.createElement('div');
-  private readonly filmCaption = document.createElement('div');
-  private readonly filmLight = new THREE.PointLight(0xa4c2cb, 4.5, 7, 2);
-  private readonly backupLights: THREE.SpotLight[] = [];
-  private readonly direction = new THREE.Vector3();
-  private readonly offset = new THREE.Vector3();
-  private readonly look = new THREE.Object3D();
-  private readonly listenerUp = new THREE.Vector3();
-  private readonly uvItems: { id: DocumentId; pos: THREE.Vector3; inks: THREE.MeshStandardMaterial[] }[] = [];
-  private readonly listeners = new AbortController();
-  private state = createInitialGameState();
-  private prefs = readSettings();
-  private target: InteractableDef | null = null;
-  private readonly history: ReturnView[] = [];
-  private scopeMonitor = false;
-  private checkpoint = 0;
-  private lastPick = -Infinity;
-  private lastRender = -Infinity;
-  private lastFrame = performance.now();
-  private titleTime = 0;
-  private frameId = 0;
-  private blackoutUntil = 0;
-  private prepareRecoveryFrame = false;
-  private hiddenAt = 0;
-  private film?: { ending: Ending; start: number; stage: number };
-  private nativeEscapeAt = -Infinity;
-  private dragLookHintShown = false;
+
+  private state: GameState;
+  private settings: UserSettings;
+  private target: TargetedInteractable | null = null;
+  private lastActBanner: StoryAct = 1;
+  private lastSpokenDialogueId: string | null = null;
+  private endingSeq: EndingSequence | null = null;
+  private dragHintShown = false;
+  private lastSaveAt = 0;
+  private lastFrameMs = 0;
   private disposed = false;
+  private readonly listeners = new AbortController();
 
-  constructor(private readonly root: HTMLElement) {
+  constructor(host: HTMLElement) {
+    this.host = host;
+    this.settings = this.loadSettings();
+
+    this.scene = new THREE.Scene();
+    this.camera = new THREE.PerspectiveCamera(68, window.innerWidth / window.innerHeight, 0.06, 65);
+
     this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    this.renderer.setSize(window.innerWidth, window.innerHeight);
+    this.renderer.domElement.className = 'webgl-stage';
     configureRealisticRenderer(this.renderer, this.scene);
-    // Three r183 folds the soft PCF kernel into PCFShadowMap.
-    this.renderer.shadowMap.type = THREE.PCFShadowMap;
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 1.5));
-    const canvas = this.renderer.domElement;
-    canvas.className = 'world-canvas'; canvas.tabIndex = -1; canvas.setAttribute('aria-label', '七号静音站第一人称视野');
-    root.append(canvas);
+    this.host.append(this.renderer.domElement);
+
+    this.bodycam = new BodycamOverlay(this.host, this.renderer.domElement);
     this.world = buildBunkerWorld(this.scene);
-    this.player = new FpsController(this.camera, canvas, this.scene, this.world.colliders);
+    this.player = new FpsController(this.camera, this.renderer.domElement, this.scene, this.world.colliders);
+    this.player.sensitivity = this.settings.sensitivity;
     this.player.setEnabled(false);
-    this.player.sensitivity = this.prefs.sensitivity;
-    this.sound.setMasterVolume(this.prefs.volume); this.sound.setMuted(this.prefs.muted);
-    this.filmLight.position.set(-.65, 2.5, -7.2);
-    this.scene.add(this.filmLight);
-    this.scene.traverse(node => {
-      if (node instanceof THREE.SpotLight && this.world.getRoomAt(node.position.x, node.position.z) === 'PWR-03') {
-        this.backupLights.push(node);
+
+    this.sound = new SoundEngine();
+    this.sound.setMasterVolume(this.settings.volume);
+    this.sound.setMuted(this.settings.muted);
+    this.sound.setTtsEnabled(this.settings.ttsEnabled);
+
+    this.state = createInitialGameState();
+
+    this.ui = new OverlayManager(this.host, {
+      onStartNew: () => this.startNewInvestigation(),
+      onContinue: () => this.continueSavedInvestigation(),
+      onResume: () => this.resumeGameplay(),
+      onSave: () => {
+        const ok = saveGameState(this.state);
+        this.ui.setHasSave(hasSavedGame());
+        this.ui.toast(ok ? '已保存当前调查进度。' : '存档失败，浏览器存储受限。', ok ? 'green' : 'amber');
+      },
+      onReset: () => {
+        clearGameState();
+        this.ui.setHasSave(false);
+        this.startNewInvestigation();
+      },
+      onCloseOverlay: () => this.closeOverlay(),
+      onOpenCaseBoard: () => this.openOverlay('case_board'),
+      onOpenInspect: (target, returnToBoard) => this.openInspect(target, returnToBoard),
+      onInspectBack: (docId) => this.handleInspectBack(docId),
+      onInspectUvReveal: (docId) => this.handleInspectUvReveal(docId),
+      onInspectUvToggle: (enabled) => this.sound.playUvHum(enabled),
+      onToggleZone: (zoneId) => this.handleToggleZone(zoneId),
+      onStartTape: (tapeId, mode) => this.handleStartTape(tapeId, mode),
+      onUpdateTapeMode: (tapeId, mode) => this.handleUpdateTapeMode(tapeId, mode),
+      onStopTape: () => this.sound.stopTapePlayback(),
+      getTapeWave: (out) => this.sound.getTapeAnalyserData(out),
+      onUnlockDormLocker: (code) => this.handleUnlockDormLocker(code),
+      onUnlockArchiveCabinet: (code) => this.handleUnlockArchiveCabinet(code),
+      onChooseBulkhead: (choice) => this.handleChooseBulkhead(choice),
+      onChooseDialogue: (choiceId) => this.handleChooseDialogue(choiceId),
+      onLinkContradiction: (a, b) => this.handleLinkContradiction(a, b),
+      onUnlockHint: (hintId) => {
+        this.state = unlockNextHintTier(this.state, hintId);
+        this.persist();
+      },
+      onNotesChange: (notes) => {
+        this.state = { ...this.state, notes };
+        this.persist();
+      },
+      onSettingsChange: (patch) => this.applySettings(patch),
+    });
+
+    this.ui.setHasSave(hasSavedGame());
+    this.ui.setSettings(this.settings);
+    this.ui.show('title', this.state);
+
+    this.bindEvents();
+    this.exposeDebugHook();
+    this.syncWorldFromState();
+    this.lastFrameMs = performance.now();
+    this.renderer.setAnimationLoop(this.tick);
+  }
+
+  private loadSettings(): UserSettings {
+    try {
+      const raw = localStorage.getItem(SETTINGS_KEY);
+      if (raw) {
+        const parsed = JSON.parse(raw) as Partial<UserSettings>;
+        return {
+          sensitivity: typeof parsed.sensitivity === 'number' ? parsed.sensitivity : 0.0022,
+          volume: typeof parsed.volume === 'number' ? parsed.volume : 0.78,
+          muted: Boolean(parsed.muted),
+          ttsEnabled: Boolean(parsed.ttsEnabled),
+        };
       }
-    });
-    this.prepareUvItems();
-    this.sensor = new BodycamOverlay(root, canvas);
-    this.shutter.className = 'signal-shutter'; this.shutter.setAttribute('aria-hidden', 'true');
-    this.filmCaption.className = 'film-caption'; this.filmCaption.hidden = true;
-    root.append(this.shutter, this.filmCaption);
-    this.ui = new OverlayManager(root, {
-      state: () => this.state, hasSave: hasSavedGame,
-      start: () => this.start(false), resumeSave: () => this.start(true), close: () => this.closeOverlay(),
-      inspect: id => this.inspect(id), scan: id => this.scan(id),
-      inspectLamp: uv => this.sound.playUvHum(uv), flipPaper: () => this.sound.playPaperRustle(),
-      circuit: id => {
-        this.commit(toggleCircuit(this.state, id)); this.sound.playBreakerSwitch(true);
-        this.world.updatePowerVisuals(this.state.circuits, getTotalPowerKw(this.state.circuits), .12);
-      },
-      playTape: (id, filter) => {
-        if (!this.state.circuits.ARCHIVE_DECK || !this.state.collectedTapes.includes(id)) return;
-        this.sound.startTapePlayback(TAPES[id], filter); this.decode(id, filter);
-      },
-      filterTape: (id, filter) => { this.sound.updateTapeFilter(filter); this.decode(id, filter); },
-      stopTape: () => this.sound.stopTapePlayback(), tapeSamples: out => this.sound.getTapeAnalyserData(out),
-      readAudit: () => {
-        if (this.commit(markTerminalAuditViewed(this.state))) this.ui.toast('审计底页已归档 · 三份记录已加入证据板');
-      },
-      submit: form => this.submit(form),
-      tune: dials => {
-        if (!this.state.circuits.CTRL_CORE) return;
-        const previous = this.state.oscilloscope.mode;
-        this.commit(updateOscilloscope(this.state, dials)); this.monitor(this.scopeMonitor);
-        if (previous !== 'cancelled' && this.state.oscilloscope.mode === 'cancelled') this.ui.toast('消音锁定 · 储能保持器已充满');
-      },
-      monitor: on => this.monitor(on), keypadClick: () => this.sound.playKeypadBeep(),
-      unlockBox: code => {
-        const opened = this.commit(tryUnlockEvidenceBox(this.state, code));
-        this.sound.playKeypadBeep(opened);
-        if (opened) {
-          this.sound.playDoorUnlock(); this.world.setEvidenceBoxOpened(true);
-          this.ui.toast('封存箱已开启 · TAPE-C 与 DOC-05 可在箱内检取');
+    } catch {
+      /* ignore storage failure */
+    }
+    return { sensitivity: 0.0022, volume: 0.78, muted: false, ttsEnabled: false };
+  }
+
+  private applySettings(patch: Partial<UserSettings>): void {
+    this.settings = { ...this.settings, ...patch };
+    this.player.sensitivity = this.settings.sensitivity;
+    this.sound.setMasterVolume(this.settings.volume);
+    this.sound.setMuted(this.settings.muted);
+    this.sound.setTtsEnabled(this.settings.ttsEnabled);
+    this.ui.setSettings(this.settings);
+    try {
+      localStorage.setItem(SETTINGS_KEY, JSON.stringify(this.settings));
+    } catch {
+      /* ignore */
+    }
+  }
+
+  private bindEvents(): void {
+    const opts = { signal: this.listeners.signal };
+    window.addEventListener('resize', () => {
+      this.camera.aspect = window.innerWidth / window.innerHeight;
+      this.camera.updateProjectionMatrix();
+      this.renderer.setSize(window.innerWidth, window.innerHeight);
+      this.bodycam.resize();
+    }, opts);
+
+    this.renderer.domElement.addEventListener('mousedown', () => {
+      if (this.ui.current === 'none' && this.state.started && !this.endingSeq) {
+        void this.sound.unlock().catch(() => {});
+        if (!this.player.isLocked()) {
+          void this.player.requestPointerLock().catch(() => {
+            if (!this.dragHintShown) {
+              this.dragHintShown = true;
+              this.ui.toast('按住鼠标左键拖动即可转动视角，WASD 可直接移动。', 'amber');
+            }
+          });
         }
-        return opened;
-      },
-      openExit: () => this.exit(), compare: (a, b) => this.compare(a, b),
-      writeNote: notes => this.commit({ ...this.state, notes }),
-      unlockHint: id => this.commit(unlockNextHintTier(this.state, id)),
-      settings: () => this.prefs, configure: prefs => this.configure(prefs),
-      save: () => {
-        const saved = saveGameState(this.state);
-        this.ui.toast(saved ? '调查记录已保存' : '存档写入失败，请检查本地存储。', saved ? 'green' : 'amber');
-      },
-    });
-    this.ui.show('title');
-    const options = { signal: this.listeners.signal };
-    canvas.addEventListener('click', () => { if (this.free()) this.lockPointer(); }, options);
-    document.addEventListener('keydown', this.keyDown, { ...options, capture: true });
-    document.addEventListener('pointerlockchange', this.pointerChange, options);
-    document.addEventListener('pointerlockerror', this.showDragLookHint, options);
-    document.addEventListener('visibilitychange', this.visibility, options);
-    window.addEventListener('resize', this.resize, options);
-    window.addEventListener('pagehide', () => this.save(), options);
-    this.installDebug(); this.resize();
-    this.frameId = requestAnimationFrame(this.frame);
+      }
+    }, opts);
+
+    window.addEventListener('keydown', (e) => {
+      if (this.disposed) return;
+      const tag = (e.target as HTMLElement | null)?.tagName;
+      const typing = tag === 'TEXTAREA' || tag === 'INPUT';
+
+      if (e.code === 'Escape') {
+        if (this.ui.current === 'title' || this.ui.current === 'ending' || this.endingSeq) return;
+        e.preventDefault();
+        if (this.ui.current === 'none') {
+          this.openOverlay('pause');
+        } else if (this.ui.current === 'pause') {
+          this.resumeGameplay();
+        } else {
+          this.closeOverlay();
+        }
+        return;
+      }
+
+      if (e.code === 'Tab' && this.state.started && !this.endingSeq && this.state.ending === 'none') {
+        e.preventDefault();
+        if (this.ui.current === 'case_board') this.closeOverlay();
+        else if (this.ui.current === 'none') this.openOverlay('case_board');
+        return;
+      }
+
+      if (typing) return;
+
+      if (e.code === 'KeyU' && this.ui.current === 'inspect') {
+        e.preventDefault();
+        this.ui.toggleInspectUv();
+        return;
+      }
+
+      if (this.ui.current === 'none' && this.state.started && !this.endingSeq) {
+        if (this.ui.handleDialogueHotkeys(e.code, this.state)) {
+          e.preventDefault();
+          return;
+        }
+        if (e.code === 'KeyE' && !e.repeat) {
+          e.preventDefault();
+          this.handleInteract();
+          return;
+        }
+        if ((e.code === 'KeyF' || e.code === 'KeyU') && !e.repeat) {
+          this.sound.playFlashlightClick();
+        }
+      }
+    }, opts);
   }
 
-  private prepareUvItems() {
-    for (const item of this.world.interactables) {
-      const id = item.userData.interactable.id as DocumentId;
-      if (!DOCUMENTS[id]?.uvFrontText && !DOCUMENTS[id]?.uvBackText) continue;
-      // The fallen badge lies ink-side up under the grate.
-      if (id === 'ITEM-BADGE') item.rotateY(Math.PI);
-      const inks: THREE.MeshStandardMaterial[] = [];
-      item.traverse(part => {
-        if (!(part instanceof THREE.Mesh)) return;
-        for (const m of Array.isArray(part.material) ? part.material : [part.material])
-          if (m instanceof THREE.MeshStandardMaterial && m.emissiveMap) inks.push(m);
-      });
-      this.uvItems.push({ id, pos: item.getWorldPosition(new THREE.Vector3()), inks });
-    }
+  private exposeDebugHook(): void {
+    const qa = new URLSearchParams(window.location.search).has('qa');
+    window.__SUB07_DEBUG__ = {
+      getState: () => structuredClone(this.state),
+      ...(qa && {
+        startNew: () => this.startNewInvestigation(),
+        teleport: (pos: [number, number, number], yaw = 0, pitch = 0) => {
+          this.player.setPose(pos, yaw, pitch);
+          this.state = {
+            ...this.state,
+            playerPos: [...pos],
+            playerYaw: yaw,
+            playerPitch: pitch,
+            currentRoom: this.world.getRoomAt(pos[0], pos[2]),
+          };
+        },
+        openOverlay: (overlay: OverlayType, target?: InspectTarget) => {
+          if (overlay === 'inspect' && target) this.openInspect(target, false);
+          else this.openOverlay(overlay);
+        },
+      }),
+    };
   }
 
-  private start(resume: boolean) {
-    const source = resume ? loadGameState() : createInitialGameState();
-    if (!source) { this.ui.toast('未找到可读取的调查存档。', 'amber'); return; }
-    if (!resume) clearGameState();
-    this.state = { ...source, started: true };
-    // A page can close between two relays in the containment sequence.
-    if (this.state.ending === 'bad_protocol_zero') {
-      for (const feed of CUT_ORDER) if (this.state.circuits[feed]) this.state = toggleCircuit(this.state, feed);
+  private startNewInvestigation(): void {
+    void this.sound.unlock().catch(() => {});
+    this.endingSeq = null;
+    this.lastSpokenDialogueId = null;
+    this.state = { ...createInitialGameState(), started: true };
+    this.lastActBanner = 1;
+    this.player.setPose(this.state.playerPos, this.state.playerYaw, this.state.playerPitch);
+    this.player.setFlashlightMode('white');
+    this.state = { ...this.state, flashlightMode: 'white' };
+    this.syncWorldFromState();
+    this.world.setExitDoorOpenProgress(0);
+    this.openOverlay('none');
+    this.ui.showActBanner(1);
+    this.ui.toast('已进入七号封存站总控室。先检视桌上的《夜班派工单》，或走向东侧主廊。', 'default');
+    this.persist();
+    void this.player.requestPointerLock().catch(() => {});
+  }
+
+  private continueSavedInvestigation(): void {
+    const saved = loadGameState();
+    if (!saved) {
+      this.startNewInvestigation();
+      return;
     }
-    this.film = undefined; this.blackoutUntil = 0; this.target = null;
-    this.root.removeAttribute('data-sequence'); this.filmCaption.hidden = true;
-    this.shutter.style.opacity = '0';
-    this.renderer.toneMappingExposure = 1.05; this.filmLight.intensity = 0;
-    this.monitor(false); this.sound.setMasterVolume(this.prefs.volume);
-    this.player.battery = this.state.battery;
+    void this.sound.unlock().catch(() => {});
+    this.endingSeq = null;
+    this.lastSpokenDialogueId = saved.activeDialogueId;
+    this.state = { ...saved, started: true };
+    this.lastActBanner = this.state.act;
     this.player.setPose(this.state.playerPos, this.state.playerYaw, this.state.playerPitch);
     this.player.setFlashlightMode(this.state.flashlightMode);
-    this.world.setEvidenceBoxOpened(this.state.evidenceBoxUnlocked);
-    for (const tape of Object.values(TAPES)) this.world.setItemCollected(tape.id, this.state.collectedTapes.includes(tape.id));
-    this.world.setExitDoorOpenProgress(this.state.ending === 'true_zero_phase' ? 1 : 0);
-    this.world.updatePowerVisuals(this.state.circuits, getTotalPowerKw(this.state.circuits), 2);
-    this.updateUv(false); this.ui.reset();
-    this.history.length = 0;
-    this.checkpoint = this.state.elapsedSec; this.lastFrame = performance.now(); this.lastPick = -Infinity;
-    this.exchange(this.state.ending === 'none' ? 'none' : 'ending');
-    if (this.state.ending === 'none') this.lockPointer();
-    this.save();
-  }
-
-  private save() { if (this.state.started) saveGameState(this.state); }
-  private commit(next: GameState) {
-    if (next === this.state) return false;
-    this.state = next; this.save(); return true;
-  }
-  private configure(prefs: Partial<Settings>) {
-    this.prefs = { ...this.prefs, ...prefs };
-    this.player.sensitivity = this.prefs.sensitivity;
-    this.sound.setMasterVolume(this.prefs.volume); this.sound.setMuted(this.prefs.muted);
-    try { localStorage.setItem(SETTINGS_KEY, JSON.stringify(this.prefs)); } catch { /* Settings still apply for this session. */ }
-  }
-  private free() { return this.ui.current === 'none' && this.state.started && !this.film && !this.blackoutUntil && this.state.ending === 'none'; }
-  private showDragLookHint = () => {
-    if (this.dragLookHintShown || this.disposed || !this.free() || this.player.isLocked()) return;
-    this.dragLookHintShown = true;
-    this.ui.toast('按住鼠标左键拖动，即可转动记录仪视角。', 'amber');
-  };
-  private lockPointer() {
-    if (!this.free()) return;
-    void this.sound.unlock().catch(() => this.ui.toast('音频未启动，再次点击画面可恢复监听。', 'amber'));
-    void this.player.requestPointerLock().catch(this.showDragLookHint);
-  }
-
-  private exchange(view: OverlayType, item?: InspectionId) {
-    this.target = null; this.lastPick = this.lastRender = -Infinity;
-    this.ui.show(view, item);
-    this.player.setEnabled(view === 'none' && !this.film && !this.blackoutUntil);
-    if (view !== 'inspect') this.sound.playUvHum(view === 'none' && this.state.flashlightMode === 'uv' && this.state.battery > 0);
-  }
-  private openBoard() {
-    if (this.ui.current === 'inspect' && this.history.at(-1)?.view === 'evidence_board') {
-      this.closeOverlay(); return;
-    }
-    if (this.ui.current !== 'none') this.history.push({ view: this.ui.current, item: this.ui.inspected });
-    this.exchange('evidence_board');
-  }
-  private closeOverlay() {
-    if (this.film || this.blackoutUntil) return;
-    const dest = this.history.pop() ?? { view: 'none' };
-    this.exchange(dest.view, dest.item);
-    if (dest.view === 'none') this.lockPointer();
-  }
-  private pointerChange = () => {
-    if (!this.player.isLocked() && this.free()) {
-      this.nativeEscapeAt = performance.now(); this.exchange('pause'); this.save();
-    }
-  };
-  private visibility = () => {
-    this.lastFrame = performance.now();
-    const now = this.lastFrame / 1000;
-    if (document.hidden) this.hiddenAt = now;
-    else if (this.hiddenAt) {
-      const away = now - this.hiddenAt;
-      if (this.film) this.film.start += away;
-      if (this.blackoutUntil) this.blackoutUntil += away;
-      this.hiddenAt = 0;
-    }
-    if (document.hidden && this.state.started) {
-      if (this.free()) this.exchange('pause');
-      this.save();
-    }
-  };
-  private keyDown = (e: KeyboardEvent) => {
-    if (e.isComposing || !this.state.started) return;
-    if (this.film || this.blackoutUntil) { e.preventDefault(); return; }
-    const view = this.ui.current;
-    if (view === 'ending' || view === 'title' || e.metaKey || e.altKey) return;
-    if (e.code === 'Escape') {
-      e.preventDefault(); if (e.repeat || performance.now() - this.nativeEscapeAt < 160) return;
-      if (view === 'none') { this.exchange('pause'); this.save(); } else this.closeOverlay();
-      return;
-    }
-    const editing = e.target instanceof HTMLElement && e.target.matches('input:not([type=range]),select,textarea,[contenteditable=true]');
-    if (e.code === 'Tab' && !e.shiftKey && (!editing || view === 'evidence_board')) {
-      e.preventDefault(); if (e.repeat) return;
-      if (view === 'evidence_board') this.closeOverlay();
-      else this.openBoard();
-      return;
-    }
-    if (editing || e.ctrlKey && view !== 'none' || e.repeat) return;
-    if (view !== 'none') { if (this.ui.handleKey(e.key)) e.preventDefault(); return; }
-    if (e.code === 'KeyE') { e.preventDefault(); this.interact(); }
-    if (e.code === 'KeyF' || e.code === 'KeyU') {
-      e.preventDefault();
-      const mode = e.code === 'KeyF' ? 'white' : 'uv';
-      this.player.setFlashlightMode(this.player.flashlightMode === mode ? 'off' : mode);
-      this.state.flashlightMode = this.player.flashlightMode;
-      this.sound.playFlashlightClick(); this.sound.playUvHum(this.player.flashlightMode === 'uv' && this.player.battery > 0);
-    }
-  };
-
-  private inspect(id: InspectionId) {
-    if (id in DOCUMENTS) {
-      const doc = DOCUMENTS[id as DocumentId];
-      if (this.commit(discoverDocument(this.state, doc.id))) this.ui.toast('已发现物证：' + doc.title);
-      if (!this.state.discoveredDocuments.includes(doc.id)) return;
-    } else if (id in TAPES) {
-      const tape = TAPES[id as TapeId];
-      if (this.commit(collectTape(this.state, tape.id))) {
-        this.world.setItemCollected(tape.id, true); this.ui.toast('已收存录音：' + tape.label);
-      }
-      if (!this.state.collectedTapes.includes(tape.id)) return;
-    }
-    if (this.ui.current === 'evidence_board') this.history.push({ view: 'evidence_board' });
-    this.sound.playPaperRustle(); this.exchange('inspect', id);
-  }
-  private scan(id: DocumentId) {
-    if (!this.commit(uvScanDocument(this.state, id))) return;
-    const message = id === 'ITEM-BADGE' ? '紫外荧光显影：发现隐藏编号 4927'
-      : id === 'DOC-06' ? '紫外荧光显影：铜环标定刻线已归档' : '紫外荧光显影：校验笔迹已归档';
-    this.ui.toast(message, 'violet');
-  }
-  private updateUv(active: boolean) {
-    const lit = active && this.player.flashlightMode === 'uv' && this.player.battery > 0;
-    for (const { id, pos, inks } of this.uvItems) {
-      this.offset.copy(pos).sub(this.camera.position);
-      const distance = this.offset.length();
-      const inBeam = lit && DOCUMENTS[id].roomId === this.state.currentRoom && distance < 2.65
-        && this.offset.normalize().dot(this.direction) > Math.cos(.22);
-      for (const ink of inks) ink.emissiveIntensity = inBeam ? 2.3 : 0;
-      if (inBeam && !this.state.uvScannedDocuments.includes(id)) this.scan(id);
-    }
-  }
-  private decode(id: TapeId, filter: TapeFilterState) {
-    if (this.commit(applyTapeDecode(this.state, id, filter))) this.ui.toast('检验完成：' + id + ' 誊录已加入证据板');
-  }
-  private monitor(active: boolean) {
-    this.scopeMonitor = active; const osc = this.state.oscilloscope;
-    this.sound.setOscilloscopePreview(active, osc.frequencyHz, osc.phaseDeg, osc.harmonicRatio, osc.residualPercent);
-  }
-  private compare(a: EvidenceId, b: EvidenceId) {
-    const before = this.state.solvedContradictions;
-    if (this.commit(tryLinkContradiction(this.state, a, b))) {
-      const link = CONTRADICTIONS.find(c => !before.includes(c.id) && this.state.solvedContradictions.includes(c.id))!;
-      this.sound.playTerminalKey(); return '矛盾成立。' + link.conclusion;
-    }
-    const known = CONTRADICTIONS.find(c => before.includes(c.id) && [a, b].includes(c.evidenceA) && [a, b].includes(c.evidenceB));
-    return known ? '已归档。' + known.conclusion : '两份物证尚不能相互印证。可替换一个比对槽继续核查。';
-  }
-  private pick() {
-    const hit = this.player.getTargetedInteractable(this.world.interactables);
-    if (!hit) return null;
-    return hit.def.roomId === this.state.currentRoom || hit.def.kind === 'door' ? hit.def : null;
-  }
-  private interact() {
-    const def = this.pick(); if (!def) return;
-    switch (def.kind) {
-      case 'document': case 'badge': case 'tape': this.inspect((def.targetId ?? def.id) as InspectionId); break;
-      case 'breaker_panel': this.exchange('breaker'); break;
-      case 'terminal': case 'oscilloscope': case 'tape_deck': case 'evidence_box': this.exchange(def.kind); break;
-      case 'whiteboard': this.inspect('whiteboard'); break;
-      case 'exit_door': this.exit(); break;
-      case 'door':
-        if (this.state.circuits.CHAMBER_LOCK) { this.sound.playDoorUnlock(); this.ui.toast('气密锁已释放，可进入观察廊。'); }
-        else { this.sound.playDoorLocked(); this.ui.toast('气密锁无供电。请在配电井合上 ' + CIRCUITS.CHAMBER_LOCK.code + '。', 'amber'); }
-        break;
-      case 'transducer_ring': this.enterRing(); break;
-    }
-  }
-
-  private submit(form: ForensicSubmission) {
-    this.sound.playTerminalKey(); this.commit(submitForensicProtocol(this.state, form));
-    if (this.state.ending === 'bad_protocol_zero') this.beginFilm('bad_protocol_zero');
-    else if (this.state.protocolVerified) { this.sound.playKeypadBeep(); this.ui.toast('撤离协议已核验通过'); }
-    else { this.sound.playKeypadBeep(false); this.ui.toast('协议复核失败 · 再次错误将永久封站', 'red'); }
-  }
-  private exit() {
-    const result = triggerExitAirlock(this.state);
-    if (!canOpenExitAirlock(this.state)) { this.sound.playDoorLocked(); this.ui.toast(result.reason, 'amber'); return; }
-    this.commit(result.state); this.beginFilm('true_zero_phase');
-  }
-  private enterRing() {
-    if (this.state.currentRoom !== 'ANE-05' || !this.state.circuits.CHAMBER_LOCK || this.state.oscilloscope.mode !== 'constructive') {
-      this.ui.toast('环内拾音器待机。铜轨上的细微振动延伸至总控台。'); return;
-    }
-    // Operating the ring from its outer rail takes one step over the brass rim.
-    const pos = this.player.getPose().pos, ring = TRANSDUCER_RING;
-    const dx = pos[0] - ring.x, dz = pos[2] - ring.z, distance = Math.hypot(dx, dz);
-    if (distance >= ring.radius) {
-      pos[0] = ring.x + dx / distance * (ring.radius - .12); pos[2] = ring.z + dz / distance * (ring.radius - .12);
-      this.player.setPose(pos, this.state.playerYaw, this.state.playerPitch);
-      this.state.playerPos = pos;
-    }
-    if (this.commit(triggerSecretEnding(this.state))) this.beginFilm('secret_echo_10');
-  }
-
-  private beginFilm(ending: Ending) {
-    this.history.length = 0;
-    this.film = { ending, start: performance.now() / 1000, stage: -1 };
-    this.exchange('none'); this.player.setFlashlightMode('off'); this.sound.playUvHum(false); this.updateUv(false);
-    this.root.dataset.sequence = ending; this.filmCaption.hidden = false;
-    this.filmCaption.textContent = {
-      true_zero_phase: 'EXIT-00　/　均压阀开启',
-      bad_protocol_zero: 'PROTOCOL 0　/　隔离序列执行中',
-      secret_echo_10: 'CAM-04　/　2001-11-14　23:17:00',
-    }[ending];
-    if (ending === 'true_zero_phase') { this.world.setExitDoorOpenProgress(0); this.sound.playBlastDoorOpen(); }
-    if (ending === 'bad_protocol_zero') {
-      this.filmLight.color.setHex(0xda3828);
-      this.filmLight.position.copy(this.camera.position); this.filmLight.position.y = 2.5;
-      this.sound.playAnomalyCue({ type: 'tape_click', id: 'rewind', roomId: 'CR-01', timestampMs: 0, intensity: 1 }, this.camera.position);
-    }
-  }
-
-  private advanceFilm(now: number, dt: number) {
-    const film = this.film!;
-    const age = now - film.start, duration = film.ending === 'true_zero_phase' ? 3.2 : 2.8;
-    const t = clamp(age / duration, 0, 1), ease = t * t * (3 - 2 * t);
-    const s = this.state;
-    if (film.ending === 'true_zero_phase') {
-      this.world.setExitDoorOpenProgress(ease);
-      this.offset.set(14.65, 1.57, .08);
-      this.camera.position.lerp(this.offset, 1 - Math.exp(-dt * 3.2));
-      this.lookCamera(17.8, 1.37, -.05, dt * 4);
-      this.sound.updateAmbience(s.circuits, 0, 'cancelled', dt);
-    } else if (film.ending === 'bad_protocol_zero') {
-      const stage = Math.min(CUT_ORDER.length - 1, Math.floor(age / .43));
-      while (film.stage < stage) {
-        const feed = CUT_ORDER[++film.stage];
-        if (this.state.circuits[feed]) this.state = toggleCircuit(this.state, feed);
-        if (film.stage % 2 === 0) this.sound.playAlarmPulse();
-        this.sound.playBreakerSwitch(true);
-      }
-      this.filmLight.intensity = 5 + 11 * Math.sin(age * 6) ** 2;
-      this.renderer.toneMappingExposure = 1.05 - ease * .64;
-      this.sound.updateAmbience(this.state.circuits, 95, 'idle', dt);
+    this.syncWorldFromState();
+    if (this.state.ending !== 'none') {
+      this.openOverlay('ending');
     } else {
-      const stage = Math.min(3, Math.floor(age / .65));
-      if (stage !== film.stage) {
-        film.stage = stage;
-        const osc = s.oscilloscope;
-        this.sound.setOscilloscopePreview(true, osc.frequencyHz * [.75, 1, 1.25, 1.5][stage], osc.phaseDeg, osc.harmonicRatio, 200);
-      }
-      this.lookCamera(TRANSDUCER_RING.x, 1.45, TRANSDUCER_RING.z, dt * 3);
-      this.camera.rotateZ(Math.sin(age * 20) * .012 * ease);
-      this.sound.updateAmbience(s.circuits, 65 + ease * 35, 'constructive', dt);
-    }
-    this.sound.setMasterVolume(this.prefs.volume * (1 - THREE.MathUtils.smoothstep(t, .79, 1)));
-    this.shutter.style.opacity = String(THREE.MathUtils.smoothstep(t, .88, 1) * .88);
-    if (t >= 1) {
-      this.film = undefined; this.monitor(false); this.sound.setMasterVolume(0);
-      this.filmCaption.hidden = true; this.shutter.style.opacity = '0';
-      this.exchange('ending'); this.save();
+      this.openOverlay('none');
+      this.ui.toast('已读取上次夜班存档。', 'green');
+      void this.player.requestPointerLock().catch(() => {});
     }
   }
 
-  private lookCamera(x: number, y: number, z: number, speed: number) {
-    this.look.position.copy(this.camera.position);
-    // Mirror the target because Object3D's forward axis is opposite the camera's.
-    this.offset.set(x, y, z).sub(this.look.position).negate().add(this.look.position);
-    this.look.lookAt(this.offset);
-    this.camera.quaternion.slerp(this.look.quaternion, 1 - Math.exp(-speed));
+  private resumeGameplay(): void {
+    this.openOverlay('none');
+    void this.player.requestPointerLock().catch(() => {});
   }
 
-  private onAnomaly(event: AnomalyEvent) {
-    this.sound.playAnomalyCue(event, this.camera.position);
-    if (event.type === 'breaker_trip') {
-      this.sound.playAlarmPulse(); this.ui.toast('电路过载：配电井跳闸', 'red'); this.save();
+  private openOverlay(overlay: OverlayType): void {
+    this.ui.show(overlay, this.state);
+    this.player.setEnabled(overlay === 'none' && this.state.started && !this.endingSeq && this.state.ending === 'none');
+    if (overlay === 'none') {
+      this.maybeTriggerDialogueAudio();
     }
-    if (event.type !== 'sensory_breach') return;
-    this.history.length = 0;
-    this.blackoutUntil = performance.now() / 1000 + 1.6;
-    this.prepareRecoveryFrame = true;
-    this.root.dataset.sequence = 'blackout'; this.shutter.style.opacity = '1';
-    // Preserve an existing pointer lock through the signal loss.
-    this.ui.show('none'); this.target = null;
-    this.player.setPose(this.state.playerPos, this.state.playerYaw, this.state.playerPitch);
-    this.sound.playUvHum(false); this.updateUv(false);
-    this.ui.toast('声学过载：记录仪信号中断 1.6 秒，备用电源重启', 'amber'); this.save();
   }
 
-  private stepStation(dt: number, now: number) {
-    const motion = this.player.update(dt, this.state.threat.level);
+  private closeOverlay(): void {
+    this.openOverlay('none');
+  }
+
+  private openInspect(target: InspectTarget, returnToBoard = false): void {
+    this.sound.playPaperRustle();
+    this.ui.show('inspect', this.state, { inspectTarget: target, returnToBoard });
+    this.player.setEnabled(false);
+  }
+
+  private syncWorldFromState(): void {
+    this.world.setDormLockerOpened(this.state.dormLockerUnlocked);
+    this.world.setArchiveCabinetOpened(this.state.archiveCabinetUnlocked);
+    this.world.setSecretStashOpened(this.state.secretStashOpened);
+    this.world.setBulkheadChoice(this.state.bulkheadChoice);
+    this.world.setExitWheelMounted(this.state.wheelMountedOnExit);
+    for (const id of ['TAPE-WANG', 'TAPE-2001'] as TapeId[]) {
+      this.world.setItemCollected(id, this.state.collectedTapes.includes(id));
+    }
+    for (const id of ['ITEM-ARC-KEY', 'ITEM-WHEEL-MAIN', 'ITEM-WHEEL-BACKUP'] as KeyItemId[]) {
+      this.world.setItemCollected(id, this.state.keyItems.includes(id));
+    }
+  }
+
+  private persist(): void {
     const pose = this.player.getPose();
-    if (this.state.battery > 0 && this.player.battery === 0) this.sound.playUvHum(false);
-    this.state.currentRoom = this.world.getRoomAt(pose.pos[0], pose.pos[2]);
-    this.state.playerYaw = pose.yaw; this.state.playerPitch = pose.pitch; this.state.battery = this.player.battery;
-    this.direction.copy(motion.forward);
-    const active = this.ui.current === 'none';
-    this.updateUv(active);
-    const result = stepThreatDirector(this.state, {
-      isMoving: active && motion.isMoving, isCrouching: active && motion.isCrouching,
-      isSprinting: active && motion.isSprinting, flashlightMode: this.player.flashlightMode,
-      lookingAtObservationGlass: this.world.isLookingAtObservationGlass(pose.pos, motion.forward),
-      oscilloscopeActiveUncalibrated: this.ui.current === 'oscilloscope' && this.state.circuits.CTRL_CORE && this.state.oscilloscope.mode === 'idle',
-      playerPos: pose.pos, playerForward: motion.forward,
-    }, dt);
-    this.state = tickOscilloscopeCapacitor(result.state, dt);
-    if (motion.stepped && active) this.sound.playFootstep(motion.surface, motion.isCrouching);
-    for (const event of result.events) this.onAnomaly(event);
-    if (active && !this.blackoutUntil && now - this.lastPick >= .05) { this.target = this.pick(); this.lastPick = now; }
-    if (active && !this.blackoutUntil && this.state.oscilloscope.mode === 'constructive' && this.world.isInsideTransducerRing(pose.pos)) {
-      if (this.commit(triggerSecretEnding(this.state))) this.beginFilm('secret_echo_10');
-    }
-    this.sound.updateAmbience(this.state.circuits, this.state.threat.level, this.state.oscilloscope.mode, dt);
-    if (this.state.elapsedSec - this.checkpoint >= 5) { this.checkpoint = this.state.elapsedSec; this.save(); }
-  }
-
-  private frame = (ms: number) => {
-    if (this.disposed) return;
-    const now = ms / 1000, dt = Math.max(0, (ms - this.lastFrame) / 1000);
-    this.lastFrame = ms;
-    if (!document.hidden) {
-      const view = this.ui.current;
-      if (view === 'title') {
-        this.titleTime += Math.min(dt, .1);
-        const drift = Math.sin(this.titleTime * .105);
-        this.camera.position.set(-3.02 + drift * .32, 1.69 + drift * .045, .05 + Math.cos(this.titleTime * .09) * .22);
-        this.camera.lookAt(-.64 + drift * .23, 1.42, -3.5);
-      } else if (this.film) this.advanceFilm(now, dt);
-      else if (this.blackoutUntil) {
-        if (now >= this.blackoutUntil) {
-          this.blackoutUntil = 0; this.lastRender = now;
-          this.root.removeAttribute('data-sequence'); this.shutter.style.opacity = '0';
-          this.player.setEnabled(true); this.sound.playUvHum(this.player.flashlightMode === 'uv' && this.player.battery > 0);
-          this.showDragLookHint();
-        }
-      } else if (view !== 'pause' && view !== 'ending') this.stepStation(dt, now);
-      this.camera.getWorldDirection(this.direction);
-      this.listenerUp.copy(UP).applyQuaternion(this.camera.quaternion);
-      this.sound.updateListener(this.camera.position, this.direction, this.listenerUp);
-      const s = this.state;
-      // Workstation canvases keep the display refresh rate. The mostly covered
-      // bunker can redraw less often while its instruments and relays stay live.
-      const interval = this.ui.current === 'none' ? 0 : this.ui.current === 'title' ? 1 / 30
-        : this.ui.current === 'ending' || this.ui.current === 'pause' ? 1 : 1 / 12;
-      // Expose the recovery room once behind the closed shutter. Opening the
-      // shutter can then meet the recorder deadline even on a cold GPU cache.
-      const recoveryFrame = this.blackoutUntil > 0 && this.prepareRecoveryFrame && now >= this.blackoutUntil - 1.5;
-      if (recoveryFrame || (!this.blackoutUntil && now > this.lastRender && now - this.lastRender >= interval)) {
-        this.prepareRecoveryFrame = false;
-        const step = Number.isFinite(this.lastRender) ? now - this.lastRender : .1;
-        this.lastRender = now;
-        this.world.updatePowerVisuals(s.circuits, getTotalPowerKw(s.circuits), step);
-        this.world.updateOscilloscopeScreen(s.oscilloscope, s.circuits.CTRL_CORE, now);
-        this.world.updateAnomalies(s.threat, this.camera.position, this.direction, step);
-        // The cooling bay's hardwired backup fixture survives an ordinary breaker trip.
-        if (s.ending === 'bad_protocol_zero' && (this.film?.stage ?? CUT_ORDER.length) >= 2)
-          for (const lamp of this.backupLights) lamp.intensity = 0;
-        this.renderer.render(this.scene, this.camera);
-        this.sensor.update(s.threat, s.ending, now);
-      }
-      this.ui.update(s, this.target, now);
-    }
-    this.frameId = requestAnimationFrame(this.frame);
-  };
-
-  private resize = () => {
-    const width = this.root.clientWidth || window.innerWidth, height = this.root.clientHeight || window.innerHeight;
-    this.renderer.setSize(width, height, false); this.camera.aspect = width / Math.max(1, height);
-    this.camera.updateProjectionMatrix(); this.sensor.resize(); this.lastRender = -Infinity;
-  };
-  private installDebug() {
-    const app = this;
-    const debug: DebugReader = {
-      get currentRoom() { return app.state.currentRoom; }, get overlay() { return app.ui.current; },
-      get state() { return structuredClone(app.state); }, snapshot: () => structuredClone(app.state),
+    this.state = {
+      ...this.state,
+      playerPos: [pose.pos[0], pose.pos[1], pose.pos[2]],
+      playerYaw: pose.yaw,
+      playerPitch: pose.pitch,
+      flashlightMode: this.player.flashlightMode,
+      battery: this.player.battery,
     };
-    // QA navigation is opt-in. The regular hook only exposes detached snapshots.
-    if (new URLSearchParams(location.search).has('qa')) {
-      debug.teleport = (pos, yaw = 0, pitch = 0) => {
-        if (!app.state.started || app.film || app.state.ending !== 'none' || !pos.every(Number.isFinite)) return;
-        app.player.setPose(pos, yaw, pitch); app.state.playerPos = [...pos]; app.state.playerYaw = yaw; app.state.playerPitch = pitch;
-        app.state.currentRoom = app.world.getRoomAt(pos[0], pos[2]); app.lastPick = -Infinity;
-      };
-      debug.openOverlay = (view, item) => {
-        if (!app.state.started || app.film || app.state.ending !== 'none') return;
-        if (view === 'inspect') { if (item) app.inspect(item); return; }
-        if (view === 'evidence_board') { if (app.ui.current !== view) app.openBoard(); return; }
-        if (view !== 'ending' && view !== 'title') { app.history.length = 0; app.exchange(view); }
-      };
-    }
-    Object.defineProperty(window, '__SUB07_DEBUG__', { value: Object.freeze(debug), configurable: true });
+    saveGameState(this.state);
+    this.ui.setHasSave(true);
+    this.lastSaveAt = this.state.elapsedSec;
   }
 
-  dispose() {
+  private checkActBannerAndDialogue(): void {
+    if (this.state.act > this.lastActBanner) {
+      this.lastActBanner = this.state.act;
+      this.ui.showActBanner(this.state.act);
+    }
+    if (this.ui.current === 'none') {
+      this.maybeTriggerDialogueAudio();
+    }
+  }
+
+  private maybeTriggerDialogueAudio(): void {
+    const id = this.state.activeDialogueId;
+    if (!id || id === this.lastSpokenDialogueId) return;
+    const node = DIALOGUES[id];
+    if (!node) return;
+    this.lastSpokenDialogueId = id;
+    if (node.channel !== 'narration') {
+      this.sound.playIntercomStart(node.channel);
+    }
+    if (node.speaker === 'CHEN' || node.speaker === 'SHEN') {
+      this.sound.speakOptionalTts(node.lines.join(' '), node.speaker);
+    }
+  }
+
+  private handleInteract(): void {
+    if (!this.target) return;
+    const def = this.target.def;
+    switch (def.kind) {
+      case 'document': {
+        const docId = (def.targetId ?? def.id) as DocumentId;
+        const prevCount = this.state.discoveredEvidence.length;
+        this.state = discoverDocument(this.state, docId);
+        if (this.state.discoveredEvidence.length > prevCount) {
+          this.ui.toast(`已收存物证：${DOCUMENTS[docId].title}`, 'amber');
+          this.persist();
+        }
+        this.openInspect(docId, false);
+        break;
+      }
+      case 'tape': {
+        const tapeId = (def.targetId ?? def.id) as TapeId;
+        this.state = collectTape(this.state, tapeId);
+        this.world.setItemCollected(tapeId, true);
+        this.ui.toast(`已拾取磁带：${TAPES[tapeId].label}（前往档案室磁带机听辨）`, 'amber');
+        this.persist();
+        this.openInspect(tapeId, false);
+        break;
+      }
+      case 'key_item': {
+        const itemId = (def.targetId ?? def.id) as KeyItemId;
+        this.state = collectKeyItem(this.state, itemId);
+        this.world.setItemCollected(itemId, true);
+        if (itemId === 'ITEM-ARC-KEY') {
+          this.sound.playDoorUnlock();
+          this.ui.toast('已取得：档案室物证柜钥匙。', 'green');
+        } else {
+          this.sound.playWheelMount();
+          this.ui.toast('已取得：地表气密主闸液压手轮！', 'green');
+          this.openInspect('wheel', false);
+        }
+        this.persist();
+        break;
+      }
+      case 'blood_trail': {
+        if (this.state.flashlightMode === 'uv' || this.state.horror.bloodTrailDiscovered) {
+          this.state = discoverBloodTrail(this.state);
+          this.ui.toast('365nm 紫外显影：两道新鲜拖曳血痕一路拐进了隔离室！', 'uv');
+          this.persist();
+        } else {
+          this.ui.toast('水泥地面有反复擦拭过的暗色拖痕——按 [U] 切到 365nm 紫外灯照照看。', 'amber');
+        }
+        break;
+      }
+      case 'intercom_chen': {
+        if (this.state.horror.blackoutActive) {
+          this.ui.toast('全站断电中，北阁广播一片死寂——他已经亲自下到走廊了！', 'crimson');
+          return;
+        }
+        const targetNode =
+          this.state.act >= 4
+            ? 'ACT4_FINAL_STANDOFF_CHEN'
+            : this.state.discoveredEvidence.includes('CLUE-ZHOU-DEAD')
+              ? 'ACT2_CHEN_PUMP_CALL'
+              : 'ACT1_CHEN_INTRO';
+        const next = startDialogue(this.state, targetNode);
+        if (next === this.state) {
+          this.sound.playIntercomStart('pa_intercom');
+          this.ui.toast('喇叭里只有微弱电流声，北阁那边暂时没有搭话。', 'default');
+        } else {
+          this.state = next;
+          this.lastSpokenDialogueId = null;
+          this.maybeTriggerDialogueAudio();
+        }
+        break;
+      }
+      case 'intercom_shen': {
+        if (this.state.horror.blackoutActive) {
+          this.ui.toast('暗道听筒没有信号——先躲过走廊里的人！', 'crimson');
+          return;
+        }
+        const targetNode = this.state.act >= 4 && this.state.seenDialogues.includes('ACT3_SHEN_HANDSET')
+          ? 'ACT4_FINAL_STANDOFF_SHEN'
+          : 'ACT3_SHEN_HANDSET';
+        const next = startDialogue(this.state, targetNode);
+        if (next === this.state) {
+          this.sound.playIntercomStart('duct_handset');
+          this.ui.toast('门后传来极轻的敲击声。等你查清真相撑过断电，她才会接听内线。', 'default');
+        } else {
+          this.state = next;
+          this.lastSpokenDialogueId = null;
+          this.maybeTriggerDialogueAudio();
+        }
+        break;
+      }
+      case 'cctv_desk': {
+        if (!isZonePowered(this.state, 'ZONE_CORRIDOR')) {
+          this.ui.toast('监视器黑屏，主廊与总控电源已断开。', 'amber');
+        } else {
+          this.ui.toast('三路监控正拍着主廊、宿舍与隔离室。总控顶角的红灯一直亮着——有人在上面同步看你。', 'amber');
+        }
+        break;
+      }
+      case 'breaker_panel': {
+        this.openOverlay('breaker');
+        break;
+      }
+      case 'tape_deck': {
+        this.openOverlay('tape_deck');
+        break;
+      }
+      case 'dorm_locker': {
+        if (this.state.dormLockerUnlocked) {
+          this.ui.toast('衣柜已开，里面放着周海未寄出的家书。', 'default');
+        } else {
+          this.openOverlay('dorm_locker');
+        }
+        break;
+      }
+      case 'archive_cabinet': {
+        if (this.state.archiveCabinetUnlocked) {
+          this.ui.toast('物证柜已开，里面放着 2001 年监控拍立得老照片。', 'default');
+        } else {
+          this.openOverlay('archive_cabinet');
+        }
+        break;
+      }
+      case 'secret_stash': {
+        if (this.state.secretStashOpened) {
+          this.ui.toast('暗格里藏着的总账与备用手轮已经取出。', 'default');
+        } else if (!this.state.discoveredEvidence.includes('CLUE-SCRATCH-STASH')) {
+          this.ui.toast('这块北墙水泥板有点松动，但你还不确定里面藏着什么——或许隔离室里留着线索。', 'amber');
+        } else {
+          this.state = tryOpenSecretStash(this.state);
+          this.syncWorldFromState();
+          this.sound.playDoorUnlock();
+          this.ui.toast('推开松动水泥板：取出《全员收款总账》与王磊藏匿的【备用液压手轮】！', 'green');
+          this.persist();
+          this.openInspect('DOC-LEDGER', false);
+        }
+        break;
+      }
+      case 'bulkhead_control': {
+        this.openOverlay('bulkhead_control');
+        break;
+      }
+      case 'door': {
+        if (def.requiresZone && !isZonePowered(this.state, def.requiresZone)) {
+          this.sound.playDoorLocked();
+          const z = POWER_ZONES[def.requiresZone];
+          this.ui.toast(`电磁门已锁死：先去旧泵房配电柜合上【第${z.code}路 · ${z.name}】。`, 'amber');
+        } else {
+          this.sound.playDoorUnlock();
+          this.ui.toast('气密铁门已通电解锁，可直接通行。', 'green');
+        }
+        break;
+      }
+      case 'exit_door': {
+        this.handleExitDoorInteract();
+        break;
+      }
+    }
+  }
+
+  private handleExitDoorInteract(): void {
+    if (this.state.horror.blackoutActive) {
+      this.sound.playDoorLocked();
+      this.ui.toast('全站断电！先活过走廊里的巡查再想办法撤离！', 'crimson');
+      return;
+    }
+    const hasWheel =
+      this.state.keyItems.includes('ITEM-WHEEL-MAIN') || this.state.keyItems.includes('ITEM-WHEEL-BACKUP');
+    if (!this.state.wheelMountedOnExit) {
+      if (!hasWheel) {
+        this.sound.playDoorLocked();
+        this.ui.toast('出口的手动液压手轮被人卸走了！必须先找回手轮。', 'crimson');
+        return;
+      }
+      this.state = mountExitWheel(this.state);
+      this.world.setExitWheelMounted(true);
+      this.sound.playWheelMount();
+      this.ui.toast('已将铸铁液压手轮装回 EXIT-00 阀轴！', 'green');
+      this.persist();
+    }
+    if (!isZonePowered(this.state, 'ZONE_EXIT_VALVE')) {
+      this.sound.playDoorLocked();
+      this.ui.toast('主闸液压泵未通电：先去配电井合上【第四路 · 地表主闸】。', 'amber');
+      return;
+    }
+    if (this.state.bulkheadChoice === 'none') {
+      this.sound.playDoorLocked();
+      this.ui.toast('主闸连锁未解除：必须先前往 DUCT-07 防爆隔断总阀做出抉择。', 'amber');
+      return;
+    }
+    const next = attemptExitEscape(this.state);
+    if (next.ending !== 'none') {
+      this.state = next;
+      this.persist();
+      this.beginEndingSequence(next.ending);
+    }
+  }
+
+  private handleInspectBack(docId: DocumentId): void {
+    const prev = this.state.discoveredEvidence.length;
+    this.state = inspectDocumentBack(this.state, docId);
+    if (this.state.discoveredEvidence.length > prev) {
+      this.ui.toast('翻看背面发现关键隐情，已记入案件卷宗！', 'crimson');
+      this.persist();
+    }
+    this.ui.refresh(this.state);
+  }
+
+  private handleInspectUvReveal(docId: DocumentId): void {
+    const prev = this.state.uvScannedDocuments.length;
+    this.state = uvScanDocument(this.state, docId);
+    if (this.state.uvScannedDocuments.length > prev) {
+      this.ui.toast('365nm 紫外荧光显影成功！隐藏字迹已记入卷宗。', 'uv');
+      this.persist();
+    }
+    this.ui.refresh(this.state);
+  }
+
+  private handleToggleZone(zoneId: PowerZoneId): void {
+    this.state = togglePowerZone(this.state, zoneId);
+    this.sound.playBreakerSwitch(true);
+    if (isPowerOverloaded(this.state.zones)) {
+      this.sound.playAlarmPulse();
+      this.ui.toast('警告：合闸超过 2 路，老柴油机将在 5 秒后跳闸全黑！', 'crimson');
+    }
+    this.persist();
+    this.ui.refresh(this.state);
+  }
+
+  private handleStartTape(tapeId: TapeId, mode: TapePlaybackMode): void {
+    this.sound.startTapePlayback(TAPES[tapeId], mode);
+    this.checkTapeDecode(tapeId, mode);
+  }
+
+  private handleUpdateTapeMode(tapeId: TapeId, mode: TapePlaybackMode): void {
+    this.sound.updateTapeMode(mode);
+    this.checkTapeDecode(tapeId, mode);
+  }
+
+  private checkTapeDecode(tapeId: TapeId, mode: TapePlaybackMode): void {
+    const wasDecoded = this.state.decodedTapes.includes(tapeId);
+    const wasBlackout = this.state.horror.act3Triggered;
+    const next = applyTapeDecode(this.state, tapeId, mode);
+    if (next === this.state) return;
+    this.state = next;
+    this.persist();
+    if (!wasDecoded) {
+      this.ui.toast(`录音原话已还原：${TAPES[tapeId].label}`, 'crimson');
+    }
+    if (!wasBlackout && this.state.horror.act3Triggered) {
+      // Dramatic Act 3 Blackout Climax! Close tape deck so player faces the sudden darkness & Chen Mo's unmasking!
+      this.sound.stopTapePlayback();
+      this.openOverlay('none');
+      this.checkActBannerAndDialogue();
+      this.ui.toast('全站突然断电！熄掉手电 [F]，蹲下 [C] 躲进侧室暗处！', 'crimson');
+    } else {
+      this.ui.refresh(this.state);
+    }
+  }
+
+  private handleUnlockDormLocker(code: string): boolean {
+    const next = tryUnlockDormLocker(this.state, code);
+    if (next === this.state) {
+      this.sound.playKeypadBeep(false);
+      this.ui.toast('拨轮密码不对。再核对一下周海铺位牌和挂历。', 'amber');
+      return false;
+    }
+    this.state = next;
+    this.syncWorldFromState();
+    this.sound.playDoorUnlock();
+    this.ui.toast('衣柜已打开！取得「档案室物证柜钥匙」，柜内留有周海家书。', 'green');
+    this.persist();
+    return true;
+  }
+
+  private handleUnlockArchiveCabinet(code?: string): boolean {
+    const next = tryUnlockArchiveCabinet(this.state, code);
+    if (next === this.state) {
+      this.sound.playKeypadBeep(false);
+      this.ui.toast('密码错误。可用衣柜钥匙或帽衬里的四位编号开锁。', 'amber');
+      return false;
+    }
+    this.state = next;
+    this.syncWorldFromState();
+    this.sound.playDoorUnlock();
+    this.ui.toast('监控物证柜已打开！里面放着 2001 年拍立得老照片。', 'green');
+    this.persist();
+    return true;
+  }
+
+  private handleChooseBulkhead(choice: BulkheadChoice): void {
+    const next = chooseBulkheadSeal(this.state, choice);
+    if (next === this.state) return;
+    this.state = next;
+    this.syncWorldFromState();
+    this.sound.playBulkheadSeal();
+    this.lastSpokenDialogueId = null;
+    this.persist();
+    this.maybeTriggerDialogueAudio();
+  }
+
+  private handleChooseDialogue(choiceId: string): void {
+    const res = chooseDialogueOption(this.state, choiceId);
+    this.state = res.state;
+    if (res.angerBurst) {
+      this.sound.playAlarmPulse();
+    }
+    if (!this.state.activeDialogueId) {
+      this.sound.playIntercomEnd();
+      this.lastSpokenDialogueId = null;
+    } else {
+      this.lastSpokenDialogueId = null;
+      this.maybeTriggerDialogueAudio();
+    }
+    if (res.triggeredBlackout) {
+      this.ui.toast('陈默拉断了全站总闸！立刻关手电 [F] 蹲伏 [C] 躲进侧室！', 'crimson');
+    }
+    this.checkActBannerAndDialogue();
+    this.persist();
+  }
+
+  private handleLinkContradiction(a: EvidenceId, b: EvidenceId): { matched: boolean; title?: string } {
+    const prevCount = this.state.solvedContradictions.length;
+    const next = tryLinkContradiction(this.state, a, b);
+    if (next.solvedContradictions.length > prevCount) {
+      this.state = next;
+      const solvedId = next.solvedContradictions[next.solvedContradictions.length - 1];
+      const spec = CONTRADICTIONS.find((c) => c.id === solvedId);
+      this.sound.playKeypadBeep(true);
+      this.ui.toast(`破绽已戳穿：${spec?.title ?? solvedId}`, 'crimson');
+      this.persist();
+      return { matched: true, title: spec?.title };
+    }
+    this.sound.playKeypadBeep(false);
+    this.ui.toast('这两条线索之间没有直接矛盾，换一组再比对。', 'amber');
+    return { matched: false };
+  }
+
+  private beginEndingSequence(ending: Exclude<EndingType, 'none'>): void {
+    this.endingSeq = { ending, elapsedSec: 0, durationSec: ending === 'bad_killed_underground' ? 1.8 : 3.2 };
+    this.player.setEnabled(false);
+    this.player.exitPointerLock();
+    if (ending === 'true_dawn_escape' || ending === 'secret_seal_both') {
+      this.sound.playBlastDoorOpen();
+      this.ui.toast('气密主闸正在缓缓打开……', 'green');
+    } else if (ending === 'bad_freed_killer') {
+      this.sound.playHorrorEvent({ id: 'end-hiss', type: 'sedative_hiss', roomId: 'COR-02', intensity: 1, timestampMs: 0 }, this.camera.position);
+      this.ui.toast('身后铁闸突然反锁——头顶通风口涌出刺鼻白雾！', 'crimson');
+    } else {
+      this.ui.toast('记录仪重重砸落在水泥地上……', 'crimson');
+    }
+  }
+
+  private tick = (nowMs: number): void => {
     if (this.disposed) return;
-    this.disposed = true; this.save(); cancelAnimationFrame(this.frameId); this.listeners.abort();
-    this.ui.dispose(); this.player.dispose(); this.sound.dispose(); this.sensor.dispose(); this.world.dispose();
-    this.filmLight.dispose(); this.scene.clear(); this.renderer.dispose(); this.renderer.domElement.remove();
-    this.shutter.remove(); this.filmCaption.remove(); this.root.removeAttribute('data-sequence');
-    Reflect.deleteProperty(window, '__SUB07_DEBUG__');
+    const dt = Math.min(0.1, Math.max(0, (nowMs - this.lastFrameMs) / 1000));
+    this.lastFrameMs = nowMs;
+    const nowSec = nowMs / 1000;
+
+    if (!this.state.started || this.ui.current === 'title') {
+      // Atmospheric slow breathing camera inside CR-01 looking toward ISO-06 glass & CCTV desk
+      const sway = Math.sin(nowSec * 0.28);
+      this.camera.position.set(-0.6 + sway * 0.85, 1.58 + Math.sin(nowSec * 0.6) * 0.03, 2.35);
+      this.camera.lookAt(0.1 + sway * 0.35, 1.48, -5.2);
+      this.world.updatePowerVisuals(this.state.zones, false, false, dt);
+      this.world.updateHorrorVisuals(this.state.horror, this.camera.position, new THREE.Vector3(0, 0, -1), 'off', dt, nowSec);
+      this.renderer.render(this.scene, this.camera);
+      this.bodycam.update(this.state.horror, 'none', nowSec);
+      return;
+    }
+
+    if (this.endingSeq) {
+      this.endingSeq.elapsedSec += dt;
+      const p = Math.min(1, this.endingSeq.elapsedSec / this.endingSeq.durationSec);
+      if (this.endingSeq.ending === 'true_dawn_escape' || this.endingSeq.ending === 'secret_seal_both') {
+        this.world.setExitDoorOpenProgress(p);
+      }
+      this.world.updatePowerVisuals(this.state.zones, this.endingSeq.ending === 'bad_killed_underground', false, dt);
+      this.world.updateHorrorVisuals(this.state.horror, this.camera.position, new THREE.Vector3(1, 0, 0), this.state.flashlightMode, dt, nowSec);
+      this.renderer.render(this.scene, this.camera);
+      this.bodycam.update(this.state.horror, this.endingSeq.ending, nowSec);
+      if (p >= 1) {
+        this.endingSeq = null;
+        this.openOverlay('ending');
+      }
+      return;
+    }
+
+    // Active exploration & horror simulation
+    const motion = this.player.update(
+      dt,
+      this.world.colliders,
+      this.state.horror.dread,
+      this.state.horror.injuries,
+      this.state.horror.heartbeatIntensity,
+    );
+
+    if (motion.stepped) {
+      this.sound.playFootstep(motion.surface, motion.isCrouching);
+    }
+
+    const roomId = this.world.getRoomAt(motion.position.x, motion.position.z);
+    const lookingGlass = this.world.isLookingAtObservationGlass(motion.position, motion.forward);
+    const hiding = this.world.isPlayerInHidingSpot(motion.position, roomId, motion.isCrouching);
+
+    if (this.ui.current === 'none' && this.state.ending === 'none') {
+      const prevInjuries = this.state.horror.injuries;
+      const result = stepHorrorDirector(
+        this.state,
+        {
+          isMoving: motion.isMoving,
+          isSprinting: motion.isSprinting,
+          isCrouching: motion.isCrouching,
+          flashlightMode: this.player.flashlightMode,
+          roomId,
+          playerPos: motion.position,
+          playerForward: motion.forward,
+          lookingAtObservationGlass: lookingGlass,
+          inHidingSpot: hiding,
+        },
+        dt,
+      );
+      this.state = {
+        ...result.state,
+        battery: this.player.battery,
+      };
+
+      // Sync knockback position if stalker just grabbed & injured player
+      if (this.state.horror.injuries > prevInjuries) {
+        const pose = this.player.getPose();
+        this.player.setPose(this.state.playerPos, pose.yaw, pose.pitch);
+        if (this.state.ending === 'bad_killed_underground') {
+          this.persist();
+          this.beginEndingSequence('bad_killed_underground');
+        } else {
+          this.ui.toast('你被陈默抓伤了！镜片开裂——立刻熄灯蹲伏躲进侧室，再被抓到就完了！', 'crimson');
+        }
+      }
+
+      for (const ev of result.events) {
+        this.sound.playHorrorEvent(ev, motion.position);
+        if (ev.type === 'exit_slam') {
+          this.ui.toast('东头气密主闸在身后轰然反锁！', 'crimson');
+        } else if (ev.type === 'slot_note_slide') {
+          this.ui.toast('头顶铁管敲响三声——北侧焊门缝下推出了一张带血折纸！', 'amber');
+        } else if (ev.type === 'blackout_end') {
+          this.ui.toast('北阁检修梯重新合上了，主廊应急照明恢复。', 'green');
+          this.persist();
+        }
+      }
+
+      this.checkActBannerAndDialogue();
+      this.target = this.player.getTargetedInteractable(this.world.interactables, 2.8);
+
+      // Auto-discover blood trail if aiming UV flashlight directly at it
+      if (
+        this.target?.def.kind === 'blood_trail' &&
+        this.player.flashlightMode === 'uv' &&
+        !this.state.horror.bloodTrailDiscovered
+      ) {
+        this.state = discoverBloodTrail(this.state);
+        this.ui.toast('365nm 紫外光下浮现两道新鲜拖曳血痕，直通隔离室！', 'uv');
+        this.persist();
+      }
+
+      if (this.state.elapsedSec - this.lastSaveAt >= 10) {
+        this.persist();
+      }
+    } else {
+      this.target = null;
+    }
+
+    this.sound.updateListener(motion.position, motion.forward, this.camera.up);
+    this.sound.updateAmbience(this.state.zones, this.state.horror, dt);
+    this.world.updatePowerVisuals(
+      this.state.zones,
+      this.state.horror.blackoutActive,
+      isPowerOverloaded(this.state.zones),
+      dt,
+    );
+    this.world.updateHorrorVisuals(
+      this.state.horror,
+      motion.position,
+      motion.forward,
+      this.player.flashlightMode,
+      dt,
+      nowSec,
+    );
+
+    this.renderer.render(this.scene, this.camera);
+    this.bodycam.update(this.state.horror, this.state.ending, nowSec);
+    this.ui.updateHud(this.state, this.target?.def ?? null, motion.isCrouching);
+  };
+
+  dispose(): void {
+    this.disposed = true;
+    this.renderer.setAnimationLoop(null);
+    this.listeners.abort();
+    this.ui.dispose();
+    this.player.dispose();
+    this.sound.dispose();
+    this.bodycam.dispose();
+    this.world.dispose();
+    this.renderer.dispose();
+    this.renderer.domElement.remove();
   }
 }

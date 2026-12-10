@@ -1,460 +1,305 @@
 import * as THREE from 'three';
-import type { EndingType, ThreatState } from '../types';
+import type { EndingType, HorrorState } from '../types';
 
 export function configureRealisticRenderer(renderer: THREE.WebGLRenderer, scene: THREE.Scene): void {
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.05;
+  renderer.toneMappingExposure = 1.02;
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFSoftShadowMap;
-  scene.background = new THREE.Color(0x101719);
-  scene.fog = new THREE.FogExp2(0x151d1f, .034);
+  scene.background = new THREE.Color(0x070a0b);
+  scene.fog = new THREE.FogExp2(0x0a0e10, 0.048);
 }
 
-const TAU = Math.PI * 2;
-const CARRIER_HZ = 42.5;
-const GRAIN_TILE = 128;
-const ATLAS_SIZE = 4 * GRAIN_TILE;
-const smoothstep = THREE.MathUtils.smoothstep;
-const primaries = ['#f00', '#0f0', '#00f'] as const;
-
-function surface(width = 1, height = 1): CanvasRenderingContext2D {
-  const canvas = document.createElement('canvas');
-  canvas.width = width;
-  canvas.height = height;
-  return canvas.getContext('2d')!;
-}
-
-function grainAtlas(): CanvasPattern {
-  const atlas = surface(ATLAS_SIZE, ATLAS_SIZE);
-  const pixels = atlas.createImageData(ATLAS_SIZE, ATLAS_SIZE);
-  const data = pixels.data;
-  // Sixteen independent readouts. Chroma is shared by a 2x2 sensor cell,
-  // while each photosite has its own roughly triangular luma noise.
-  for (let y = 0; y < ATLAS_SIZE; y += 2) {
-    for (let x = 0; x < ATLAS_SIZE; x += 2) {
-      const chroma = (Math.random() + Math.random() - 1) * 34;
-      for (let row = 0; row < 2; row++) {
-        let i = ((y + row) * ATLAS_SIZE + x) * 4;
-        for (let col = 0; col < 2; col++, i += 4) {
-          const luma = Math.random() + Math.random() - 1;
-          const value = luma > 0 ? 152 + luma * 40 : 24;
-          data[i] = value - 12 - chroma * .4;
-          data[i + 1] = value + 10 + chroma * .65;
-          data[i + 2] = value + 16 + chroma;
-          data[i + 3] = 1 + Math.abs(luma) * (luma > 0 ? 24 : 13);
-        }
-      }
-    }
-  }
-  atlas.putImageData(pixels, 0, 0);
-  return atlas.createPattern(atlas.canvas, 'repeat')!;
-}
-
-function scanPattern(): CanvasPattern {
-  const field = surface(1, 4);
-  field.fillStyle = 'rgba(2,6,7,.85)';
-  field.fillRect(0, 0, 1, 1);
-  field.fillStyle = 'rgba(148,163,151,.20)';
-  field.fillRect(0, 2, 1, 1);
-  return field.createPattern(field.canvas, 'repeat')!;
-}
-
-// Fixed positions on the cover glass, in fractions of the visible aperture.
-const dustSpots = [
-  [.035, .094, 1.4], [.082, .046, .8], [.139, .026, 1.05], [.918, .039, 1.1],
-  [.966, .12, 1.6], [.978, .184, .75], [.046, .863, 1.25], [.083, .966, 1.7],
-  [.179, .977, .85], [.866, .963, .9], [.941, .931, 1.35], [.973, .842, .8],
-] as const;
-
-/** Call update after the scene render so signal tears can sample the current exposure. */
+/**
+ * Cinema-grade 2004 low-light bodycam optical & physiological feedback pipeline.
+ * Drives zero-GC low-light CMOS chroma grain, natural lens vignette, blackout strobe bleed,
+ * adrenaline heartbeat edge pulse, injury hairline lens crack, and 4 tailored ending film treatments.
+ */
 export class BodycamOverlay {
   readonly canvas: HTMLCanvasElement;
   private readonly ctx: CanvasRenderingContext2D;
-  private readonly noise = grainAtlas();
-  private readonly scans = scanPattern();
-  private readonly lens = surface(0, 0).canvas;
-  private readonly rim = surface();
-  private readonly dust = surface();
-  private dustBounds = new Path2D();
-  private readonly daylight: CanvasGradient;
-  private readonly collapse: CanvasGradient;
-
-  // One bounded copy of the rendered exposure feeds all of the optical passes.
-  // Keeping it also lets the tape head hold a real frame when the echo locks.
-  private readonly frame = surface();
-  private readonly channels = surface();
-  private readonly split = surface();
-  private readonly tape = surface();
+  private readonly grainTiles: HTMLCanvasElement[] = [];
+  private readonly lensMask = document.createElement('canvas');
+  private readonly crackMask = document.createElement('canvas');
   private readonly created: boolean;
   private readonly source?: HTMLCanvasElement;
   private readonly resizeObserver: ResizeObserver;
-  private readonly reducedMotion = window.matchMedia?.('(prefers-reduced-motion: reduce)');
-  private lastFrame = -Infinity;
+  private width = 1;
+  private height = 1;
+  private grainFrame = 0;
+  private lastGrainSwitch = 0;
   private lastEnding: EndingType = 'none';
-  private endingStart = 0;
-  private held = false;
-  private meter = 0;
-  private iris = 0;
+  private endingStartSec = 0;
+  private crackDrawnFor = '';
   private disposed = false;
 
   constructor(host: HTMLElement = document.body, source?: HTMLCanvasElement) {
     this.created = !(host instanceof HTMLCanvasElement);
     this.canvas = host instanceof HTMLCanvasElement ? host : document.createElement('canvas');
-    this.source = source ?? Array.from((this.created ? host : host.parentElement)?.querySelectorAll('canvas') ?? [])
-      .find(c => c !== this.canvas);
+    this.source = source;
     if (this.created) host.appendChild(this.canvas);
     this.canvas.classList.add('bodycam-overlay');
     Object.assign(this.canvas.style, {
-      position: 'fixed', inset: '0', width: '100%', height: '100%', pointerEvents: 'none',
+      position: 'fixed',
+      inset: '0',
+      width: '100%',
+      height: '100%',
+      pointerEvents: 'none',
+      zIndex: '2',
     });
     this.canvas.setAttribute('aria-hidden', 'true');
     this.ctx = this.canvas.getContext('2d')!;
 
-    this.daylight = this.ctx.createRadialGradient(.55, .43, .025, .55, .43, .72);
-    this.daylight.addColorStop(0, '#fff0ce');
-    this.daylight.addColorStop(.38, 'rgba(220,234,233,.78)');
-    this.daylight.addColorStop(.76, 'rgba(148,196,224,.39)');
-    this.daylight.addColorStop(1, 'rgba(134,181,213,0)');
-    this.collapse = this.ctx.createRadialGradient(0, 0, .12, 0, 0, .69);
-    this.collapse.addColorStop(0, 'rgba(17,4,4,0)');
-    this.collapse.addColorStop(.48, 'rgba(18,5,5,.16)');
-    this.collapse.addColorStop(.82, 'rgba(10,3,4,.63)');
-    this.collapse.addColorStop(1, 'rgba(6,2,3,.86)');
-
-    this.resizeObserver = new ResizeObserver(() => this.resize());
-    this.resizeObserver.observe(this.canvas);
+    this.buildGrainAtlas();
     this.resize();
+    this.resizeObserver = new ResizeObserver(() => this.resize());
+    this.resizeObserver.observe(this.created ? host : this.canvas);
+  }
+
+  private buildGrainAtlas(): void {
+    // 4 pre-baked tileable low-light CMOS noise tiles (blue-green shadow chroma speckle, zero per-frame allocation)
+    let seed = 20041114;
+    const rand = () => {
+      seed = (seed * 1664525 + 1013904223) >>> 0;
+      return seed / 4294967296;
+    };
+    const size = 160;
+    for (let t = 0; t < 4; t++) {
+      const tile = document.createElement('canvas');
+      tile.width = size;
+      tile.height = size;
+      const g = tile.getContext('2d')!;
+      const img = g.createImageData(size, size);
+      const d = img.data;
+      for (let i = 0; i < d.length; i += 4) {
+        const luma = (rand() + rand() - 1) * 44;
+        const chroma = (rand() - 0.5) * 20;
+        d[i] = Math.max(0, Math.min(255, 118 + luma - chroma * 0.45));
+        d[i + 1] = Math.max(0, Math.min(255, 124 + luma + chroma * 0.35));
+        d[i + 2] = Math.max(0, Math.min(255, 128 + luma + chroma * 0.6));
+        d[i + 3] = Math.floor(24 + Math.abs(luma) * 0.9);
+      }
+      g.putImageData(img, 0, 0);
+      this.grainTiles.push(tile);
+    }
   }
 
   resize(): void {
     if (this.disposed) return;
-    const cssWidth = this.canvas.clientWidth || window.innerWidth;
-    const cssHeight = this.canvas.clientHeight || window.innerHeight;
-    const scale = Math.min(1, 1050 / Math.max(cssWidth, cssHeight, 1));
-    const w = Math.max(1, Math.round(cssWidth * scale));
-    const h = Math.max(1, Math.round(cssHeight * scale));
-    if (w === this.lens.width && h === this.lens.height && this.canvas.width === w && this.canvas.height === h) return;
-    this.canvas.width = this.lens.width = w;
-    this.canvas.height = this.lens.height = h;
-    const g = this.lens.getContext('2d')!;
-    g.setTransform(w, 0, 0, h, 0, 0);
-    const vignette = g.createRadialGradient(.5, .485, .20, .5, .485, .72);
-    vignette.addColorStop(0, 'rgba(5,9,10,0)');
-    vignette.addColorStop(.50, 'rgba(5,9,10,.025)');
-    vignette.addColorStop(.80, 'rgba(4,8,9,.135)');
-    vignette.addColorStop(1, 'rgba(3,6,7,.33)');
-    g.fillStyle = vignette;
-    g.fillRect(0, 0, 1, 1);
-    g.resetTransform();
-
-    // These masks only need the resolution of the sampled optical image.
-    const sampleScale = Math.min(1, 512 / Math.max(w, h));
-    const sw = Math.max(1, Math.round(w * sampleScale));
-    const sh = Math.max(1, Math.round(h * sampleScale));
-    this.rim.canvas.width = this.dust.canvas.width = sw;
-    this.rim.canvas.height = this.dust.canvas.height = sh;
-    const rim = this.rim;
-    rim.setTransform(sw, 0, 0, sh, 0, 0);
-    for (let axis = 0; axis < 2; axis++) {
-      const edge = rim.createLinearGradient(0, 0, 1 - axis, axis);
-      edge.addColorStop(0, '#86b2ae');
-      edge.addColorStop(.045, 'rgba(134,178,174,.35)');
-      edge.addColorStop(.10, 'rgba(143,182,166,0)');
-      edge.addColorStop(.90, 'rgba(143,182,166,0)');
-      edge.addColorStop(.955, 'rgba(171,139,115,.35)');
-      edge.addColorStop(1, '#ab8b73');
-      rim.fillStyle = edge;
-      rim.fillRect(0, 0, 1, 1);
-    }
-    this.dust.setTransform(sw / w, 0, 0, sh / h, 0, 0);
-    this.dustBounds = new Path2D();
-    for (const [u, v, size] of dustSpots) {
-      const x = u * w, y = v * h, r = size * Math.max(.65, Math.min(w, h) / 440);
-      // A dust shadow gains contrast against a bright doorway. The displaced
-      // catchlight is dodged against the local scene exposure in drawFringe.
-      g.fillStyle = 'rgba(26,22,17,.10)';
-      g.beginPath();
-      g.ellipse(x, y, r * .78, r * .50, -.4, 0, TAU);
-      g.fill();
-      const glint = this.dust.createRadialGradient(x - r * .3, y - r * .4, 0, x, y, r * 1.65);
-      glint.addColorStop(0, 'rgba(244,230,194,.74)');
-      glint.addColorStop(.38, 'rgba(224,217,184,.37)');
-      glint.addColorStop(1, 'rgba(200,201,178,0)');
-      this.dust.fillStyle = glint;
-      this.dust.fillRect(x - 2 * r, y - 2 * r, 4 * r, 4 * r);
-      this.dustBounds.rect((x - 2 * r) / w, (y - 2 * r) / h, 4 * r / w, 4 * r / h);
-    }
+    const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
+    const w = Math.max(1, Math.floor((this.canvas.clientWidth || window.innerWidth) * dpr));
+    const h = Math.max(1, Math.floor((this.canvas.clientHeight || window.innerHeight) * dpr));
+    if (w === this.width && h === this.height) return;
+    this.width = w;
+    this.height = h;
+    this.canvas.width = w;
+    this.canvas.height = h;
+    this.bakeLensMask(w, h);
+    this.crackDrawnFor = '';
   }
 
-  private capture(source: HTMLCanvasElement, hold: boolean): void {
-    const w = this.rim.canvas.width, h = this.rim.canvas.height;
-    const f = this.frame, p = this.channels;
-    if (p.canvas.width !== w || p.canvas.height !== h * 3) {
-      f.canvas.width = this.split.canvas.width = p.canvas.width = w;
-      f.canvas.height = this.split.canvas.height = h;
-      p.canvas.height = h * 3;
+  private bakeLensMask(w: number, h: number): void {
+    this.lensMask.width = w;
+    this.lensMask.height = h;
+    const g = this.lensMask.getContext('2d')!;
+    g.clearRect(0, 0, w, h);
+
+    // Natural bodycam optical corner vignetting
+    const cx = w * 0.5;
+    const cy = h * 0.5;
+    const outerR = Math.hypot(cx, cy) * 1.04;
+    const vig = g.createRadialGradient(cx, cy, Math.min(w, h) * 0.28, cx, cy, outerR);
+    vig.addColorStop(0, 'rgba(0,0,0,0)');
+    vig.addColorStop(0.62, 'rgba(3,5,6,0.16)');
+    vig.addColorStop(0.86, 'rgba(2,4,5,0.52)');
+    vig.addColorStop(1, 'rgba(1,2,3,0.82)');
+    g.fillStyle = vig;
+    g.fillRect(0, 0, w, h);
+
+    // Subtle scanline micro-grid (2004 bodycam CMOS readout)
+    g.fillStyle = 'rgba(0, 0, 0, 0.09)';
+    for (let y = 0; y < h; y += 3) {
+      g.fillRect(0, y, w, 1);
     }
-    f.globalCompositeOperation = 'copy';
-    f.drawImage(source, 0, 0, w, h);
-    if (hold) {
-      const tape = this.tape;
-      tape.canvas.width = w;
-      tape.canvas.height = h;
-      tape.drawImage(f.canvas, 0, 0);
-      tape.globalCompositeOperation = 'saturation';
-      tape.globalAlpha = .66;
-      tape.fillStyle = '#888';
-      tape.fillRect(0, 0, w, h);
-      tape.globalCompositeOperation = 'source-atop';
-      tape.globalAlpha = .065;
-      tape.fillStyle = '#b6a584';
-      tape.fillRect(0, 0, w, h);
-      tape.globalAlpha = 1;
-      tape.globalCompositeOperation = 'destination-in';
-      tape.drawImage(f.canvas, 0, 0);
-    }
-    // Keep the three colour planes in one strip. Registration and tearing can
-    // then use different offsets without any pixel reads or CSS filter changes.
-    p.globalCompositeOperation = 'source-over';
-    p.fillStyle = '#000';
-    p.fillRect(0, 0, w, 3 * h);
-    for (let channel = 0; channel < 3; channel++) {
-      p.globalCompositeOperation = 'source-over';
-      p.drawImage(f.canvas, 0, channel * h);
-      p.globalCompositeOperation = 'multiply';
-      p.fillStyle = primaries[channel];
-      p.fillRect(0, channel * h, w, h);
-    }
-    this.held = hold;
+
+    // Subtle edge chromatic dark fringe
+    g.strokeStyle = 'rgba(72, 118, 128, 0.08)';
+    g.lineWidth = Math.max(2, w * 0.006);
+    g.strokeRect(0, 0, w, h);
   }
 
-  private splitChannels(y: number, rows: number, radialScale: number, shear: number): void {
-    const g = this.split, w = g.canvas.width, h = g.canvas.height;
-    g.clearRect(0, y, w, rows);
-    g.globalCompositeOperation = 'lighter';
-    for (let channel = 0; channel < 3; channel++) {
-      const scale = (2 - channel) * radialScale;
-      const x = (1 - channel) * shear - w * scale / 2;
-      g.drawImage(this.channels.canvas, 0, channel * h + y, w, rows,
-        x, y - rows * scale / 2, w * (1 + scale), rows * (1 + scale));
-    }
-    g.globalCompositeOperation = 'destination-in';
-    g.drawImage(this.frame.canvas, 0, y, w, rows, 0, y, w, rows);
-  }
+  private bakeCrackMask(w: number, h: number): void {
+    const key = `${w}x${h}`;
+    if (this.crackDrawnFor === key) return;
+    this.crackDrawnFor = key;
+    this.crackMask.width = w;
+    this.crackMask.height = h;
+    const g = this.crackMask.getContext('2d')!;
+    g.clearRect(0, 0, w, h);
 
-  private drawFringe(w: number, h: number, incident: number, opacity: number): void {
-    const g = this.split, sw = g.canvas.width, sh = g.canvas.height;
-    this.splitChannels(0, sh, .0025, 0);
+    // Hairline shattered glass impact on upper-right bodycam lens when injured by stalker
+    const ox = w * 0.87;
+    const oy = h * 0.16;
+    const rays = [
+      [-0.22, 0.14],
+      [-0.14, 0.28],
+      [-0.31, 0.02],
+      [-0.08, 0.36],
+      [0.11, 0.19],
+      [-0.18, -0.11],
+      [-0.04, -0.16],
+    ];
     g.save();
-    g.setTransform(sw, 0, 0, sh, 0, 0);
-    g.clip(this.dustBounds);
-    g.globalCompositeOperation = 'color-dodge';
-    g.globalAlpha = .48 + .45 * incident;
-    g.drawImage(this.dust.canvas, 0, 0, 1, 1);
+    g.lineCap = 'round';
+    for (const [dx, dy] of rays) {
+      const mx = ox + dx * w * 0.48 + dy * w * 0.05;
+      const my = oy + dy * h * 0.52 - dx * h * 0.04;
+      const ex = ox + dx * w;
+      const ey = oy + dy * h;
+      g.strokeStyle = 'rgba(10, 4, 4, 0.65)';
+      g.lineWidth = 2.4;
+      g.beginPath();
+      g.moveTo(ox, oy);
+      g.lineTo(mx, my);
+      g.lineTo(ex, ey);
+      g.stroke();
+
+      g.strokeStyle = 'rgba(235, 224, 215, 0.42)';
+      g.lineWidth = 0.9;
+      g.beginPath();
+      g.moveTo(ox + 1, oy + 1);
+      g.lineTo(mx + 1, my + 0.6);
+      g.lineTo(ex + 0.8, ey + 0.8);
+      g.stroke();
+    }
+    // Subtle dried blood smear near impact edge
+    const bleed = g.createRadialGradient(ox, oy, 2, ox, oy, Math.min(w, h) * 0.26);
+    bleed.addColorStop(0, 'rgba(116, 16, 14, 0.52)');
+    bleed.addColorStop(0.5, 'rgba(92, 12, 10, 0.18)');
+    bleed.addColorStop(1, 'rgba(92, 12, 10, 0)');
+    g.fillStyle = bleed;
+    g.fillRect(0, 0, w, h);
     g.restore();
-    g.globalCompositeOperation = 'destination-in';
-    g.drawImage(this.rim.canvas, 0, 0, sw, sh);
-    this.ctx.globalAlpha = .46 * opacity;
-    this.ctx.drawImage(g.canvas, 0, 0, w, h);
   }
 
-  private drawInterference(time: number, gain: number, hasFrame: boolean): void {
-    const g = this.ctx, w = this.canvas.width, h = this.canvas.height;
-    const src = this.frame.canvas;
-    const travel = time * .23;
-    const pulse = .5 + .5 * Math.sin(time * 3.7);
-    for (let i = 0; i < 2; i++) {
-      const band = Math.max(1, Math.round(h * (.004 + (.009 + i * .004) * gain)));
-      const y = Math.floor(THREE.MathUtils.euclideanModulo(travel + i * .47, 1) * (h - band));
-      const shift = Math.sin(time * 11 + i * 2.2) * Math.min(2.8, w * .003) * gain;
-      g.globalAlpha = .52 * gain;
-      if (hasFrame) {
-        g.drawImage(src, 0, y * src.height / h, src.width, band * src.height / h, shift, y, w, band);
-      } else {
-        g.setTransform(1, 0, 0, 1, shift, 0);
-        g.fillStyle = this.noise;
-        g.fillRect(-shift, y, w, band);
-        g.resetTransform();
-      }
-      g.globalAlpha = gain * (.032 + .029 * pulse);
-      g.fillStyle = '#99b4a9';
-      g.fillRect(0, y, w, band);
+  update(horror: Pick<HorrorState, 'cmosGlitch' | 'dread' | 'heartbeatIntensity' | 'blackoutActive' | 'injuries'>, ending: EndingType, nowSec: number): void {
+    if (this.disposed) return;
+    const g = this.ctx;
+    const w = this.width;
+    const h = this.height;
+    g.clearRect(0, 0, w, h);
+
+    if (ending !== this.lastEnding) {
+      this.lastEnding = ending;
+      this.endingStartSec = nowSec;
     }
 
-    // A short field slip exposes alternate lines of the misregistered colour.
-    const burst = gain * smoothstep(Math.sin(time * 8.1 + .8 * Math.sin(time * 2)), .82 - .18 * gain, 1);
-    if (burst > 0) {
-      const fieldHeight = hasFrame ? src.height : h;
-      const band = Math.max(1, Math.round(fieldHeight * (.006 + .012 * gain)));
-      const y = Math.floor((.50 + .43 * Math.sin(time * 2.4)) * (fieldHeight - band));
-      const screenY = Math.floor(y * h / fieldHeight);
-      const rows = Math.max(2, Math.round(band * h / fieldHeight));
-      if (hasFrame) {
-        this.splitChannels(y, band, 0, Math.min(2.4, src.width * .004) * gain);
-        g.globalAlpha = burst * .70;
-        g.drawImage(this.split.canvas, 0, y, src.width, band, 0, screenY, w, rows);
-      } else {
-        g.globalAlpha = .10 * burst;
-        g.fillStyle = '#ac6767';
-        g.fillRect(w * .07, screenY, w * .81, 1);
-        g.fillStyle = '#73a5ac';
-        g.fillRect(w * .09, screenY + 1, w * .81, 1);
-      }
-      g.globalAlpha = .24 * burst;
-      g.fillStyle = this.scans;
-      g.fillRect(0, screenY, w, rows);
-    }
-    g.globalAlpha = gain * (.012 + .036 * pulse);
-    g.drawImage(this.rim.canvas, 0, 0, w, h);
-  }
+    // 1. Base optical vignette + subtle CMOS scanlines
+    g.drawImage(this.lensMask, 0, 0);
 
-  private drawEcho(age: number, echo: number, archive: number, hasFrame: boolean): void {
-    const g = this.ctx, w = this.canvas.width, h = this.canvas.height, src = this.frame.canvas;
-    if (archive > 0) {
-      if (hasFrame) {
-        g.globalAlpha = archive;
-        g.drawImage(this.tape.canvas, 0, 0, w, h);
-      } else {
-        g.globalAlpha = .065 * archive;
-        g.fillStyle = '#b6a584';
+    // 2. Low-light sensor grain (refreshes at ~24fps film cadence for authentic bodycam feel)
+    if (nowSec - this.lastGrainSwitch > 0.042) {
+      this.lastGrainSwitch = nowSec;
+      this.grainFrame = (this.grainFrame + 1) % this.grainTiles.length;
+    }
+    const tile = this.grainTiles[this.grainFrame];
+    if (tile) {
+      const grainAlpha = Math.min(0.45, 0.11 + horror.dread * 0.0018 + horror.cmosGlitch * 0.22 + (horror.blackoutActive ? 0.08 : 0));
+      g.save();
+      g.globalAlpha = grainAlpha;
+      const ox = -Math.floor(((nowSec * 37) % 1) * tile.width);
+      const oy = -Math.floor(((nowSec * 29) % 1) * tile.height);
+      for (let y = oy; y < h; y += tile.height) {
+        for (let x = ox; x < w; x += tile.width) {
+          g.drawImage(tile, x, y);
+        }
+      }
+      g.restore();
+    }
+
+    // 3. Adrenaline heartbeat & dread periphery darkening
+    const beat = Math.max(0, horror.heartbeatIntensity);
+    if (beat > 0.08 || horror.injuries > 0) {
+      const pulse = Math.pow(Math.max(0, Math.sin(nowSec * (4.4 + beat * 4.2))), 4);
+      const redAlpha = Math.min(0.55, beat * 0.22 * (0.4 + 0.6 * pulse) + (horror.injuries > 0 ? 0.16 + 0.1 * pulse : 0));
+      const edge = g.createRadialGradient(w * 0.5, h * 0.5, Math.min(w, h) * 0.3, w * 0.5, h * 0.5, Math.hypot(w, h) * 0.54);
+      edge.addColorStop(0, 'rgba(0,0,0,0)');
+      edge.addColorStop(0.68, `rgba(92, 12, 10, ${(redAlpha * 0.35).toFixed(3)})`);
+      edge.addColorStop(1, `rgba(128, 16, 14, ${redAlpha.toFixed(3)})`);
+      g.fillStyle = edge;
+      g.fillRect(0, 0, w, h);
+    }
+
+    // 4. Blackout emergency strobe perimeter tint
+    if (horror.blackoutActive) {
+      const strobe = Math.pow(Math.max(0, Math.sin(nowSec * 3.1)), 6);
+      if (strobe > 0.05) {
+        g.fillStyle = `rgba(150, 22, 18, ${(strobe * 0.12).toFixed(3)})`;
         g.fillRect(0, 0, w, h);
       }
     }
-    const wave = echo * (1 - archive);
-    if (wave > 0) {
-      // Rolling readout samples a different carrier phase on each row. Only
-      // horizontal position oscillates at 42.5 Hz, with the station's 3:2 partial.
-      const phase = TAU * CARRIER_HZ * age;
-      const step = Math.max(1, Math.ceil(h / 32));
-      g.globalAlpha = (hasFrame ? .57 : .33) * wave;
-      g.fillStyle = this.noise;
-      for (let y = 0; y < h; y += step) {
-        const rows = Math.min(step, h - y);
-        const p = phase + TAU * 2 * (y + rows * .5) / h;
-        const shift = (Math.sin(p + Math.PI / 3) + .30 * Math.sin(1.5 * p + Math.PI / 3))
-          * Math.min(2.2, w * .0028) * wave;
-        if (hasFrame) {
-          g.drawImage(src, 0, y * src.height / h, src.width, rows * src.height / h, shift, y, w, rows);
-        } else {
-          g.setTransform(1, 0, 0, 1, shift, 0);
-          g.fillRect(-shift, y, w, rows);
+
+    // 5. Hairline cracked bodycam glass when injured
+    if (horror.injuries > 0) {
+      this.bakeCrackMask(w, h);
+      g.save();
+      g.globalAlpha = horror.injuries >= 2 ? 1.0 : 0.85;
+      g.drawImage(this.crackMask, 0, 0);
+      g.restore();
+    }
+
+    // 6. Subtle CMOS interference bands when cmosGlitch > 0.14
+    const glitch = Math.min(1, Math.max(0, horror.cmosGlitch));
+    if (glitch > 0.14) {
+      const bands = Math.ceil(glitch * 5);
+      for (let i = 0; i < bands; i++) {
+        const phase = Math.sin(nowSec * (13 + i * 7.3) + i * 4.1);
+        if (Math.abs(phase) < 0.62) continue;
+        const y = Math.floor(((phase * 0.5 + 0.5) * h) % h);
+        const bh = Math.max(2, Math.floor((3 + glitch * 16) * (0.4 + 0.6 * Math.abs(Math.cos(nowSec * 19 + i)))));
+        const shift = Math.floor(Math.sin(nowSec * 41 + i * 2.7) * (8 + glitch * 26));
+        if (this.source && this.source.width > 0 && this.source.height > 0) {
+          g.save();
+          g.globalAlpha = Math.min(0.65, 0.22 + glitch * 0.45);
+          g.drawImage(this.source, 0, (y / h) * this.source.height, this.source.width, Math.max(1, (bh / h) * this.source.height), shift, y, w, bh);
+          g.restore();
         }
+        g.fillStyle = i % 2 === 0 ? `rgba(130, 220, 190, ${(glitch * 0.14).toFixed(3)})` : `rgba(210, 74, 58, ${(glitch * 0.16).toFixed(3)})`;
+        g.fillRect(0, y, w, Math.max(1, Math.floor(bh * 0.35)));
       }
-      g.resetTransform();
-    }
-    if (archive > 0) {
-      g.globalAlpha = .19 * archive;
-      g.fillStyle = this.scans;
-      g.fillRect(0, 0, w, h);
-      g.globalAlpha = .13 * archive;
-      const tracking = Math.floor(h * (.944 + .008 * Math.sin(TAU * age / 1.2)));
-      g.fillRect(0, tracking, w, Math.max(2, h * .012));
-    }
-  }
-
-  private drawContainment(progress: number, time: number): void {
-    const g = this.ctx, w = this.canvas.width, h = this.canvas.height;
-    g.globalAlpha = .27 * progress;
-    g.fillStyle = '#410b09';
-    g.fillRect(0, 0, w, h);
-    g.globalAlpha = .48 * progress;
-    g.fillStyle = this.scans;
-    g.fillRect(0, 0, w, h);
-    const lossY = THREE.MathUtils.euclideanModulo(time * .26, 1) * h;
-    g.fillRect(0, lossY, w, Math.max(2, h * .055));
-    const aperture = 1 - .83 * progress;
-    g.setTransform(w, 0, 0, h * aperture, w * .5, h * .5);
-    g.globalAlpha = .9 * progress;
-    g.fillStyle = this.collapse;
-    g.fillRect(-.5, -.5 / aperture, 1, 1 / aperture);
-    g.resetTransform();
-  }
-
-  update(threat: Pick<ThreatState, 'cmosGlitch'>, ending: EndingType = 'none', timeSec = performance.now() / 1000): void {
-    if (this.disposed) return;
-    const restart = timeSec < this.lastFrame || !Number.isFinite(this.lastFrame);
-    const dt = restart ? 0 : Math.min(timeSec - this.lastFrame, 1);
-    if (restart || ending !== this.lastEnding) {
-      this.endingStart = timeSec;
-      this.held = false;
-    }
-    if (restart) this.meter = this.iris = 0;
-    this.lastFrame = timeSec;
-    this.lastEnding = ending;
-
-    const age = timeSec - this.endingStart;
-    const stress = THREE.MathUtils.clamp(threat.cmosGlitch, 0, 1);
-    const daylight = ending === 'true_zero_phase' ? smoothstep(age, 0, 3.2) : 0;
-    const containment = ending === 'bad_protocol_zero' ? smoothstep(age, 0, 2.8) : 0;
-    const echo = ending === 'secret_echo_10' ? smoothstep(age, 0, .80) : 0;
-    const archive = ending === 'secret_echo_10' ? smoothstep(age, 1.45, 2.48) : 0;
-    const clear = ending === 'true_zero_phase' ? smoothstep(age, 0, 1.45) : 0;
-    const gain = (1 - clear) * (1 - archive) * Math.max(smoothstep(stress, .15, 1), .76 * containment, .30 * echo);
-
-    // The electronic meter catches a surge before the mechanical iris settles.
-    const incident = stress * (1 - clear) + daylight - .60 * containment + .25 * echo;
-    this.meter += (incident - this.meter) * (1 - Math.exp(-dt * 8));
-    this.iris += (this.meter - this.iris) * (1 - Math.exp(-dt * (this.meter > this.iris ? 2.4 : 1.15)));
-    const breath = this.meter - this.iris;
-    const g = this.ctx, w = this.canvas.width, h = this.canvas.height;
-    const source = this.source;
-    const live = source && source !== this.canvas && source.width > 0 && source.height > 0;
-    if (!this.held && live) this.capture(source, archive > 0);
-    const hasFrame = this.held || !!live;
-    const motion = this.reducedMotion?.matches ? .25 : 1;
-
-    g.clearRect(0, 0, w, h);
-    if (echo > 0) this.drawEcho(age, echo * motion, archive, hasFrame);
-    if (hasFrame && archive < 1) this.drawFringe(w, h, THREE.MathUtils.clamp(this.meter, 0, 1), 1 - archive);
-    if (gain > 0) this.drawInterference(timeSec, gain * motion, hasFrame);
-    g.globalAlpha = 1 - daylight * .34;
-    g.drawImage(this.lens, 0, 0);
-    if (!hasFrame) {
-      g.globalAlpha = .043;
-      g.drawImage(this.rim.canvas, 0, 0, w, h);
-      g.globalAlpha = .09 + .31 * Math.max(daylight, gain);
-      g.drawImage(this.dust.canvas, 0, 0, w, h);
     }
 
-    // The low four bits select a tile in the 4x4 atlas. Each tour starts at
-    // a different photosite until the tape locks to a repeating pair of fields.
-    const field = archive === 1 ? 37 + (Math.floor(age * 5) & 1) : Math.floor(timeSec * 60);
-    const dx = ((field & 3) * GRAIN_TILE + (field >>> 4) * 17) & (ATLAS_SIZE - 1);
-    const dy = (((field >>> 2) & 3) * GRAIN_TILE + (field >>> 4) * 31) & (ATLAS_SIZE - 1);
-    g.setTransform(1, 0, 0, 1, -dx, -dy);
-    g.globalAlpha = .52 + .34 * gain + .13 * archive - .30 * daylight;
-    g.fillStyle = this.noise;
-    g.fillRect(dx, dy, w, h);
-    g.resetTransform();
-    if (Math.abs(breath) > .001) {
-      g.globalAlpha = Math.min(.032, Math.abs(breath) * .046);
-      g.fillStyle = breath > 0 ? '#c6cec2' : '#091114';
-      g.fillRect(0, 0, w, h);
+    // 7. Tailored cinematic ending visual wash
+    if (ending !== 'none') {
+      const t = Math.min(1, Math.max(0, (nowSec - this.endingStartSec) / 2.6));
+      if (ending === 'true_dawn_escape' || ending === 'secret_seal_both') {
+        // Cool misty dawn daylight breaking through the opened blast door
+        const bloom = g.createRadialGradient(w * 0.5, h * 0.45, 0, w * 0.5, h * 0.5, Math.hypot(w, h) * 0.6);
+        bloom.addColorStop(0, `rgba(214, 232, 240, ${(t * 0.42).toFixed(3)})`);
+        bloom.addColorStop(0.55, `rgba(140, 174, 192, ${(t * 0.22).toFixed(3)})`);
+        bloom.addColorStop(1, `rgba(16, 26, 32, ${(t * 0.35).toFixed(3)})`);
+        g.fillStyle = bloom;
+        g.fillRect(0, 0, w, h);
+      } else if (ending === 'bad_freed_killer') {
+        // White sedative mist creeping upward + heavy eyelid tunnel collapse
+        const mist = g.createLinearGradient(0, h, 0, 0);
+        mist.addColorStop(0, `rgba(204, 214, 210, ${(t * 0.58).toFixed(3)})`);
+        mist.addColorStop(0.6, `rgba(148, 162, 158, ${(t * 0.24).toFixed(3)})`);
+        mist.addColorStop(1, `rgba(10, 12, 14, ${(t * 0.82).toFixed(3)})`);
+        g.fillStyle = mist;
+        g.fillRect(0, 0, w, h);
+      } else if (ending === 'bad_killed_underground') {
+        // Violent dark crimson blackout & signal drop
+        g.fillStyle = `rgba(42, 4, 4, ${(0.25 + t * 0.65).toFixed(3)})`;
+        g.fillRect(0, 0, w, h);
+      }
     }
-    if (daylight > 0) {
-      g.globalAlpha = daylight * (.23 - .095 * daylight);
-      g.setTransform(w, 0, 0, h, 0, 0);
-      g.fillStyle = this.daylight;
-      g.fillRect(0, 0, 1, 1);
-      g.resetTransform();
-    }
-    if (containment > 0) this.drawContainment(containment, age);
-    g.globalAlpha = 1;
   }
 
   dispose(): void {
-    if (this.disposed) return;
     this.disposed = true;
     this.resizeObserver.disconnect();
-    this.ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
-    for (const cache of [
-      this.lens, this.rim.canvas, this.dust.canvas, this.frame.canvas,
-      this.channels.canvas, this.split.canvas, this.tape.canvas,
-    ]) {
-      cache.width = 0;
-      cache.height = 0;
-    }
     if (this.created) this.canvas.remove();
   }
 }

@@ -70,9 +70,8 @@ class DampedAxis {
 }
 
 function floorSurface(x: number, z: number): MovementTelemetry['surface'] {
-  const chamber = x >= -5 && x <= 5 && z >= -11 && z < -4;
   const grate = Math.abs(x - 9.5) <= 2 && Math.abs(z - 6.2) <= 1.6;
-  return chamber || grate ? 'grate' : 'concrete';
+  return grate ? 'grate' : 'concrete';
 }
 
 function makeCone() {
@@ -143,6 +142,8 @@ export class FpsController {
   private roll = 0;
   private breathPhase = 0;
   private breathHz = 0.24;
+  private tremor = 0;
+  private tremorPhase = 0;
   private readonly wristYaw = new DampedAxis();
   private readonly wristPitch = new DampedAxis();
   private readonly wristOffset = new THREE.Euler(0, 0, 0, 'YXZ');
@@ -166,7 +167,7 @@ export class FpsController {
   private readonly listeners = new AbortController();
 
   constructor(private readonly camera: THREE.PerspectiveCamera, private readonly element: HTMLElement,
-    scene: THREE.Scene, private readonly colliders: readonly ColliderBoxLike[]) {
+    scene: THREE.Scene, private colliders: readonly ColliderBoxLike[] = []) {
     this.leak = scene.getObjectByName('Falling condensation')?.getWorldPosition(new THREE.Vector3());
     this.spot.castShadow = true;
     this.spot.shadow.mapSize.set(1024, 1024);
@@ -186,6 +187,7 @@ export class FpsController {
     const options = { signal: this.listeners.signal };
     element.addEventListener('mousedown', e => {
       if (this.enabled && e.button === 0 && !this.isLocked()) {
+        e.preventDefault();
         this.dragPoint = { x: e.clientX, y: e.clientY };
       }
     }, options);
@@ -223,19 +225,27 @@ export class FpsController {
     doc.addEventListener('keyup', e => this.keys.delete(e.code), options);
     doc.addEventListener('pointerlockchange', () => {
       if (!this.isLocked()) this.clearInput();
-      else this.dragPoint = undefined;
+      else {
+        this.dragPoint = undefined;
+        if (!this.enabled) this.exitPointerLock();
+      }
     }, options);
     doc.defaultView?.addEventListener('blur', () => this.clearInput(), options);
   }
 
   async requestPointerLock(): Promise<void> {
     if (this.disposed || !this.enabled || this.isLocked()) return;
-    await this.element.requestPointerLock();
+    try {
+      await this.element.requestPointerLock?.();
+    } catch {
+      // Sandboxed pages and some file:// browsers only allow drag-look.
+      return;
+    }
     if (!this.enabled || this.disposed) this.exitPointerLock();
   }
 
   exitPointerLock(): void {
-    if (this.isLocked()) this.element.ownerDocument.exitPointerLock();
+    if (this.isLocked()) this.element.ownerDocument.exitPointerLock?.();
   }
 
   isLocked(): boolean { return this.element.ownerDocument.pointerLockElement === this.element; }
@@ -250,7 +260,7 @@ export class FpsController {
   }
 
   setEnabled(enabled: boolean): void {
-    this.enabled = enabled;
+    this.enabled = enabled && !this.disposed;
     if (!enabled) {
       this.clearInput();
       this.exitPointerLock();
@@ -275,6 +285,7 @@ export class FpsController {
     this.wristPitch.reset(this.pitch);
     this.stride = this.bobAmount = this.roll = this.breathPhase = 0;
     this.breathHz = 0.24;
+    this.tremor = this.tremorPhase = 0;
     this.moisture = this.roomDampness();
     this.updateLight(0, 0);
   }
@@ -430,7 +441,7 @@ export class FpsController {
     return this.move(dx, dz);
   }
 
-  private updateCamera(dt: number, threat: number, crouch: boolean, distance: number, sideSpeed: number): boolean {
+  private updateCamera(dt: number, crouch: boolean, distance: number, sideSpeed: number): boolean {
     const speed = dt > 0 ? distance / dt : 0;
     this.eye = damp(this.eye, crouch ? CROUCHED_EYE : EYE, 10, dt);
     const standing = (this.eye - CROUCHED_EYE) / (EYE - CROUCHED_EYE);
@@ -445,7 +456,6 @@ export class FpsController {
     this.bobAmount = damp(this.bobAmount, amplitude * weight, 16, dt);
     this.roll = damp(this.roll, -MAX_ROLL * clamp(sideSpeed / WALK_SPEED, -1, 1), 12, dt);
 
-    this.breathHz = damp(this.breathHz, 0.24 + 0.12 * smoothstep(threat, 55, 100), 2, dt);
     this.breathPhase = (this.breathPhase + TAU * this.breathHz * dt) % TAU;
     const breath = Math.sin(this.breathPhase) * (1 - smoothstep(this.bobAmount, 0.001, 0.009));
     const side = Math.sin(this.stride) * this.bobAmount * 0.52 + breath * 0.0013;
@@ -454,15 +464,28 @@ export class FpsController {
     // Keep the eye inside the same clearance when a step leans into a jamb.
     const clearance = this.sweep(dx, dz);
     this.camera.position.set(this.x + dx * clearance, this.eye + lift, this.z + dz * clearance);
-    this.camera.rotation.set(this.pitch + breath * 0.0012, this.yaw, this.roll, 'YXZ');
+    // Angular shake belongs to the bodycam. Save-game aim and boot contacts stay stable.
+    this.tremorPhase = (this.tremorPhase + TAU * 0.91 * dt) % TAU;
+    const shakePitch = this.tremor * (0.0016 * Math.sin(9 * this.tremorPhase)
+      + 0.0005 * Math.sin(13 * this.tremorPhase + 0.7));
+    const shakeYaw = this.tremor * 0.0012 * Math.sin(8 * this.tremorPhase + 1.3);
+    this.camera.rotation.set(this.pitch + breath * 0.0012 + shakePitch, this.yaw + shakeYaw, this.roll, 'YXZ');
     return stepped;
   }
 
-  /** Advances input, camera and light. Telemetry vectors are reused until the next update. */
-  update(dt: number, threatLevel = 0): MovementTelemetry {
+  /** A fresh collider list takes effect this frame. Telemetry vectors are reused. */
+  update(dt: number, colliders: readonly ColliderBoxLike[] | number = this.colliders, dreadLevel = 0,
+    injured: number | boolean = 0, heartbeatIntensity = 0): MovementTelemetry {
+    // Also accept the original update(dt, dread) with constructor-supplied colliders.
+    if (typeof colliders === 'number') dreadLevel = colliders;
+    else this.colliders = colliders;
     const elapsed = this.enabled && Number.isFinite(dt) ? Math.max(0, dt) : 0;
     const step = Math.min(elapsed, MAX_FRAME_TIME);
-    const threat = Number.isFinite(threatLevel) ? clamp(threatLevel, 0, 100) : 0;
+    const threat = Number.isFinite(dreadLevel) ? clamp(dreadLevel, 0, 100) : 0;
+    const wounds = clamp(Number(injured) || 0, 0, 2);
+    const pulse = Math.max(threat / 100, clamp(heartbeatIntensity || 0, 0, 1));
+    this.breathHz = damp(this.breathHz, 0.24 + 0.22 * pulse + 0.055 * wounds, 2, step);
+    this.tremor = damp(this.tremor, Math.max(0.46 * wounds, smoothstep(threat, 75, 100)), 5, step);
     const keys = this.keys;
     const crouch = keys.has('KeyC') || keys.has('ControlLeft') || keys.has('ControlRight');
     const sprint = !crouch && (keys.has('ShiftLeft') || keys.has('ShiftRight'));
@@ -476,7 +499,7 @@ export class FpsController {
     for (let i = 0; i < ticks; i++) distance += this.advanceMotion(ahead * pace, side * pace, crouch, step / ticks);
     const moving = distance > 0.01 * step;
     const lateral = (this.x - startX) * Math.cos(this.yaw) - (this.z - startZ) * Math.sin(this.yaw);
-    const stepped = this.updateCamera(step, threat, crouch, distance, step > 0 ? lateral / step : 0);
+    const stepped = this.updateCamera(step, crouch, distance, step > 0 ? lateral / step : 0);
     this.updateLight(elapsed, threat);
     const state = this.telemetry;
     state.isMoving = moving;
@@ -505,7 +528,7 @@ export class FpsController {
 
   private roomDampness(): number {
     const leak = this.leak ? 1 - smoothstep(Math.hypot(this.x - this.leak.x, this.z - this.leak.z), 0.7, 4.2) : 0;
-    const coolingBay = this.x >= 5 && this.x <= 13 && this.z >= 2.2 && this.z <= 9.2;
+    const coolingBay = this.x >= 5 && this.x <= 12 && this.z >= 2.2 && this.z <= 9.2;
     return Math.max(leak, coolingBay ? 0.65 : 0.12);
   }
 
@@ -561,7 +584,7 @@ export class FpsController {
       * (0.014 + 0.018 * this.moisture) * (0.65 + 0.35 * level);
   }
 
-  getTargetedInteractable(interactables: THREE.Object3D[], maxDist = 2.65): TargetedInteractable | null {
+  getTargetedInteractable(interactables: THREE.Object3D[], maxDist = 2.8): TargetedInteractable | null {
     if (!this.enabled || maxDist <= 0) return null;
     this.camera.updateWorldMatrix(true, false);
     this.ray.far = maxDist;
