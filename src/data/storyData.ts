@@ -27,11 +27,11 @@ export const POWER_ZONES: Record<PowerZoneId, PowerZoneSpec> = {
 export const POWER_ZONE_LIST = Object.values(POWER_ZONES);
 
 export const CHARACTER_DOSSIERS: CharacterDossier[] = [
-  { id: 'CHEN', name: '陈默', role: '隔离室观察员', claimedStatus: '北边喇叭里，他自称电工周海。', knownTraits: '喊你“小许”前，他总把烟咳在话筒外。', portraitHint: '衬衣左胸袋垂着烟丝，右手蜷在桌沿下。' },
-  { id: 'SHEN', name: '沈岚', role: '夜班看守', claimedStatus: '东南焊门后，她还在敲管子。', knownTraits: '每道门落锁的声音，她在里面听过。', portraitHint: '一只手掌托着纸条，袖口少了一颗铜扣。' },
-  { id: 'ZHOU', name: '周海', role: '泵房老电工', claimedStatus: '站里写他自行离岗，妻子还等着领饭盒。', knownTraits: '他用右手签名，一闻烟就得摸吸入器。', portraitHint: '工装口袋留着一圈小药瓶磨出来的白边。' },
-  { id: 'LIN', name: '林博士', role: '白纸计划站内负责人', claimedStatus: '最后点名时，有人替他应了声到。', knownTraits: '他批准钉死隔离椅，又带着钳子回来拆。', portraitHint: '白大褂领口歪着，眼镜腿缠了两圈黑线。' },
-  { id: 'WANG', name: '王磊', role: '十月来的外包工', claimedStatus: '十月下井，收工栏至今空白。', knownTraits: '给儿子画车剩的半截粉笔，他留给了下一个人。', portraitHint: '证件照没对准，人往下蹲了一点，好让安全帽也入镜。' },
+  { id: 'CHEN', name: '广播值班人', role: '主廊广播', claimedStatus: '值班桌上亮着通话灯。', knownTraits: '按键旁留着一小块搁拇指的亮皮。', portraitHint: '喇叭口蒙着纱布，人还没露面。' },
+  { id: 'SHEN', name: '焊门后的人', role: '东南门内', claimedStatus: '焊门跟地面之间还留着一条缝。', knownTraits: '铁管沿着踢脚线穿过墙去。', portraitHint: '站在门外，只看得见里面一条窄窄的地面。' },
+  { id: 'ZHOU', name: '泵房电工', role: '旧班人员', claimedStatus: '交班卡上还缺接班人的签字。', knownTraits: '卡片上的挂绳用旧鞋带接过一截。', portraitHint: '工种那一格是油印的，照片那一格空着。' },
+  { id: 'LIN', name: '旧班负责人', role: '待核姓名', claimedStatus: '旧值班簿的封皮还在。', knownTraits: '点名那一页只剩装订孔。', portraitHint: '纸上留着四个相角，底下的纸色浅些。' },
+  { id: 'WANG', name: '上一班工人', role: '待核班次', claimedStatus: '上一班的回执还折在派工单背面。', knownTraits: '纸角磨起了毛边。', portraitHint: '回执折起来，刚好遮住签名栏。' },
   { id: 'PLAYER', name: '许明', role: '十一月夜班清场工', claimedStatus: '独自下井，天亮交钥匙领一万五。', knownTraits: '灰夹克刚挂上门钉，喇叭里就有人叫他小心。', portraitHint: '胸前的记录仪是雇主发的，夹子下面露着一小截旧线头。' },
 ];
 
@@ -461,11 +461,17 @@ export const EVIDENCE_CATALOG: Record<EvidenceId, EvidenceCard> = {
 };
 
 export const HINT_TIERS: HintTier[] = [
-  { id: 'lockdown', act: 1, title: '门响之后', tier1: '先看看值班桌上派给谁的活。', tier2: '把派工单翻过来，纸背还记得前两个人的名字。', tier3: '走进主廊，听完三下敲击，到焊门脚边拾那张纸。' },
-  { id: 'two_workers', act: 2, title: '谁在替周海说话', tier1: '字条说周海有个舍不得扔的饭盒。', tier2: '揭开泵房格栅，再去宿舍翻看职工体检簿。老柴油机带不动太多路负荷。', tier3: '体检簿里夹着后勤便签，写着衣柜新挂锁初始码 1114。柜里有家书和钥匙；紫外灯照体检簿背页，再去广播前追问左手血印。' },
+  { id: 'lockdown', act: 1, title: '门响之后', tier1: '先看看值班桌上派给谁的活。', tier2: '把派工单翻过来，纸背还有两行名字。', tier3: '走进主廊，听完三下敲击，到焊门脚边拾那张纸。' },
+  { id: 'two_workers', act: 2, title: '谁在替周海说话', tier1: '字条说周海有个舍不得扔的饭盒。', tier2: '揭开泵房格栅，再去宿舍翻职工体检簿。领药的人亲手签过字。', tier3: '体检簿夹页上写着衣柜码 1114。柜里有家书和钥匙。再拿紫灯照体检簿背页，到话筒前问那个左手印。' },
   { id: 'blackout', act: 3, title: '灯灭以前，灯灭以后', tier1: '黄帽衬里有人用粉笔给下一个工人留了话。', tier2: '档案桌下藏着王磊的带子。给档案室送电，顺着把它慢放。旧值班带要用原速倒放。', tier3: '听到撬棍就熄灯，别跑。蹲进侧室，避开门口那一条亮地。等他敲完门走回北阁。' },
-  { id: 'bulkheads', act: 4, title: '一人把着一道门', tier1: '检修道墙上还有一部不经广播的听筒。', tier2: '合上隔离室那路闸，去椅背后取主手轮。听完两边的话，再落下你选的闸。', tier3: '给地表主闸送电，把手轮装回出口。封北阁，沈岚会替你提起她那道小门。' },
-  { id: 'both_signatures', act: 4, title: '谁领过另一份钱', tier1: '相片中的走廊是空的，玻璃里却有人。', tier2: '用钥匙或帽衬里的 0419 开档案柜。翻过相片，再到隔离椅下面摸一遍。', tier3: '沿刻痕去暗道最北端，推开松板，取总账和备用手轮。手里各有一份能指认两人的证据，就能把两道闸一起落下。' },
+  { id: 'bulkheads', act: 4, title: '一人把着一道门',
+    tier1: '检修道里还有一部听筒。主廊顶上，那截梯子跟着脚步晃。',
+    tier2: '给隔离室送电，椅背后挂着主手轮。提灯人巡过梯脚时，他下来的梯子还垂着。',
+    tier3: '趁梯子垂着上北阁，或等脚步回去，拉开主廊检修牌后的环再上。回到井下，选闸落锁，给地表主闸送电，把手轮装回出口。' },
+  { id: 'both_signatures', act: 4, title: '谁领过另一份钱',
+    tier1: '相片的窗玻璃能映出人。北阁桌上也有人拿薄纸垫着写过字。',
+    tier2: '用钥匙或帽衬里的 0419 开档案柜。相片翻面，隔离椅摸椅底。活页夹背页上有个亭顶的压痕。',
+    tier3: '沿椅底刻痕到暗道北端，推松板取总账和备轮。拿齐指认两人的物证，可落双闸。用紫灯照活页夹背面，亭内的电话、柜子和松脊都标在图上。' },
 ];
 
 export const ENDING_SCENES: Record<Exclude<EndingType, 'none'>, { title: string; lines: string[] }> = {
