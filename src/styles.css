@@ -396,29 +396,157 @@ canvas.webgl-stage {
 .toast-item.tone-green { border-left-color: var(--phosphor); color: #c9f2da; }
 .toast-item.is-fading { opacity: 0; transform: translateY(-6px); }
 
-/* ---------- Live Intercom / Handset Dialogue Theater (Lower-Third) ---------- */
+/* ---------- Live Intercom / Handset Dialogue Theater (Slim Walk-While-Listening) ---------- */
 .dialogue-dock {
   position: fixed;
   left: 50%;
-  bottom: clamp(26px, 5vh, 52px);
+  bottom: clamp(20px, 4vh, 42px);
   transform: translateX(-50%);
-  width: min(740px, 90vw);
-  background: linear-gradient(180deg, rgba(10, 13, 15, 0.93), rgba(7, 9, 11, 0.97));
-  border: 1px solid var(--border-strong);
-  border-top: 2px solid var(--rust-amber);
-  box-shadow: var(--shadow-deep);
-  padding: 18px 22px 16px;
+  width: min(640px, 90vw);
+  background: linear-gradient(180deg, rgba(8, 11, 13, 0.84), rgba(5, 7, 9, 0.92));
+  border: 1px solid rgba(214, 206, 190, 0.18);
+  border-left: 3px solid var(--rust-amber);
+  box-shadow: 0 14px 40px rgba(0, 0, 0, 0.68);
+  padding: 13px 18px 12px;
   z-index: 30;
   pointer-events: auto;
-  backdrop-filter: blur(8px);
+  backdrop-filter: blur(6px);
 }
 .dialogue-dock.chan-duct_handset,
 .dialogue-dock.chan-slot_whisper {
-  border-top-color: var(--steel-teal);
+  border-left-color: var(--steel-teal);
 }
 .dialogue-dock.chan-narration {
-  border-top-color: var(--blood-crimson);
+  border-left-color: var(--blood-crimson);
 }
+
+/* ---------- Real 3D Hiding Viewpoint Framing (Locker Slats / Under Bunk / Desk) ---------- */
+.hide-frame {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 12;
+  opacity: 0;
+  transition: opacity 280ms ease;
+}
+.hide-frame.is-active {
+  opacity: 1;
+}
+.hide-frame.style-locker {
+  background:
+    linear-gradient(180deg, rgba(3, 5, 6, 0.97) 0%, rgba(3, 5, 6, 0.94) 24%, transparent 28%, transparent 72%, rgba(3, 5, 6, 0.95) 76%, rgba(3, 5, 6, 0.98) 100%),
+    repeating-linear-gradient(180deg, rgba(4, 6, 7, 0.82) 0px, rgba(4, 6, 7, 0.82) 10px, transparent 10px, transparent 30px),
+    linear-gradient(90deg, rgba(2, 4, 5, 0.96) 0%, rgba(2, 4, 5, 0.6) 14%, transparent 24%, transparent 76%, rgba(2, 4, 5, 0.6) 86%, rgba(2, 4, 5, 0.96) 100%);
+}
+.hide-frame.style-bunk {
+  background:
+    linear-gradient(180deg, rgba(3, 4, 5, 0.98) 0%, rgba(3, 4, 5, 0.96) 33%, rgba(6, 7, 8, 0.28) 40%, transparent 48%, transparent 84%, rgba(3, 4, 5, 0.92) 100%),
+    linear-gradient(90deg, rgba(2, 3, 4, 0.92) 0%, transparent 18%, transparent 82%, rgba(2, 3, 4, 0.92) 100%);
+}
+.hide-frame.style-desk {
+  background:
+    radial-gradient(ellipse at 56% 54%, transparent 26%, rgba(3, 5, 6, 0.72) 64%, rgba(2, 3, 4, 0.96) 100%),
+    linear-gradient(180deg, rgba(3, 5, 6, 0.96) 0%, rgba(3, 5, 6, 0.88) 18%, transparent 32%);
+}
+.hide-pill {
+  position: fixed;
+  left: 50%;
+  bottom: clamp(58px, 8.5vh, 86px);
+  transform: translateX(-50%);
+  max-width: calc(100vw - 32px);
+  text-align: center;
+  padding: 8px 18px;
+  background: rgba(6, 9, 11, 0.88);
+  border: 1px solid rgba(111, 201, 150, 0.45);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  letter-spacing: 0.12em;
+  color: var(--phosphor);
+  text-shadow: 0 1px 6px rgba(0, 0, 0, 0.95);
+}
+.hide-pill.is-near {
+  border-color: rgba(194, 57, 50, 0.75);
+  color: #ffb8b3;
+  background: rgba(28, 7, 8, 0.9);
+  animation: dangerPulse 0.8s infinite ease-in-out;
+}
+
+/* ---------- Hold [E] Exit Wheel Crank Ring ---------- */
+.crank-ring-wrap {
+  position: fixed;
+  top: 50%;
+  left: 50%;
+  transform: translate(-50%, -50%);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 10px;
+  pointer-events: none;
+  z-index: 22;
+  opacity: 0;
+  transition: opacity 140ms ease;
+}
+.crank-ring-wrap.is-active {
+  opacity: 1;
+}
+.crank-ring-svg {
+  width: 78px;
+  height: 78px;
+  transform: rotate(-90deg);
+  filter: drop-shadow(0 0 12px rgba(216, 143, 59, 0.45));
+}
+.crank-ring-bg {
+  fill: none;
+  stroke: rgba(255, 255, 255, 0.14);
+  stroke-width: 5;
+}
+.crank-ring-fg {
+  fill: none;
+  stroke: var(--rust-amber);
+  stroke-width: 5;
+  stroke-linecap: round;
+  transition: stroke-dashoffset 60ms linear;
+}
+.crank-ring-label {
+  padding: 5px 12px;
+  background: rgba(8, 10, 12, 0.88);
+  border: 1px solid rgba(216, 143, 59, 0.55);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  letter-spacing: 0.1em;
+  color: #f6dcb8;
+}
+
+/* ---------- Streamlined 3 Core Truths Bar (Case Board) ---------- */
+.truth-strip {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+  margin-bottom: 14px;
+}
+.truth-pill {
+  padding: 10px 12px;
+  background: rgba(8, 11, 13, 0.78);
+  border: 1px solid var(--border-iron);
+}
+.truth-pill.is-done {
+  border-color: rgba(194, 57, 50, 0.58);
+  background: rgba(28, 10, 11, 0.72);
+}
+.truth-pill-title {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  letter-spacing: 0.12em;
+  color: var(--ink-muted);
+  margin-bottom: 4px;
+}
+.truth-pill.is-done .truth-pill-title { color: #ff9c96; }
+.truth-pill-desc {
+  font-size: 12.5px;
+  color: var(--ink-dim);
+  line-height: 1.5;
+}
+.truth-pill.is-done .truth-pill-desc { color: var(--ink-bone); }
 
 .dialogue-head {
   display: flex;

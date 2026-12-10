@@ -171,8 +171,8 @@ export class FpsController {
     this.leak = scene.getObjectByName('Falling condensation')?.getWorldPosition(new THREE.Vector3());
     this.spot.castShadow = true;
     this.spot.shadow.mapSize.set(1024, 1024);
-    this.spot.shadow.bias = -0.00018;
-    this.spot.shadow.normalBias = 0.018;
+    this.spot.shadow.bias = -0.00035;
+    this.spot.shadow.normalBias = 0.036;
     this.spot.shadow.camera.near = 0.12;
     this.spot.position.set(0, 0, 0);
     this.fill.position.set(0, 0, 0);

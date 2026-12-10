@@ -3,7 +3,9 @@ import type { DialogueNode, HorrorEvent, HorrorState, PowerZoneId, RoomId, TapeP
 
 type Point = [number, number, number];
 type IntercomChannel = Exclude<DialogueNode['channel'], 'narration'>;
-const DIESEL: Point = [8.5, 1.3, 6.2];
+const DIESEL: Point = [6.62, 1.1, 6.66];
+const PUMP_BULB: Point = [8.57, 3.03, 5.33];
+const DORM_DOOR: Point = [14, 1.2, 2.15];
 const PUDDLE: Point = [10.2, 0.1, 0.2];
 const EXIT: Point = [18.9, 1.35, 0];
 const SLOT: Point = [14, 0.06, -2.22];
@@ -29,8 +31,20 @@ const ROOM_SEND: Record<RoomId, number> = {
 };
 const TAU = 2 * Math.PI;
 const DIESEL_COAST_SEC = 2.95;
+const MASTER_TRIM = 0.66;
+const BED_RATE = 16000;
 const clamp = (n: number, low: number, high: number) => Math.min(high, Math.max(low, n));
 const wrap = (n: number, length: number) => ((n % length) + length) % length;
+const between = (low: number, high: number) => low + (high - low) * Math.random();
+
+const MICRO_CUES = [
+  'bulkhead groan', 'pipe sigh', 'plaster grain', 'door latch', 'overhead steps',
+  'vent louver', 'tool clink', 'rubber drag', 'grate flex', 'room resonance',
+] as const;
+
+function scatter([x, y, z]: Point, spread: number, height = 0): Point {
+  return [x + between(-spread, spread), y + between(-height, height), z + between(-spread, spread)];
+}
 
 function roomAt(x: number, z: number): RoomId {
   if (x >= -5 && x <= 5 && z >= -11 && z <= -4) return 'ISO-06';
@@ -42,10 +56,13 @@ function roomAt(x: number, z: number): RoomId {
 }
 
 function ramp(param: AudioParam, value: number, now: number, duration: number, exponential = false) {
-  const current = param.value;
-  param.cancelScheduledValues(now);
+  if (typeof param.cancelAndHoldAtTime === 'function') param.cancelAndHoldAtTime(now);
+  else {
+    const current = param.value;
+    param.cancelScheduledValues(now);
+    param.setValueAtTime(current, now);
+  }
   if (duration === 0) { param.setValueAtTime(value, now); return; }
-  param.setValueAtTime(current, now);
   if (exponential) param.exponentialRampToValueAtTime(value, now + duration);
   else param.linearRampToValueAtTime(value, now + duration);
 }
@@ -57,15 +74,19 @@ function gain(out: AudioNode, level: number) {
   return node;
 }
 
-function pan(out: AudioNode, [x, y, z]: Point) {
+function place(p: PannerNode, x: number, y: number, z: number) {
+  if (p.positionX) {
+    p.positionX.value = x; p.positionY.value = y; p.positionZ.value = z;
+  } else p.setPosition(x, y, z);
+}
+
+function pan(out: AudioNode, at: Point) {
   const p = out.context.createPanner();
   p.panningModel = 'HRTF';
   p.distanceModel = 'inverse';
   p.refDistance = 1.6;
   p.rolloffFactor = 0.8;
-  if (p.positionX) {
-    p.positionX.value = x; p.positionY.value = y; p.positionZ.value = z;
-  } else p.setPosition(x, y, z);
+  place(p, ...at);
   p.connect(out);
   return p;
 }
@@ -96,11 +117,55 @@ function filterNode(out: AudioNode, type: BiquadFilterType, hz: number, q = 0.7)
   return filter;
 }
 
-function noiseBuffer(ctx: BaseAudioContext) {
-  const buffer = ctx.createBuffer(1, ctx.sampleRate * 2, ctx.sampleRate);
+function masteringBus(masterGain: GainNode) {
+  const ctx = masterGain.context;
+  const compressor = ctx.createDynamicsCompressor();
+  compressor.threshold.value = -14;
+  compressor.knee.value = 18;
+  compressor.ratio.value = 4;
+  compressor.attack.value = 0.008;
+  compressor.release.value = 0.22;
+  compressor.connect(masterGain);
+  const warmHighShelf = filterNode(compressor, 'highshelf', 4200);
+  warmHighShelf.gain.value = -4.5;
+
+  // The summing bus is linear at ordinary levels. Round coincident impacts
+  // before the compressor's attack, leaving room for its automatic makeup gain.
+  const mixBus = ctx.createWaveShaper();
+  mixBus.curve = Float32Array.from({ length: 2049 }, (_, i) => {
+    const x = i / 1024 - 1, excess = Math.abs(x) - 0.32;
+    return excess <= 0 ? x : Math.sign(x) * (0.32 + 0.16 * Math.tanh(excess / 0.16));
+  });
+  mixBus.oversample = '2x';
+  mixBus.connect(warmHighShelf);
+  return mixBus;
+}
+
+function seamlessBed(ctx: BaseAudioContext, seconds: number, sample: (t: number) => number, coherent = false) {
+  const buffer = ctx.createBuffer(1, Math.round(BED_RATE * seconds), BED_RATE);
   const data = buffer.getChannelData(0);
-  for (let i = 0; i < data.length; i++) data[i] = 2 * Math.random() - 1;
+  for (let i = 0; i < data.length; i++) data[i] = sample(i / BED_RATE);
+  // Keep recording *past* the loop boundary. Its first sample naturally
+  // follows the final stored sample, including the filters' internal state.
+  const overlap = Math.round(1.4 * BED_RATE);
+  for (let i = 0; i < overlap; i++) {
+    const angle = Math.PI * 0.5 * i / (overlap - 1);
+    const head = Math.sin(angle), tail = Math.cos(angle);
+    const continuation = sample((data.length + i) / BED_RATE);
+    data[i] = coherent ? data[i] * head * head + continuation * tail * tail
+      : data[i] * head + continuation * tail;
+  }
   return buffer;
+}
+
+function airBuffer(ctx: BaseAudioContext, seconds: number) {
+  let body = 0, air = 0;
+  return seamlessBed(ctx, seconds, () => {
+    const grain = between(-1, 1);
+    body += 0.026 * (grain - body);
+    air += 0.38 * (grain - air);
+    return 1.4 * body + 0.76 * air + 0.12 * grain;
+  });
 }
 
 function bunkerImpulse(ctx: BaseAudioContext) {
@@ -160,41 +225,17 @@ function ductImpulse(ctx: BaseAudioContext) {
 }
 
 function dieselBuffer(ctx: BaseAudioContext) {
-  const rate = 16000;
-  const buffer = ctx.createBuffer(1, rate * 2, rate);
-  const data = buffer.getChannelData(0);
   let exhaust = 0;
-  for (let i = 0; i < data.length; i++) {
-    const t = i / rate;
-    const firing = 28 * t + 0.055 * Math.sin(TAU * 1.5 * t);
-    const stroke = firing % 1;
-    const white = Math.random() * 2 - 1;
-    exhaust += 0.22 * (white - exhaust);
-    const knock = Math.exp(-9 * stroke) * (0.32 * Math.sin(TAU * 8 * stroke) + 0.19 * white);
-    const pressure = 0.51 * Math.sin(TAU * stroke) + 0.28 * Math.sin(2 * TAU * stroke + 0.4);
-    data[i] = (pressure + knock) * (0.89 + 0.11 * Math.sin(TAU * firing / 4))
-      + exhaust * (0.32 + 0.69 * Math.exp(-3.7 * stroke));
-  }
-  return buffer;
-}
-
-function breathingBuffer(ctx: BaseAudioContext) {
-  const rate = 16000;
-  const buffer = ctx.createBuffer(1, Math.round(4.16 * rate), rate);
-  const data = buffer.getChannelData(0);
-  let mouth = 0, chest = 0;
-  for (let i = 0; i < data.length; i++) {
-    const t = i / rate;
-    const inhale = t < 1.54;
-    const phase = inhale ? t / 1.54 : (t - 1.68) / 2.15;
-    const air = Math.sin(Math.PI * clamp(phase, 0, 1)) ** 1.35;
-    const white = Math.random() * 2 - 1;
-    mouth += (inhale ? 0.58 : 0.33) * (white - mouth);
-    chest += 0.065 * (mouth - chest);
-    const throat = inhale ? 1 : 0.78 + 0.22 * Math.sin(TAU * 11 * t + Math.sin(TAU * 2.4 * t));
-    data[i] = air * throat * (mouth - 0.55 * chest);
-  }
-  return buffer;
+  return seamlessBed(ctx, 19.3, t => {
+    // A whole number of firing cycles keeps the flywheel in phase across the
+    // overlap. The exhaust itself is stochastic and carries across the splice.
+    const cycle = TAU * t / 19.3;
+    const shaft = 536 * cycle + 0.57 * Math.sin(3 * cycle) + 0.19 * Math.sin(11 * cycle);
+    exhaust += 0.16 * (between(-1, 1) - exhaust);
+    const pressure = 0.48 * Math.sin(shaft) + 0.28 * Math.sin(2 * shaft + 0.4);
+    return pressure * (0.88 + 0.10 * Math.sin(shaft / 4))
+      + (0.22 + 0.16 * Math.cos(shaft)) * exhaust;
+  }, true);
 }
 
 // Aspirated noise excites two vocal-tract resonances. A little residual voicing,
@@ -237,17 +278,6 @@ function recordStrike(track: Float32Array, rate: number, at: number, hz: number,
     track[offset + i] += level * Math.exp(-decay * t) * (Math.sin(TAU * hz * t)
       + 0.23 * Math.sin(TAU * hz * 2.71 * t));
   }
-}
-
-function heartbeatBuffer(ctx: BaseAudioContext) {
-  const rate = 16000;
-  const buffer = ctx.createBuffer(1, rate * 4, rate);
-  const data = buffer.getChannelData(0);
-  for (const beat of [0.08, 1.11, 2.07, 3.09]) {
-    recordStrike(data, rate, beat, 46, 24, 0.61);
-    recordStrike(data, rate, beat + 0.19, 64, 37, 0.34);
-  }
-  return buffer;
 }
 
 const TAPE_MOTION = [{ hz: 0.67, depth: 0.0028 }, { hz: 7.3, depth: 0.00085 }];
@@ -315,11 +345,13 @@ interface Transport {
 interface RoomField {
   input: GainNode;
   ambience: GainNode;
+  bedLevel: GainNode;
   exterior: BiquadFilterNode;
   exteriorLevel: GainNode;
   concreteSend: GainNode;
   ductSend: GainNode;
   reflections: GainNode;
+  reflectionDuck: GainNode;
   micFilter: BiquadFilterNode;
   micLevel: GainNode;
 }
@@ -332,16 +364,15 @@ interface Emitter {
 
 interface BodySounds {
   level: GainNode;
-  heart: AudioBufferSourceNode;
-  heartLevel: GainNode;
-  breath: AudioBufferSourceNode;
   breathLevel: GainNode;
-  breathFilter: BiquadFilterNode;
+  heart: BiquadFilterNode;
+  heartLevel: GainNode;
 }
 
 export class SoundEngine {
   private ctx?: AudioContext;
-  private master?: GainNode;
+  private masterGain?: GainNode;
+  private mixBus?: WaveShaperNode;
   private field?: RoomField;
   private room: RoomId = 'CR-01';
   private readonly location: Point = [0, 1.65, 2.2];
@@ -349,15 +380,27 @@ export class SoundEngine {
   private readonly up: Point = [0, 1, 0];
   private noise?: AudioBuffer;
   private body?: BodySounds;
-  private heartbeatIntensity = 0;
-  private injuries = 0;
-  private generator?: { motor: AudioBufferSourceNode; level: GainNode; emergencyHum: GainNode };
+  private nextBeatAt = 0;
+  private heartAudible = false;
+  private nextBreathAt = 0;
+  private inhale = true;
+  private hideStyle?: 'locker' | 'bunk' | 'desk';
+  private generator?: {
+    motor: AudioBufferSourceNode; level: GainNode; wall: GainNode; muffle: BiquadFilterNode; emergencyHum: GainNode;
+  };
+  private strings?: { level: GainNode; roomReturn: GainNode };
+  private stringTarget = 0;
   private blackout = false;
   private coastUntil = 0;
   private zones?: Record<PowerZoneId, boolean>;
   private stalkerPosition?: Point;
-  private drip?: PannerNode;
-  private dripIn = 2.4;
+  private pumpScareTimestamp?: number;
+  private rearMouth?: { node: PannerNode; side: number; until: number };
+  private alarmUntil = 0;
+  private dripIn = between(2.8, 11.5);
+  private microIn?: number;
+  private lastMicroCueIdx = -1;
+  private microBag: number[] = [];
   private leftBoot = false;
   private uv?: GainNode;
   private uvActive = false;
@@ -368,7 +411,7 @@ export class SoundEngine {
   private utterance?: SpeechSynthesisUtterance;
   private intercomAt?: Point;
   private tape?: Transport;
-  private readonly beds: AudioScheduledSourceNode[] = [];
+  private readonly beds: (OscillatorNode | AudioBufferSourceNode)[] = [];
   private readonly ballasts: { zone: PowerZoneId; level: GainNode; powered: boolean }[] = [];
   private readonly emitters = new Map<string, Emitter>();
   private readonly recordings = new Map<TapeSpec['id'], { format: string; buffer: AudioBuffer }>();
@@ -379,20 +422,21 @@ export class SoundEngine {
       const Audio = globalThis.AudioContext ?? (globalThis as typeof globalThis & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
       if (!Audio) return;
       const ctx = this.ctx = new Audio();
-      const limiter = ctx.createDynamicsCompressor();
-      limiter.threshold.value = -7;
-      limiter.knee.value = 6;
-      limiter.ratio.value = 6;
-      limiter.attack.value = 0.004;
-      limiter.release.value = 0.16;
-      limiter.connect(ctx.destination);
-      this.master = gain(limiter, this.muted ? 0 : this.volume);
-      this.noise = noiseBuffer(ctx);
-      this.field = this.buildField(this.master);
-      this.buildBeds(this.field.ambience);
+      this.masterGain = gain(ctx.destination, this.muted ? 0 : this.volume * MASTER_TRIM);
+      this.mixBus = masteringBus(this.masterGain);
+      this.noise = airBuffer(ctx, 23.1);
+      const concrete = bunkerImpulse(ctx);
+      this.field = this.buildField(this.mixBus, concrete);
+      this.buildBeds(this.field.bedLevel);
+      this.buildStrings(this.field, concrete);
+      const now = ctx.currentTime;
+      for (const source of this.beds) {
+        if ('buffer' in source && source.buffer) source.start(now, between(0, source.buffer.duration));
+        else source.start(now);
+      }
+      ramp(this.field.bedLevel.gain, 1, now, 0.75);
       this.applyRoom(0);
       this.applyListener();
-      this.updateBody();
       this.updateBallasts();
     }
     if (this.ctx.state !== 'running') await this.ctx.resume();
@@ -406,18 +450,21 @@ export class SoundEngine {
   setMuted(muted: boolean): void { this.muted = muted; this.applyVolume(); }
 
   private applyVolume() {
-    if (this.master) this.master.gain.setTargetAtTime(this.muted ? 0 : this.volume, this.master.context.currentTime, 0.016);
+    if (this.masterGain) ramp(this.masterGain.gain, this.muted ? 0 : this.volume * MASTER_TRIM,
+      this.masterGain.context.currentTime, 0.025);
     if (this.muted || this.volume === 0) this.stopSpeech();
   }
 
-  private buildField(master: GainNode): RoomField {
-    const ctx = master.context;
-    const micLevel = gain(master, 1);
+  private buildField(mixBus: AudioNode, concrete: AudioBuffer): RoomField {
+    const ctx = mixBus.context;
+    const micLevel = gain(mixBus, 1);
     const micFilter = filterNode(micLevel, 'lowpass', Math.min(18000, ctx.sampleRate * 0.46));
     const input = gain(micFilter, 1);
+    const ambience = gain(input, 0);
     const exteriorLevel = gain(input, 1);
     const exterior = filterNode(exteriorLevel, 'lowpass', Math.min(18000, ctx.sampleRate * 0.46));
-    const reflections = gain(micFilter, 0);
+    const reflectionDuck = gain(micFilter, 1);
+    const reflections = gain(reflectionDuck, 0);
     const send = (impulse: AudioBuffer) => {
       const convolver = ctx.createConvolver();
       convolver.normalize = false;
@@ -427,8 +474,8 @@ export class SoundEngine {
       input.connect(level);
       return level;
     };
-    return { input, ambience: gain(input, 0), exterior, exteriorLevel, concreteSend: send(bunkerImpulse(ctx)),
-      ductSend: send(ductImpulse(ctx)), reflections, micFilter, micLevel };
+    return { input, ambience, bedLevel: gain(ambience, 0), exterior, exteriorLevel, concreteSend: send(concrete),
+      ductSend: send(ductImpulse(ctx)), reflections, reflectionDuck, micFilter, micLevel };
   }
 
   private loop(buffer: AudioBuffer, output: AudioNode) {
@@ -442,35 +489,61 @@ export class SoundEngine {
 
   private buildBeds(out: GainNode) {
     const ctx = out.context;
-    const level = gain(pan(out, DIESEL), this.blackout ? 0 : 0.70);
-    const motor = this.loop(dieselBuffer(ctx), filterNode(level, 'lowpass', 880));
-    motor.playbackRate.value = this.blackout ? 0.14 : 1;
-    const emergencyHum = gain(pan(out, PA['COR-02']), this.blackout ? 0.13 : 0);
-    this.generator = { motor, level, emergencyHum };
-    this.beds.push(oscillator(emergencyHum, 48), oscillator(gain(emergencyHum, 0.21), 96));
-    this.drip = pan(out, PUDDLE);
+    const air = filterNode(gain(out, 0.047), 'lowpass', 133);
+    this.loop(airBuffer(ctx, 13.7), air);
+    const ductAir = filterNode(gain(pan(out, PIPE), 0.053), 'lowpass', 94);
+    const turbulence = this.loop(this.noise!, ductAir);
+    this.beds.push(modulator(ctx, air.frequency, 0.037, 24), modulator(ctx, ductAir.frequency, 0.019, 16));
 
-    const hiss = ctx.createBufferSource();
-    hiss.buffer = this.noise!;
-    hiss.loop = true;
-    this.beds.push(hiss);
+    const wall = gain(pan(out, DIESEL), 0);
+    const level = gain(wall, this.blackout ? 0 : 0.31);
+    const muffle = filterNode(level, 'lowpass', 128);
+    const motor = this.loop(dieselBuffer(ctx), muffle);
+    this.beds.push(modulator(ctx, muffle.frequency, 0.027, 19));
+    motor.playbackRate.value = this.blackout ? 0.14 : 1;
+    const emergencyHum = gain(pan(out, PA['COR-02']), this.blackout ? 0.024 : 0);
+    this.generator = { motor, level, wall, muffle, emergencyHum };
+    this.beds.push(oscillator(emergencyHum, 48), oscillator(gain(emergencyHum, 0.21), 96));
+
     for (const [zone, at, hz] of LAMPS) {
       const level = gain(pan(out, at), 0);
       this.ballasts.push({ zone, level, powered: false });
-      this.beds.push(oscillator(level, hz, 'triangle'), oscillator(gain(level, 0.16), hz * 4.02));
-      hiss.connect(filterNode(gain(level, 0.83), 'bandpass', 1830, 1.9));
+      this.beds.push(oscillator(level, hz), oscillator(gain(level, 0.11), hz * 2.02));
+      turbulence.connect(filterNode(gain(level, 0.48), 'bandpass', 680, 1.1));
     }
 
-    // Bone conduction and air at the player's lips bypass both spatial returns.
-    const bodyLevel = gain(this.master!, 1);
-    const heartLevel = gain(bodyLevel, 0.055), breathLevel = gain(bodyLevel, 0.095);
-    const breathFilter = filterNode(breathLevel, 'lowpass', 1100);
-    this.body = { level: bodyLevel, heartLevel, breathLevel, breathFilter,
-      heart: this.loop(heartbeatBuffer(ctx), filterNode(heartLevel, 'lowpass', 185)),
-      breath: this.loop(breathingBuffer(ctx), breathFilter) };
+    const bodyLevel = gain(this.mixBus!, 1);
+    const heartLevel = gain(bodyLevel, 0);
+    this.body = { level: bodyLevel, breathLevel: gain(bodyLevel, 1), heartLevel, heart: filterNode(heartLevel, 'lowpass', 98, 0.55) };
     this.uv = gain(this.field!.input, this.uvActive ? 0.009 : 0);
     this.beds.push(oscillator(this.uv, 910, 'triangle'));
-    for (const source of this.beds) source.start();
+  }
+
+  private buildStrings(field: RoomField, concrete: AudioBuffer) {
+    const ctx = field.input.context;
+    const level = gain(field.micFilter, 0);
+    const roomReturn = gain(field.micFilter, 0);
+    const verb = ctx.createConvolver();
+    verb.normalize = false;
+    verb.buffer = concrete;
+    level.connect(verb);
+    verb.connect(roomReturn);
+    this.strings = { level, roomReturn };
+
+    const bridge = filterNode(level, 'lowpass', 240, 0.55);
+    const chorus = ctx.createDelay(0.04);
+    chorus.delayTime.value = 0.016;
+    bridge.connect(chorus);
+    chorus.connect(gain(level, 0.21));
+    this.beds.push(modulator(ctx, chorus.delayTime, 0.17, 0.0024));
+    for (const [hz, bowRate, detune] of [[36.71, 0.083, -5], [73.42, 0.117, 7]]) {
+      const bow = gain(bridge, 0.35);
+      const string = oscillator(bow, hz, 'sawtooth');
+      const body = oscillator(gain(bow, 0.78), hz, 'triangle');
+      body.detune.value = detune;
+      this.beds.push(string, body, modulator(ctx, bow.gain, bowRate, 0.14),
+        modulator(ctx, string.detune, bowRate * 1.63, 3.4));
+    }
   }
 
   private applyRoom(seconds: number) {
@@ -483,11 +556,17 @@ export class SoundEngine {
     ramp(field.reflections.gain, iso ? 0 : 1, now, iso ? 0 : seconds);
     ramp(field.concreteSend.gain, duct ? 0 : wet, now, iso ? 0 : seconds);
     ramp(field.ductSend.gain, duct ? wet : 0, now, iso ? 0 : seconds);
-    ramp(field.ambience.gain, iso ? 0 : 1, now, seconds);
+    ramp(field.ambience.gain, iso ? 0 : 1, now, iso ? 0 : seconds);
     // Only a little structure-borne bass makes it through the isolation door.
     ramp(field.exteriorLevel.gain, iso ? 0.045 : 1, now, seconds);
     ramp(field.exterior.frequency, iso ? 330 : Math.min(18000, field.input.context.sampleRate * 0.46), now, seconds);
-    ramp(this.body!.level.gain, iso ? 2.1 : 1, now, seconds);
+    ramp(this.body!.level.gain, iso ? 1.32 : 1, now, seconds);
+    if (this.strings) ramp(this.strings.roomReturn.gain, this.stringTarget > 0 ? wet : 0, now, iso ? 0 : seconds);
+    if (this.generator) {
+      const near = this.room === 'PWR-03', hall = this.room === 'COR-02';
+      ramp(this.generator.wall.gain, near ? 1 : hall ? 0.43 : 0.12, now, seconds);
+      ramp(this.generator.muffle.frequency, near ? 240 : hall ? 139 : 84, now, seconds);
+    }
   }
 
   updateListener(pos: Vector3, forward: Vector3, up?: Vector3): void {
@@ -505,6 +584,7 @@ export class SoundEngine {
   private applyListener() {
     const listener = this.ctx?.listener;
     if (!listener) return;
+    this.placeRearMouth(...this.location);
     if (!listener.positionX) {
       listener.setPosition(...this.location);
       listener.setOrientation(...this.facing, ...this.up);
@@ -515,15 +595,65 @@ export class SoundEngine {
     [listener.upX.value, listener.upY.value, listener.upZ.value] = this.up;
   }
 
-  private updateBody() {
-    const body = this.body;
-    if (!body) return;
-    const now = body.level.context.currentTime, pulse = this.heartbeatIntensity, wounds = this.injuries;
-    body.heart.playbackRate.setTargetAtTime(1 + 1.05 * pulse + 0.11 * wounds, now, 0.52);
-    body.heartLevel.gain.setTargetAtTime(0.055 + 0.21 * pulse + 0.04 * wounds, now, 0.32);
-    body.breath.playbackRate.setTargetAtTime(1 + 0.9 * pulse + 0.23 * wounds, now, 0.65);
-    body.breathLevel.gain.setTargetAtTime(0.095 + 0.24 * pulse + 0.09 * wounds, now, 0.34);
-    body.breathFilter.frequency.setTargetAtTime(1100 + 820 * pulse + 560 * wounds, now, 0.47);
+  private placeRearMouth(x: number, y: number, z: number) {
+    const mouth = this.rearMouth;
+    if (!mouth) return;
+    if (mouth.node.context.currentTime >= mouth.until) {
+      mouth.node.disconnect();
+      this.rearMouth = undefined;
+      return;
+    }
+    const [fx, fy, fz] = this.facing, [ux, uy, uz] = this.up;
+    const rx = fy * uz - fz * uy, ry = fz * ux - fx * uz, rz = fx * uy - fy * ux;
+    const side = mouth.side / (Math.hypot(rx, ry, rz) || 1);
+    const back = 0.34 / (Math.hypot(fx, fy, fz) || 1);
+    place(mouth.node, x - back * fx + side * rx, y - 0.035 - back * fy + side * ry, z - back * fz + side * rz);
+  }
+
+  private updateBody(horror: HorrorState) {
+    const body = this.body!;
+    const now = body.level.context.currentTime;
+    const pulse = clamp((horror.heartbeatIntensity - 0.25) / 0.75, 0, 1);
+    if ((pulse > 0) !== this.heartAudible) {
+      this.heartAudible = pulse > 0;
+      ramp(body.heartLevel.gain, this.heartAudible ? 1 : 0, now, 0.012);
+    }
+    if (this.heartAudible && now >= this.nextBeatAt) {
+      const weight = 0.26 * Math.sqrt(pulse) * between(0.88, 1);
+      this.tone(58, 0.16, weight, { output: body.heart, endHz: 36, attack: 0.023 });
+      this.tone(48, 0.125, weight * between(0.48, 0.61),
+        { output: body.heart, delay: 0.19, endHz: 32, attack: 0.016 });
+      this.nextBeatAt = now + 60 / (62 + 54 * pulse) * between(0.96, 1.05);
+    }
+
+    if (now < this.nextBreathAt) return;
+    const [x, eye, z] = this.location;
+    const stalker = horror.stalker;
+    const inCover = this.hideStyle !== undefined || eye < 1.24;
+    const proximity = inCover && stalker?.active
+      ? clamp(1 - Math.hypot(stalker.position[0] - x, stalker.position[2] - z) / 9, 0, 1) : 0;
+    const strain = clamp(0.24 * horror.injuries + 0.65 * proximity + 0.15 * pulse, 0, 1);
+    const pace = 1 + 0.63 * strain;
+    const duration = (this.inhale ? between(1.18, 1.64) : between(1.66, 2.28)) / pace;
+    const level = (0.039 + 0.15 * strain) * between(0.85, 1.05);
+    this.breathStroke(this.inhale, duration, level, { output: body.breathLevel });
+    const rest = this.inhale ? between(0.15, 0.36) : between(0.54, 1.18);
+    this.nextBreathAt = now + duration + rest / pace;
+    this.inhale = !this.inhale;
+  }
+
+  private updateStrings(horror: HorrorState, tense: boolean) {
+    const strings = this.strings!;
+    const target = tense ? 0.035 + 0.048 * clamp((horror.dread - 45) / 55, 0, 1)
+      + (horror.stalker?.active ? 0.031 : 0) + (horror.escapeAlarmActive ? 0.023 : 0) : 0;
+    if (target === this.stringTarget || (target > 0 && this.stringTarget > 0 && Math.abs(target - this.stringTarget) < 0.003)) return;
+    const now = strings.level.context.currentTime;
+    if ((target > 0) !== (this.stringTarget > 0)) {
+      // Close the strings' own return too, including the tail of the last bow.
+      ramp(strings.roomReturn.gain, tense ? ROOM_SEND[this.room] : 0, now, tense ? 0.35 : 0.025);
+    }
+    ramp(strings.level.gain, target, now, tense ? 2.8 : 0.025);
+    this.stringTarget = target;
   }
 
   private updateBallasts() {
@@ -534,13 +664,13 @@ export class SoundEngine {
       if (powered === lamp.powered) continue;
       lamp.powered = powered;
       const level = lamp.level.gain;
-      ramp(level, powered ? 0.047 : 0, now, 0.012);
+      ramp(level, powered ? 0.013 : 0, now, 0.012);
       if (powered) {
         const strike = now + 0.055 + Math.random() * 0.05;
         level.linearRampToValueAtTime(0.002, strike);
-        level.linearRampToValueAtTime(0.062, strike + 0.026);
-        level.linearRampToValueAtTime(0.006, strike + 0.073);
-        level.linearRampToValueAtTime(0.034, strike + 0.19);
+        level.linearRampToValueAtTime(0.017, strike + 0.026);
+        level.linearRampToValueAtTime(0.003, strike + 0.073);
+        level.linearRampToValueAtTime(0.0045, strike + 0.19);
       }
     }
   }
@@ -553,8 +683,8 @@ export class SoundEngine {
     const now = level.context.currentTime;
     // Pitch and firing cadence fall together as the flywheel loses momentum.
     ramp(motor.playbackRate, active ? 0.14 : 1, now, active ? 2.65 : 1.05, true);
-    ramp(level.gain, active ? 0 : 0.70, now, active ? DIESEL_COAST_SEC : 0.72);
-    ramp(emergencyHum.gain, active ? 0.13 : 0, now, active ? 0.10 : 0.22);
+    ramp(level.gain, active ? 0 : 0.31, now, active ? DIESEL_COAST_SEC : 0.72);
+    ramp(emergencyHum.gain, active ? 0.024 : 0, now, active ? 0.10 : 0.22);
     this.tone(126, 0.21, 0.47, { at: DIESEL, endHz: 53, delay: 0.045 });
     this.burst(650, 0.075, 0.48, { at: DIESEL, delay: 0.05 });
     this.updateBallasts();
@@ -566,32 +696,137 @@ export class SoundEngine {
     // A momentary overload emits a trip even when the long stalker blackout is inactive.
     this.setBlackout(horror.blackoutActive || (this.ctx?.currentTime ?? 0) < this.coastUntil);
     this.updateBallasts();
-    const pulse = clamp(horror.heartbeatIntensity, 0, 1), wounds = clamp(horror.injuries, 0, 2);
-    if (Math.abs(pulse - this.heartbeatIntensity) > 0.002 || wounds !== this.injuries) {
-      this.heartbeatIntensity = pulse;
-      this.injuries = wounds;
-      this.updateBody();
+    if (!this.isUnlocked()) return;
+    this.updateBody(horror);
+    const tense = horror.stalker?.active === true || horror.dread > 45 || horror.escapeAlarmActive === true;
+    this.updateStrings(horror, tense);
+    const elapsed = Number.isFinite(dt) ? Math.max(0, dt) : 0;
+    if (this.room === 'COR-02') {
+      this.dripIn -= elapsed;
+      if (this.dripIn <= 0) {
+        this.waterDrop(0, 1);
+        if (Math.random() < 0.18) {
+          const gap = between(0.12, 0.29);
+          this.waterDrop(gap, between(0.48, 0.76));
+          this.dripIn = gap + between(8.7, 11.5);
+        } else this.dripIn = between(2.8, 11.5);
+      }
     }
-    if (!this.isUnlocked() || !this.drip) return;
-    this.dripIn -= Number.isFinite(dt) ? Math.max(0, dt) : 0;
-    if (this.dripIn <= 0) {
-      const output = this.drip;
-      const bubble = 520 + Math.random() * 220;
-      const rebound = 0.07 + Math.random() * 0.085;
-      this.tone(bubble, 0.105, 0.23, { output, endHz: bubble * 1.68 });
-      this.burst(2250, 0.024, 0.19, { output });
-      this.tone(bubble * 1.32, 0.083, 0.12, { output, endHz: bubble * 2.25, delay: rebound });
-      this.burst(1870, 0.035, 0.10, { output, delay: rebound });
-      this.dripIn = 2.1 + Math.random() * 4.7;
+    const roomScare = (horror.pumpBlackoutSec ?? 0) > 0 || (horror.dormRattleSec ?? 0) > 0 || (horror.corridorLanternSec ?? 0) > 0;
+    if (tense || this.blackout || roomScare || this.ctx!.currentTime < this.alarmUntil || this.room === 'ISO-06') {
+      this.microIn = undefined;
+      return;
+    }
+    this.microIn = (this.microIn ?? between(52, 108)) - elapsed;
+    if (this.microIn <= 0) {
+      this.playMicroCue();
+      this.microIn = between(52, 108);
     }
   }
 
-  private emitterAt(at: Point): Emitter {
-    const key = at.join(',');
+  private waterDrop(delay: number, weight: number) {
+    const at = scatter(PUDDLE, 0.26);
+    const top = between(985, 1450), bubble = between(Math.max(780, top * 0.74), top * 0.91);
+    const opts = { at, ambient: true, delay };
+    this.tone(bubble, between(0.047, 0.094), weight * between(0.063, 0.12), { ...opts, endHz: top, attack: 0.006 });
+    this.burst(between(660, 1050), between(0.073, 0.16), weight * between(0.12, 0.24),
+      { ...opts, delay: delay + between(0.006, 0.018), attack: 0.012, endHz: between(330, 550) });
+  }
+
+  private distantSource(a: Point, b: Point): Point {
+    const [x, , z] = this.location;
+    const da = Math.hypot(a[0] - x, a[2] - z), db = Math.hypot(b[0] - x, b[2] - z);
+    const useA = Math.min(da, db) > 6 ? Math.random() < 0.5 : da > db;
+    return scatter(useA ? a : b, 0.4, 0.09);
+  }
+
+  private playMicroCue() {
+    if (!this.microBag.length) this.microBag = MICRO_CUES.map((_, i) => i);
+    const choices = this.microBag.filter(i => i !== this.lastMicroCueIdx);
+    const idx = choices[Math.floor(Math.random() * choices.length)];
+    this.microBag.splice(this.microBag.indexOf(idx), 1);
+    this.lastMicroCueIdx = idx;
+    const [x, , z] = this.location;
+    const pitch = between(0.88, 1.12);
+    switch (MICRO_CUES[idx]) {
+      case 'bulkhead groan': {
+        const source = { at: this.distantSource(BULKHEAD, EXIT), ambient: true };
+        this.tone(74 * pitch, 1.72, 0.14, { ...source, shape: 'triangle', attack: 0.44, hold: 0.25, endHz: 61 * pitch });
+        this.burst(228 * pitch, 1.25, 0.23, { ...source, delay: 0.12, attack: 0.36, q: 2.1, endHz: 154 });
+        break;
+      }
+      case 'pipe sigh': {
+        const source = { at: this.distantSource(PIPE, [5.4, 2.84, 7.8]), ambient: true };
+        this.burst(530 * pitch, 1.32, 0.29, { ...source, q: 2.5, attack: 0.32, hold: 0.16, endHz: 255 });
+        this.tone(163 * pitch, 0.82, 0.039, { ...source, delay: 0.14, attack: 0.22, endHz: 151 * pitch });
+        break;
+      }
+      case 'plaster grain': {
+        const at = scatter([x, 0.04, z], 1.65);
+        this.burst(1310 * pitch, 0.028, 0.073, { at: [at[0], 2.8, at[2]], ambient: true });
+        const delay = between(0.59, 0.76);
+        this.burst(920 * pitch, 0.042, 0.14, { at, ambient: true, delay });
+        this.tone(670 * pitch, 0.034, 0.031, { at, ambient: true, delay: delay + 0.072, endHz: 490 });
+        break;
+      }
+      case 'door latch': {
+        const source = { at: this.distantSource(DORM_DOOR, [4.95, 1.15, 0]), ambient: true };
+        this.burst(645 * pitch, 0.065, 0.23, source);
+        this.tone(289 * pitch, 0.13, 0.105, { ...source, delay: 0.041, endHz: 240 });
+        break;
+      }
+      case 'overhead steps': {
+        const at = scatter([x, 4.4, z], 1.2, 0.14);
+        const next: Point = [at[0] + between(0.5, 0.79), at[1], at[2] + between(-0.35, 0.35)];
+        const gap = between(0.82, 1.17);
+        this.tone(77 * pitch, 0.21, 0.062, { at, ambient: true, attack: 0.023, endHz: 38 });
+        this.tone(69 * pitch, 0.24, 0.045, { at: next, ambient: true, delay: gap, attack: 0.031, endHz: 35 });
+        this.burst(238, 0.16, 0.085, { at: next, ambient: true, delay: gap + 0.038, endHz: 126 });
+        break;
+      }
+      case 'vent louver': {
+        const source = { at: this.distantSource(PA['DOR-04'], PA['DUCT-07']), ambient: true };
+        this.burst(183, 0.77, 0.14, { ...source, attack: 0.18, endHz: 114 });
+        for (const delay of [0.12, between(0.21, 0.25), between(0.32, 0.39)]) {
+          this.tone(between(244, 285), 0.11, between(0.048, 0.082), { ...source, delay, shape: 'triangle', endHz: 217 });
+        }
+        break;
+      }
+      case 'tool clink': {
+        const source = { at: this.distantSource(DIESEL, DECK), ambient: true };
+        this.tone(407 * pitch, 0.29, 0.11, source);
+        this.tone(863 * pitch, 0.14, 0.039, { ...source, delay: 0.006 });
+        this.burst(710, 0.037, 0.15, source);
+        break;
+      }
+      case 'rubber drag': {
+        const source = { at: this.distantSource([5.4, 0.08, -0.5], [18.1, 0.08, 0.6]), ambient: true };
+        this.burst(430 * pitch, 1.22, 0.28, { ...source, attack: 0.21, hold: 0.36, endHz: 225 });
+        this.burst(740 * pitch, 0.53, 0.12, { ...source, delay: 0.41, attack: 0.15, endHz: 390 });
+        break;
+      }
+      case 'grate flex': {
+        const source = { at: this.distantSource([9.2, 0.08, 6.8], [13.6, 0.08, -8.3]), ambient: true };
+        this.tone(145 * pitch, 0.63, 0.11, { ...source, shape: 'triangle', attack: 0.19, endHz: 106 });
+        this.burst(364 * pitch, 0.29, 0.14, { ...source, delay: 0.12, attack: 0.072, endHz: 238 });
+        this.tone(191 * pitch, 0.13, 0.051, { ...source, delay: 0.68, endHz: 173 });
+        break;
+      }
+      case 'room resonance': {
+        const source = { at: this.distantSource(PA['ARC-05'], PA['CR-01']), ambient: true };
+        this.tone(83 * pitch, 2.24, 0.103, { ...source, attack: 0.62, hold: 0.21 });
+        this.burst(158 * pitch, 1.63, 0.17, { ...source, delay: 0.12, q: 3.1, attack: 0.41, endHz: 118 });
+        break;
+      }
+    }
+  }
+
+  private emitterAt(at: Point, ambient = false): Emitter {
+    const key = (ambient ? 'air/' : '') + at.join(',');
     let emitter = this.emitters.get(key);
     if (!emitter) {
       const field = this.field!;
-      const output = roomAt(at[0], at[2]) === 'ISO-06' ? field.input : field.exterior;
+      const output = ambient ? field.ambience : roomAt(at[0], at[2]) === 'ISO-06' ? field.input : field.exterior;
       emitter = { node: pan(output, at), key, voices: 0 };
       this.emitters.set(key, emitter);
     }
@@ -602,32 +837,35 @@ export class SoundEngine {
   private pulse(hz: number, duration: number, level: number, noise: boolean,
     options: PulseOptions) {
     const ctx = this.ctx, output = options.output ?? this.field?.input;
-    if (!ctx || !output || ctx.state !== 'running') return;
+    if (!ctx || !output || ctx.state !== 'running' || level <= 0) return;
     const at = ctx.currentTime + (options.delay ?? 0);
-    const emitter = options.at && this.emitterAt(options.at);
+    const emitter = options.at && this.emitterAt(options.at, options.ambient);
     const env = gain(emitter?.node ?? output, 0);
     const attack = Math.min(duration * 0.8, options.attack ?? 0.003);
     env.gain.setValueAtTime(0, at);
     env.gain.linearRampToValueAtTime(level, at + attack);
-    if (options.hold) env.gain.linearRampToValueAtTime(level * 0.8, at + attack + options.hold);
-    env.gain.exponentialRampToValueAtTime(0.00001, at + duration);
+    if (options.hold) env.gain.linearRampToValueAtTime(level * 0.88, at + attack + options.hold);
+    const releaseEnd = at + duration - Math.min(0.006, 0.08 * duration);
+    env.gain.exponentialRampToValueAtTime(level * 0.008, releaseEnd);
+    env.gain.linearRampToValueAtTime(0, at + duration);
     let source: OscillatorNode | AudioBufferSourceNode;
     let filter: BiquadFilterNode | undefined;
     if (noise) {
       const src = ctx.createBufferSource();
       src.buffer = this.noise!;
-      src.loop = true;
       filter = filterNode(env, 'bandpass', hz, options.q ?? 0.7);
       if (options.endHz) {
         filter.frequency.setValueAtTime(hz, at);
         filter.frequency.exponentialRampToValueAtTime(options.endHz, at + duration);
       }
       src.connect(filter);
-      src.start(at, Math.random() * this.noise!.duration);
+      src.start(at, between(0, this.noise!.duration - duration));
       source = src;
     } else {
-      const osc = oscillator(env, hz, options.shape);
+      if (options.lowpass) filter = filterNode(env, 'lowpass', options.lowpass, 0.55);
+      const osc = oscillator(filter ?? env, hz, options.shape);
       osc.frequency.setValueAtTime(hz, at);
+      if (options.crestHz) osc.frequency.exponentialRampToValueAtTime(options.crestHz, at + attack);
       osc.frequency.exponentialRampToValueAtTime(options.endHz ?? hz, at + duration);
       osc.start(at);
       source = osc;
@@ -649,20 +887,53 @@ export class SoundEngine {
     this.pulse(hz, duration, level, true, opts);
   }
 
+  private breathStroke(inhale: boolean, duration: number, level: number, opts: PulseOptions) {
+    const mouth = between(0.95, 1.05);
+    const shape = { ...opts, attack: duration * (inhale ? 0.47 : 0.23), hold: duration * 0.16 };
+    this.burst(620, duration, level, { ...shape, q: 1.45, endHz: (inhale ? 684 : 509) * mouth });
+    this.burst(1380, duration, level * (inhale ? 0.43 : 0.26),
+      { ...shape, q: 2.1, endHz: (inhale ? 1450 : 1090) * mouth });
+  }
+
+  private holdBreath(seconds: number) {
+    const breath = this.body!.breathLevel, now = breath.context.currentTime;
+    this.inhale = false;
+    this.nextBreathAt = Math.max(this.nextBreathAt, now + seconds);
+    ramp(breath.gain, 0, now, 0.025);
+    breath.gain.setValueAtTime(0, this.nextBreathAt);
+    breath.gain.linearRampToValueAtTime(1, this.nextBreathAt + 0.08);
+  }
+
   playFootstep(surface: 'concrete' | 'grate', crouch: boolean): void {
-    const weight = (crouch ? 0.37 : 1) * (0.83 + Math.random() * 0.17);
-    const side = this.leftBoot ? -0.13 : 0.13;
+    const weight = (crouch ? 0.34 : 1) * between(0.76, 1.04);
+    const side = (this.leftBoot ? -1 : 1) * between(0.11, 0.17);
+    const heel = (this.leftBoot ? 88 : 93) * between(0.78, 1.22);
+    const grit = between(0.12, 0.92);
+    const roll = between(0.034, 0.084) + (crouch ? 0.023 : 0) + (this.leftBoot ? 0 : 0.009);
     this.leftBoot = !this.leftBoot;
-    const at: Point = [this.location[0] - this.facing[2] * side, 0.07, this.location[2] + this.facing[0] * side];
-    this.tone(93 + 13 * Math.random(), 0.13, 0.26 * weight, { at, endHz: 42 });
-    this.burst(720, 0.09, 0.28 * weight, { at });
-    this.burst(1850, 0.13, 0.14 * weight, { at, delay: 0.056 });
+    const length = Math.hypot(this.facing[0], this.facing[2]) || 1;
+    const fx = this.facing[0] / length, fz = this.facing[2] / length;
+    const at: Point = [this.location[0] - fz * side, 0.07, this.location[2] + fx * side];
+    const toe: Point = [at[0] + 0.18 * fx, 0.035, at[2] + 0.18 * fz];
+    this.tone(heel, between(0.11, 0.18), 0.27 * weight,
+      { at, endHz: heel * between(0.39, 0.53), attack: crouch ? 0.021 : 0.009 });
+    this.burst(between(350, 610), between(0.068, 0.12), (0.46 - 0.33 * grit) * weight,
+      { at: toe, delay: roll, endHz: between(195, 310), attack: 0.008 });
     if (surface === 'grate') {
-      this.tone(427, 0.21, 0.10 * weight, { at, shape: 'triangle' });
-      this.tone(1097, 0.15, 0.055 * weight, { at, delay: 0.012 });
+      const bar = between(265, 390);
+      this.tone(bar, between(0.16, 0.29), 0.105 * weight, { at, shape: 'triangle', endHz: bar * 0.93 });
+      this.tone(bar * 2.47, 0.14, 0.038 * weight, { at: toe, delay: roll + 0.012 });
+    } else {
+      this.burst(between(740, 1530), between(0.057, 0.13), (0.08 + 0.37 * grit) * weight,
+        { at, delay: between(0.004, 0.021), endHz: between(460, 810) });
+      this.burst(between(970, 1710), between(0.021, 0.054), 0.16 * grit * weight,
+        { at: toe, delay: roll + between(0.012, 0.044) });
     }
   }
-  playFlashlightClick(): void { this.burst(3400, 0.018, 0.33); this.tone(610, 0.025, 0.09, { endHz: 310 }); }
+  playFlashlightClick(): void {
+    this.burst(between(1750, 2280), 0.022, 0.24);
+    this.tone(between(460, 540), 0.033, 0.065, { endHz: 295 });
+  }
   playBreakerSwitch(heavy = false): void {
     this.burst(1600, 0.038, 0.34);
     this.tone(heavy ? 115 : 205, heavy ? 0.24 : 0.12, heavy ? 0.36 : 0.22, { endHz: 49, delay: 0.034 });
@@ -683,9 +954,19 @@ export class SoundEngine {
     this.tone(ok ? 988 : 197, ok ? 0.095 : 0.23, 0.12, { shape: ok ? 'sine' : 'triangle' });
   }
   playTerminalKey(): void { this.burst(2200, 0.023, 0.19); this.tone(320, 0.031, 0.045); }
-  playAlarmPulse(): void {
-    this.tone(453, 0.6, 0.18, { endHz: 570, attack: 0.14, shape: 'triangle' });
-    this.tone(610, 0.55, 0.07, { endHz: 720, attack: 0.12 });
+  playAlarmPulse(): void { this.klaxon(0.64, 0.76); }
+
+  private klaxon(weight: number, duration: number, at?: Point) {
+    if (!this.ctx || !this.isUnlocked()) return;
+    this.alarmUntil = Math.max(this.alarmUntil, this.ctx.currentTime + duration);
+    const horn = between(112, 118);
+    const swell = { at, attack: duration * 0.24, hold: duration * 0.37 };
+    this.tone(horn * 0.7, duration, 0.34 * weight,
+      { ...swell, shape: 'sawtooth', lowpass: 480, crestHz: horn, endHz: horn * 0.83 });
+    this.tone(horn * 1.06, duration, 0.14 * weight,
+      { ...swell, shape: 'triangle', lowpass: 610, crestHz: horn * 1.49, endHz: horn * 1.24 });
+    this.burst(315, duration * 0.82, 0.16 * weight,
+      { at, delay: 0.035, attack: duration * 0.20, hold: duration * 0.21, q: 1.4, endHz: 216 });
   }
   playBlastDoorOpen(): void {
     const at = EXIT;
@@ -699,6 +980,43 @@ export class SoundEngine {
     this.burst(710, 0.37, 0.28, { at: EXIT, delay: 0.14, attack: 0.09, endHz: 330 });
     this.steelHit(EXIT, 0.48, 0.53, 218, 0.18);
   }
+
+  playWheelCrankTick(progress: number): void {
+    const load = Number.isFinite(progress) ? clamp(progress, 0, 1) : 0;
+    const tooth = (74 + 19 * load) * between(0.98, 1.02);
+    const travel = between(0.13, 0.20);
+    this.tone(tooth, travel + 0.09, 0.21, { at: EXIT, shape: 'triangle', attack: 0.033, endHz: tooth * 0.83 });
+    this.burst(tooth * 5.3, travel, 0.41, { at: EXIT, attack: 0.028, hold: 0.038, endHz: tooth * 7.2 });
+    this.steelHit(EXIT, travel, 0.33, tooth * 1.76, 0.16);
+  }
+
+  playHideEnter(style: 'locker' | 'bunk' | 'desk'): void {
+    this.hideStyle = style;
+    if (!this.isUnlocked()) return;
+    const at = scatter(this.location, 0.29, 0.11);
+    if (style === 'locker') {
+      this.burst(between(440, 570), 0.58, 0.24, { at, attack: 0.11, hold: 0.13, q: 2.5, endHz: 288 });
+      this.tone(204, 0.42, 0.083, { at, shape: 'triangle', attack: 0.083, endHz: 157 });
+      this.steelHit(at, 0.49, 0.16, 238, 0.12);
+    } else {
+      const bunk = style === 'bunk';
+      this.burst(bunk ? 570 : 415, between(0.42, 0.61), 0.26, { at, attack: 0.12, hold: 0.09, endHz: 265 });
+      this.tone(bunk ? 172 : 99, bunk ? 0.39 : 0.21, 0.084,
+        { at, delay: 0.15, shape: 'triangle', attack: 0.064, endHz: bunk ? 131 : 71 });
+    }
+    this.holdBreath(between(1.35, 1.81));
+    this.breathStroke(true, between(0.22, 0.32), 0.25, { output: this.body!.level, delay: 0.13 });
+  }
+
+  playHideExit(): void {
+    const locker = this.hideStyle === 'locker';
+    this.hideStyle = undefined;
+    if (!this.isUnlocked()) return;
+    const at = scatter(this.location, 0.25);
+    this.burst(between(510, 810), between(0.21, 0.34), 0.19, { at, attack: 0.058, endHz: 340 });
+    if (locker) this.steelHit(at, 0.052, 0.13, 286, 0.083);
+    else this.burst(410, 0.14, 0.13, { at, delay: 0.12, endHz: 260 });
+  }
   playBulkheadSeal(): void {
     this.tone(84, 1.62, 0.43, { at: BULKHEAD, shape: 'triangle', attack: 0.21, hold: 0.71, endHz: 47 });
     this.burst(580, 1.58, 0.55, { at: BULKHEAD, attack: 0.17, hold: 0.75, endHz: 260 });
@@ -711,18 +1029,19 @@ export class SoundEngine {
   }
 
   private steelHit(at: Point, delay: number, weight: number, hz: number, tail: number) {
-    this.tone(hz, tail, 0.64 * weight, { at, delay, endHz: hz * 0.81 });
-    this.tone(hz * 2.71, tail * 0.76, 0.21 * weight, { at, delay, endHz: hz * 2.64 });
-    this.tone(hz * 5.13, tail * 0.41, 0.093 * weight, { at, delay, shape: 'triangle' });
-    this.burst(480 + hz * 7, 0.061, 0.72 * weight, { at, delay });
+    const body = hz * between(0.966, 1.034);
+    this.tone(body, tail, 0.46 * weight, { at, delay, endHz: body * 0.87, attack: 0.009 });
+    this.tone(body * 2.71, tail * 0.76, 0.14 * weight, { at, delay, endHz: body * 2.64 });
+    this.tone(body * between(4.65, 5.13), tail * 0.41, 0.054 * weight, { at, delay });
+    this.burst(360 + body * 4.7, between(0.039, 0.077), 0.51 * weight, { at, delay });
   }
 
   private wetBoot(at: Point, delay: number, weight: number) {
-    const heel = 105 + Math.random() * 13;
-    this.tone(heel, 0.22, 0.62 * weight, { at, delay, endHz: 39 });
-    this.burst(475, 0.15, 0.70 * weight, { at, delay, endHz: 220 });
-    // The leather sole peels away after the heel lands.
-    this.burst(1360, 0.12, 0.37 * weight, { at, delay: delay + 0.105, attack: 0.019, endHz: 620 });
+    const heel = between(77, 115);
+    this.tone(heel, between(0.18, 0.26), 0.48 * weight, { at, delay, attack: 0.012, endHz: between(35, 46) });
+    this.burst(between(365, 535), 0.15, between(0.40, 0.58) * weight, { at, delay, endHz: 220 });
+    this.burst(between(690, 1130), between(0.12, 0.20), 0.31 * weight,
+      { at, delay: delay + between(0.072, 0.15), attack: 0.023, endHz: 430 });
   }
 
   private paperSlide(at: Point, weight: number) {
@@ -731,13 +1050,14 @@ export class SoundEngine {
     this.burst(3850, 0.049, 0.37 * weight, { at, delay: 0.31 });
   }
 
-  private smokerCough(at: Point, weight: number, delay = 0) {
-    this.burst(970, 0.17, 0.22 * weight, { at, delay, attack: 0.09, endHz: 1480 });
-    for (const [gap, length, force] of [[0.18, 0.17, 1], [0.43, 0.26, 0.67]]) {
+  private smokerCough(source: PulseOptions, weight: number, delay = 0) {
+    const throat = between(0.91, 1.06);
+    this.breathStroke(true, 0.17, 0.24 * weight, { ...source, delay });
+    for (const [gap, length, force] of [[0.18, between(0.15, 0.20), 1], [between(0.41, 0.49), 0.26, 0.62]]) {
       const onset = delay + gap;
-      this.burst(1040, length, 0.68 * weight * force, { at, delay: onset, q: 1.4, endHz: 510, hold: 0.028 });
-      this.burst(1890, length * 0.75, 0.25 * weight * force, { at, delay: onset + 0.018, q: 2.2, endHz: 1390 });
-      this.tone(156, length, 0.16 * weight * force, { at, delay: onset + 0.012, shape: 'triangle', endHz: 83 });
+      this.burst(820 * throat, length, 0.59 * weight * force, { ...source, delay: onset, q: 1.4, endHz: 420, hold: 0.028 });
+      this.burst(1410 * throat, length * 0.75, 0.23 * weight * force, { ...source, delay: onset + 0.018, q: 2.2, endHz: 930 });
+      this.tone(132 * throat, length, 0.13 * weight * force, { ...source, delay: onset + 0.012, shape: 'triangle', endHz: 75 });
     }
   }
 
@@ -754,7 +1074,7 @@ export class SoundEngine {
     this.burst(2240, 0.025, 0.56, { at });
     this.tone(207, 0.062, 0.23, { at, endHz: 94, delay: 0.013 });
     this.burst(2460, 0.26, 0.55, { at, delay: 0.052, endHz: 760, q: 1.35 });
-    this.smokerCough(at, 0.49, 0.24);
+    this.smokerCough({ at }, 0.49, 0.24);
   }
 
   playIntercomEnd(): void {
@@ -795,7 +1115,8 @@ export class SoundEngine {
         ?? voices.find(v => preferred.test(v.name)) ?? voices.find(v => v.localService) ?? voices[0] ?? null;
       line.pitch = chen ? 0.70 : 0.92;
       line.rate = chen ? 0.83 : 1.04;
-      line.volume = this.volume * (chen ? 0.74 : 0.52);
+      // Platform speech has its own output, so mirror the master trim here.
+      line.volume = this.volume * MASTER_TRIM * (chen ? 0.74 : 0.52);
       line.onend = line.onerror = () => { if (this.utterance === line) this.utterance = undefined; };
       this.utterance = line;
       synth.speak(line);
@@ -866,8 +1187,8 @@ export class SoundEngine {
         break;
       case 'crowbar_scrape': {
         const at = position ?? this.stalkerPosition ?? [13.7, 0.75, -2.12];
-        this.burst(1970, 1.43, 0.91 * weight, { at, q: 3.2, attack: 0.14, hold: 0.57, endHz: 840 });
-        this.burst(3290, 0.81, 0.56 * weight, { at, q: 6, delay: 0.26, attack: 0.24, endHz: 2040 });
+        this.burst(between(1060, 1560), 1.43, 0.61 * weight, { at, q: 2.2, attack: 0.14, hold: 0.57, endHz: 670 });
+        this.burst(between(1770, 2230), 0.81, 0.27 * weight, { at, q: 2.9, delay: 0.26, attack: 0.24, endHz: 1210 });
         this.tone(391, 1.16, 0.13 * weight, { at, shape: 'triangle', attack: 0.19, endHz: 294 });
         this.steelHit(at, 1.37, 0.40 * weight, 185, 0.21);
         break;
@@ -890,7 +1211,10 @@ export class SoundEngine {
         break;
       }
       case 'intercom_cough':
-        this.smokerCough(position ?? PA[event.roomId], 0.58 * weight);
+        // The director also emits a cough at the exact pump-scare timestamp.
+        // Its close-miked performance is already on the bulb's audio timeline.
+        if (event.roomId === 'PWR-03' && event.timestampMs === this.pumpScareTimestamp) this.pumpScareTimestamp = undefined;
+        else this.smokerCough({ at: position ?? PA[event.roomId] }, 0.58 * weight);
         break;
       case 'sedative_hiss': {
         const at = position ?? [-3.8, 2.85, -8.6];
@@ -899,6 +1223,55 @@ export class SoundEngine {
         this.burst(740, 2.31, 0.46 * weight, { at, delay: 0.22, attack: 0.35, hold: 0.82, endHz: 450 });
         break;
       }
+      case 'pump_bulb_pop': {
+        this.pumpScareTimestamp = event.timestampMs;
+        this.tone(between(1710, 1960), 0.042, 0.13 * weight, { at: PUMP_BULB, endHz: 1170 });
+        this.burst(2180, 0.037, 0.41 * weight, { at: PUMP_BULB, endHz: 970 });
+        this.burst(1190, 0.046, 0.32 * weight, { at: PUMP_BULB, delay: 0.021, endHz: 490 });
+        const beds = this.field.bedLevel, now = beds.context.currentTime;
+        ramp(beds.gain, 0, now, 0.056);
+        beds.gain.setValueAtTime(0, now + 1.48);
+        beds.gain.linearRampToValueAtTime(1, now + 2.6);
+        // Let the first concrete reflections answer the glass, then cut the
+        // diesel's reverberant tail before the close breath breaks the silence.
+        const tail = this.field.reflectionDuck.gain;
+        ramp(tail, 1, now, 0.012);
+        tail.setValueAtTime(1, now + 0.038);
+        tail.linearRampToValueAtTime(0, now + 0.082);
+        tail.setValueAtTime(0, now + 0.31);
+        tail.linearRampToValueAtTime(1, now + 0.79);
+
+        // Close, dry HRTF detail follows the ear through a turn during the gap.
+        const mouth = this.rearMouth?.node ?? pan(this.field.micFilter, this.location);
+        this.rearMouth = { node: mouth, side: Math.random() < 0.5 ? -0.17 : 0.17, until: now + 1.5 };
+        this.placeRearMouth(playerPos.x, playerPos.y, playerPos.z);
+        this.holdBreath(1.36);
+        this.breathStroke(false, 0.49, 0.62 * weight, { output: mouth, delay: 0.28 });
+        this.burst(284, 0.36, 0.30 * weight, { output: mouth, delay: 0.31, q: 2.6, attack: 0.084, endHz: 164 });
+        this.smokerCough({ output: mouth }, 0.72 * weight, 0.64);
+        break;
+      }
+      case 'dorm_door_rattle': {
+        const at = position ?? DORM_DOOR;
+        const handle: Point = [at[0] + 0.35, at[1] - 0.14, at[2]];
+        for (let delay = 0; delay < 1.48; delay += between(0.14, 0.26)) {
+          this.steelHit(at, delay, between(0.43, 0.86) * weight, between(67, 88), 0.21);
+          this.burst(between(590, 920), 0.082, 0.32 * weight, { at: handle, delay: delay + between(0.02, 0.052), endHz: 350 });
+        }
+        this.steelHit(at, 1.55, 1.12 * weight, 72, 0.25);
+        this.tone(268, 0.12, 0.12 * weight, { at: handle, delay: 1.68, endHz: 219 });
+        break;
+      }
+      case 'distant_lantern_pass': {
+        const [x, , z] = position ?? [16.8, 1.4, 0];
+        this.wetBoot([x, 0.07, z], 0, 0.46 * weight);
+        this.wetBoot([x + 0.66, 0.07, z - 0.16], between(0.83, 1.12), 0.33 * weight);
+        this.steelHit([x + 0.42, 0.86, z + 0.19], between(0.37, 0.59), 0.16 * weight, 376, 0.32);
+        break;
+      }
+      case 'alarm_siren':
+        this.klaxon(weight, between(1.55, 1.81), position ?? [18.9, 2.5, 0]);
+        break;
     }
   }
 
@@ -914,14 +1287,14 @@ export class SoundEngine {
     micFilter.frequency.setValueAtTime(450, now + 0.25);
     micFilter.frequency.exponentialRampToValueAtTime(Math.min(18000, ctx.sampleRate * 0.46), now + 1.6);
 
-    const output = this.master!;
+    const output = this.mixBus!;
     const overload = ctx.createWaveShaper();
     overload.curve = new Float32Array([-0.90, -0.90, -0.88, -0.65, 0, 0.67, 0.87, 0.88, 0.88]);
     overload.oversample = '2x';
     overload.connect(filterNode(gain(output, 0.23 * weight), 'lowpass', 2450));
     this.burst(730, 0.11, 2.8, { output: overload, attack: 0.007, hold: 0.02 });
     this.tone(96, 0.13, 2.6, { output: overload, endHz: 39 });
-    this.tone(2590, 2.63, 0.053 * weight, { output, endHz: 2310, attack: 0.07, hold: 0.38 });
+    this.tone(1640, 1.64, 0.022 * weight, { output, endHz: 1290, attack: 0.10, hold: 0.22 });
   }
 
   private transportClick(release = false) {
@@ -1043,15 +1416,18 @@ export class SoundEngine {
     this.recordings.clear();
     for (const emitter of this.emitters.values()) emitter.node.disconnect();
     this.emitters.clear();
-    this.drip?.disconnect();
-    this.master?.disconnect();
+    this.rearMouth?.node.disconnect();
+    this.rearMouth = undefined;
+    this.mixBus?.disconnect();
+    this.masterGain?.disconnect();
     const ctx = this.ctx;
     this.ctx = undefined;
-    this.master = undefined;
+    this.masterGain = undefined;
+    this.mixBus = undefined;
     this.field = undefined;
     this.body = undefined;
     this.generator = undefined;
-    this.drip = undefined;
+    this.strings = undefined;
     this.uv = undefined;
     this.noise = undefined;
     if (ctx && ctx.state !== 'closed') void ctx.close().catch(() => {});
@@ -1060,11 +1436,14 @@ export class SoundEngine {
 
 interface PulseOptions {
   at?: Point;
+  ambient?: boolean;
   output?: AudioNode;
   delay?: number;
   attack?: number;
   hold?: number;
   endHz?: number;
+  crestHz?: number;
+  lowpass?: number;
   shape?: OscillatorType;
   q?: number;
 }

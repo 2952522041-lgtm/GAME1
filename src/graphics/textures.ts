@@ -1,6 +1,18 @@
 import * as THREE from 'three';
 import { TIFFLoader } from 'three/addons/loaders/TIFFLoader.js';
 import type { DocumentSpec, TapeSpec } from '../types';
+import concreteWallAlbedo from '../assets/textures/concrete_wall_albedo.jpg';
+import concreteWallNormal from '../assets/textures/concrete_wall_normal.jpg';
+import concreteWallRough from '../assets/textures/concrete_wall_rough.jpg';
+import concreteFloorAlbedo from '../assets/textures/concrete_floor_albedo.jpg';
+import concreteFloorNormal from '../assets/textures/concrete_floor_normal.jpg';
+import concreteFloorRough from '../assets/textures/concrete_floor_rough.jpg';
+import tileAlbedo from '../assets/textures/industrial_tile_albedo.jpg';
+import tileNormal from '../assets/textures/industrial_tile_normal.jpg';
+import tileRough from '../assets/textures/industrial_tile_rough.jpg';
+import woodAlbedo from '../assets/textures/wood_desk_albedo.jpg';
+import woodNormal from '../assets/textures/wood_desk_normal.jpg';
+import woodRough from '../assets/textures/wood_desk_rough.jpg';
 
 type Ink = CanvasRenderingContext2D;
 type Surface = 'concrete' | 'floor' | 'tile' | 'steel' | 'foam' | 'grate' | 'wood' | 'alloy' | 'fiber' | 'glass';
@@ -402,6 +414,30 @@ function glassSampler(w: number, h: number, random: Random): Sampler {
   };
 }
 
+// Canvas rows run downwards, while +V on the uploaded texture points up.
+// Wrap both differences so that the normals agree across a repeated edge.
+function normalFromHeight(height: ImageData, strength: number) {
+  const {width, height: rows, data} = height;
+  const canvas = sheet(width, rows), normals = canvas.createImageData(width, rows);
+  const slope = strength / (2 * 255);
+  for (let y = 0; y < rows; y++) {
+    const row = y * width, above = ((y + rows - 1) % rows) * width, below = ((y + 1) % rows) * width;
+    for (let x = 0; x < width; x++) {
+      const nx = (data[4 * (row + (x + width - 1) % width)] - data[4 * (row + (x + 1) % width)]) * slope;
+      const ny = (data[4 * (below + x)] - data[4 * (above + x)]) * slope;
+      const scale = 127.5 / Math.hypot(nx, ny, 1), i = 4 * (row + x);
+      normals.data[i] = 127.5 + nx * scale;
+      normals.data[i + 1] = 127.5 + ny * scale;
+      normals.data[i + 2] = 127.5 + scale;
+      normals.data[i + 3] = 255;
+    }
+  }
+  canvas.putImageData(normals, 0, 0);
+  const map = texture(canvas, false, true);
+  map.anisotropy = 8;
+  return map;
+}
+
 function bake(surface: Surface) {
   const wide = surface === 'concrete' || surface === 'floor' || surface === 'glass' || surface === 'foam';
   const w = wide ? 1024 : 512, h = surface === 'glass' || surface === 'foam' ? 512 : w;
@@ -427,7 +463,8 @@ function bake(surface: Surface) {
   }
   base.putImageData(color,0,0);
   detail.putImageData(packed,0,0);
-  return [texture(base,true,surface !== 'glass'),texture(detail,false,surface !== 'glass')] as const;
+  const normal = surface === 'steel' || surface === 'foam' ? normalFromHeight(packed, surface === 'steel' ? 3.4 : 4) : null;
+  return [texture(base,true,surface !== 'glass'),texture(detail,false,surface !== 'glass'),normal] as const;
 }
 
 const surfaceMaps = new Map<Surface, ReturnType<typeof bake>>();
@@ -437,24 +474,69 @@ function mapsFor(surface: Surface) {
   return maps;
 }
 function stock(surface: Surface, metalness: number, bumpScale: number) {
-  const [base, packed] = mapsFor(surface), detail = packed.clone();
+  if (typeof document === 'undefined' || typeof CanvasRenderingContext2D === 'undefined') {
+    const material = new THREE.MeshStandardMaterial({name:surface, metalness, roughness:.82, bumpScale});
+    if (surface === 'steel' || surface === 'foam') {
+      material.normalMap = new THREE.DataTexture(new Uint8Array([128,128,255,255]), 1, 1);
+      material.normalMap.wrapS = material.normalMap.wrapT = THREE.RepeatWrapping;
+      material.normalMap.anisotropy = 8;
+      material.normalMap.needsUpdate = true;
+      material.normalScale.setScalar(1.2);
+    }
+    return material;
+  }
+  const [base, packed, relief] = mapsFor(surface), detail = packed.clone();
   return new THREE.MeshStandardMaterial({
     name: surface, map: base.clone(), bumpMap: detail, roughnessMap: detail, roughness: 1, bumpScale, metalness,
+    normalMap: relief?.clone() ?? null, normalScale: new THREE.Vector2(1.2, 1.2),
     metalnessMap: surface === 'steel' || surface === 'alloy' || surface === 'grate' ? detail : null,
   });
 }
-export const createConcretePBR = () => {
-  const m = stock('concrete',0,.018);
-  // World walls use a 3 m UV pitch and reach 3.6 m. A 4 m vertical repeat
-  // keeps the capillary line at the foot while the shuttering repeats along X.
-  m.map!.repeat.y = m.bumpMap!.repeat.y = .75;
-  return m;
-};
-export const createConcreteFloorPBR = () => stock('floor',0,.012);
-export const createIndustrialTilePBR = () => stock('tile',0,.009);
+
+const photographs = {
+  concrete: [concreteWallAlbedo, concreteWallNormal, concreteWallRough],
+  floor: [concreteFloorAlbedo, concreteFloorNormal, concreteFloorRough],
+  tile: [tileAlbedo, tileNormal, tileRough],
+  wood: [woodAlbedo, woodNormal, woodRough],
+} as const;
+const photoLoader = new THREE.TextureLoader();
+function photographic(surface: keyof typeof photographs, relief: number, tint: [number, number, number]) {
+  const canLoad = typeof Image !== 'undefined' && typeof document !== 'undefined' &&
+    typeof CanvasRenderingContext2D !== 'undefined';
+  const maps = photographs[surface].map((url, channel) => {
+    let map: THREE.Texture;
+    if (canLoad) {
+      map = photoLoader.load(url, undefined, undefined, () => {
+        const [base, packed] = mapsFor(surface);
+        if (channel === 1) {
+          const g = packed.image.getContext('2d')!;
+          const fallback = normalFromHeight(g.getImageData(0, 0, g.canvas.width, g.canvas.height), 2.8);
+          map.image = fallback.image;
+          fallback.dispose();
+        } else map.image = (channel === 0 ? base : packed).image;
+        map.needsUpdate = true;
+      });
+    } else {
+      const rgb = channel === 0 ? tint : channel === 1 ? [128,128,255] : [190,190,190];
+      map = new THREE.DataTexture(new Uint8Array([...rgb,255]), 1, 1);
+      map.needsUpdate = true;
+    }
+    map.name = surface + [' albedo', ' tangent normal', ' roughness'][channel];
+    map.wrapS = map.wrapT = THREE.RepeatWrapping;
+    map.anisotropy = 8;
+    map.colorSpace = channel === 0 ? THREE.SRGBColorSpace : THREE.NoColorSpace;
+    if (surface === 'concrete') map.repeat.y = .75;
+    return map;
+  });
+  return new THREE.MeshStandardMaterial({name:surface, map:maps[0], normalMap:maps[1], roughnessMap:maps[2],
+    normalScale:new THREE.Vector2(relief,relief), roughness:1, metalness:surface === 'wood' ? .02 : 0});
+}
+export const createConcretePBR = () => photographic('concrete', 1.25, [131,133,124]);
+export const createConcreteFloorPBR = () => photographic('floor', 1.16, [99,101,95]);
+export const createIndustrialTilePBR = () => photographic('tile', 1.32, [148,160,146]);
 export const createRustedSteelPBR = () => stock('steel',.89,.012);
 export const createAcousticFoamPBR = () => stock('foam',0,.022);
-export const createWoodDeskPBR = () => stock('wood',.02,.007);
+export const createWoodDeskPBR = () => photographic('wood', 1.12, [116,89,60]);
 export const createPaperPBR = () => stock('fiber',0,.00025);
 export function createBrushedMetalPBR(color: THREE.ColorRepresentation = 0xffffff) {
   const m = stock('alloy',.83,.003);

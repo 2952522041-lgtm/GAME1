@@ -3,13 +3,24 @@ import {
   type StoryDialogueChoice,
 } from '../data/storyData';
 import type {
-  BulkheadChoice, DocumentId, EvidenceId, GameState, KeyItemId, PowerZoneId, StoryAct,
+  BulkheadChoice, DocumentId, EvidenceId, GameState, KeyItemId, PowerZoneId, StalkerState, StoryAct,
   TapeId, TapePlaybackMode,
 } from '../types';
 
 export const SAVE_VERSION = 2;
 export const OVERLOAD_TRIP_SEC = 5;
 export const BLACKOUT_DURATION_SEC = 28;
+export const HORROR_TIMING = {
+  pumpBlackoutSec: 2.6, dormRattleSec: 2.4, corridorLanternSec: 2.8,
+  firstPatrolDelaySec: 24, patrolDurationSec: 18, patrolCooldownSec: 26, finalChaseDelaySec: 9,
+} as const;
+
+function restingStalker(): StalkerState {
+  return {
+    active: false, phase: 'dormant', position: [5.8, 0, 0], yaw: Math.PI / 2,
+    patrolTimerSec: 0, detection: 0, alertReason: '', doorBangTimerSec: 0, nextWaveSec: 0, peekingRoom: null,
+  };
+}
 
 export function createInitialGameState(): GameState {
   return {
@@ -28,10 +39,8 @@ export function createInitialGameState(): GameState {
       overloadTimerSec: 0, windowFigureAlpha: 0, windowFigureClose: false, cmosGlitch: 0,
       injuries: 0, heartbeatIntensity: 0, slotNoteSlid: false, bloodTrailDiscovered: false,
       act3Triggered: false, act3Survived: false,
-      stalker: {
-        active: false, phase: 'dormant', position: [5.8, 0, 0], yaw: Math.PI / 2,
-        patrolTimerSec: 0, detection: 0, alertReason: '', doorBangTimerSec: 0,
-      },
+      pumpScareDone: false, dormScareDone: false, corridorFlashDone: false, escapeAlarmActive: false,
+      pumpBlackoutSec: 0, dormRattleSec: 0, corridorLanternSec: 0, stalker: restingStalker(),
     },
   };
 }
@@ -39,6 +48,19 @@ export function createInitialGameState(): GameState {
 function add<T>(items: T[], ...newItems: T[]): T[] {
   const missing = newItems.filter(item => !items.includes(item));
   return missing.length ? [...items, ...missing] : items;
+}
+
+export function resolveDiscoveredContradictions(state: GameState): GameState {
+  const found = state.discoveredEvidence;
+  const matches = CONTRADICTIONS.filter(link => found.includes(link.evidenceA)
+    && (found.includes(link.evidenceB) || (link.alternateEvidenceB && found.includes(link.alternateEvidenceB))));
+  const solved = add(state.solvedContradictions, ...matches.map(link => link.id));
+  return solved === state.solvedContradictions ? state : { ...state, solvedContradictions: solved };
+}
+
+function withEvidence(state: GameState, ...ids: EvidenceId[]): GameState {
+  const found = add(state.discoveredEvidence, ...ids);
+  return found === state.discoveredEvidence ? state : resolveDiscoveredContradictions({ ...state, discoveredEvidence: found });
 }
 
 export function getActiveZoneCount(zones: GameState['zones']): number {
@@ -75,10 +97,18 @@ export function discoverDocument(state: GameState, docId: DocumentId): GameState
   if (state.ending !== 'none' || state.discoveredDocuments.includes(docId)) return state;
   if ((docId === 'DOC-LETTER' && !state.dormLockerUnlocked) || (docId === 'DOC-PHOTO' && !state.archiveCabinetUnlocked)
     || (docId === 'DOC-LEDGER' && !state.secretStashOpened)) return state;
-  const next = advanceStoryAct({
-    ...state, discoveredDocuments: add(state.discoveredDocuments, docId),
-    discoveredEvidence: add(state.discoveredEvidence, ...DOCUMENTS[docId].unlocksEvidence),
-  });
+  let horror = state.horror;
+  if (docId === 'ITEM-ZHOU-REMAINS' || docId === 'ITEM-HARDHAT') {
+    const pump = docId === 'ITEM-ZHOU-REMAINS';
+    const dread = Math.min(100, horror.dread + (pump ? 22 : 18));
+    horror = {
+      ...horror, dread, peakDread: Math.max(horror.peakDread, dread),
+      ...(pump ? { pumpScareDone: true, pumpBlackoutSec: HORROR_TIMING.pumpBlackoutSec }
+        : { dormScareDone: true, dormRattleSec: HORROR_TIMING.dormRattleSec }),
+    };
+  }
+  const next = advanceStoryAct(withEvidence({ ...state, horror, discoveredDocuments: add(state.discoveredDocuments, docId) },
+    ...DOCUMENTS[docId].unlocksEvidence));
   if (docId === 'ITEM-ZHOU-REMAINS' && !next.horror.act3Triggered) return startDialogue(next, 'ACT2_CHEN_PUMP_CALL');
   if (docId === 'DOC-SLOT-NOTE' && next.activeDialogueId === null && !next.seenDialogues.includes('ACT1_SHEN_SLOT')) {
     return startDialogue(next, 'ACT1_SHEN_SLOT');
@@ -88,27 +118,21 @@ export function discoverDocument(state: GameState, docId: DocumentId): GameState
 
 export function inspectDocumentBack(state: GameState, docId: DocumentId): GameState {
   if (state.ending !== 'none' || !state.discoveredDocuments.includes(docId)) return state;
-  const evidence = add(state.discoveredEvidence, ...DOCUMENTS[docId].backUnlocksEvidence ?? []);
-  return evidence === state.discoveredEvidence ? state : { ...state, discoveredEvidence: evidence };
+  return withEvidence(state, ...DOCUMENTS[docId].backUnlocksEvidence ?? []);
 }
 export function uvScanDocument(state: GameState, docId: DocumentId): GameState {
   if (state.ending !== 'none' || !state.discoveredDocuments.includes(docId) || state.uvScannedDocuments.includes(docId)) return state;
-  return {
-    ...state, uvScannedDocuments: add(state.uvScannedDocuments, docId),
-    discoveredEvidence: add(state.discoveredEvidence, ...DOCUMENTS[docId].uvUnlocksEvidence ?? []),
-  };
+  return withEvidence({ ...state, uvScannedDocuments: add(state.uvScannedDocuments, docId) },
+    ...DOCUMENTS[docId].uvUnlocksEvidence ?? []);
 }
 export function discoverBloodTrail(state: GameState): GameState {
   if (state.ending !== 'none' || state.horror.bloodTrailDiscovered) return state;
-  return {
-    ...state, discoveredEvidence: add(state.discoveredEvidence, 'CLUE-BLOOD-TRAIL-UV'),
-    horror: { ...state.horror, bloodTrailDiscovered: true },
-  };
+  return withEvidence({ ...state, horror: { ...state.horror, bloodTrailDiscovered: true } }, 'CLUE-BLOOD-TRAIL-UV');
 }
 
 export function collectTape(state: GameState, tapeId: TapeId): GameState {
   if (state.ending !== 'none' || state.collectedTapes.includes(tapeId)) return state;
-  return { ...state, collectedTapes: add(state.collectedTapes, tapeId), discoveredEvidence: add(state.discoveredEvidence, tapeId) };
+  return withEvidence({ ...state, collectedTapes: add(state.collectedTapes, tapeId) }, tapeId);
 }
 export function evaluateTapePlayback(tapeId: TapeId, mode: TapePlaybackMode): boolean {
   const required = TAPES[tapeId].requiredMode;
@@ -117,10 +141,7 @@ export function evaluateTapePlayback(tapeId: TapeId, mode: TapePlaybackMode): bo
 export function applyTapeDecode(state: GameState, tapeId: TapeId, mode: TapePlaybackMode): GameState {
   if (state.ending !== 'none' || !isZonePowered(state, 'ZONE_DORM_ARC') || !state.collectedTapes.includes(tapeId)
     || state.decodedTapes.includes(tapeId) || !evaluateTapePlayback(tapeId, mode)) return state;
-  const next = {
-    ...state, decodedTapes: add(state.decodedTapes, tapeId),
-    discoveredEvidence: add(state.discoveredEvidence, TAPES[tapeId].unlocksEvidence),
-  };
+  const next = withEvidence({ ...state, decodedTapes: add(state.decodedTapes, tapeId) }, TAPES[tapeId].unlocksEvidence);
   return tapeId === 'TAPE-WANG' ? triggerAct3Blackout(next) : next;
 }
 
@@ -162,8 +183,7 @@ export function triggerAct3Blackout(state: GameState): GameState {
     horror: {
       ...state.horror, dread, peakDread: Math.max(state.horror.peakDread, dread), cmosGlitch: 1,
       act3Triggered: true, blackoutActive: true, blackoutRemainingSec: BLACKOUT_DURATION_SEC, overloadTimerSec: 0,
-      stalker: { active: true, phase: 'approaching', position: [5.8, 0, 0], yaw: Math.PI / 2,
-        patrolTimerSec: 0, doorBangTimerSec: 0, detection: 0, alertReason: '北阁的检修梯响了。' },
+      stalker: { ...restingStalker(), active: true, phase: 'approaching', alertReason: '北阁的检修梯响了。' },
     },
   }), 'ACT3_CHEN_UNMASKED');
 }
@@ -203,7 +223,7 @@ export function chooseDialogueOption(state: GameState, choiceId: string): {
   };
   if (choice.unlocksEvidence) {
     if (Object.hasOwn(DOCUMENTS, choice.unlocksEvidence)) next = discoverDocument(next, choice.unlocksEvidence as DocumentId);
-    else next = { ...next, discoveredEvidence: add(next.discoveredEvidence, choice.unlocksEvidence) };
+    else next = withEvidence(next, choice.unlocksEvidence);
   }
   if (choice.triggersBlackout) next = triggerAct3Blackout(next);
   else if (choice.nextNodeId) next = enterNode(next, choice.nextNodeId);
@@ -219,7 +239,11 @@ export function chooseBulkheadSeal(state: GameState, choice: BulkheadChoice): Ga
   if (state.ending !== 'none' || state.act !== 4 || state.bulkheadChoice !== 'none' || choice === 'none') return state;
   if (choice === 'SEAL_BOTH' && !canSealBoth(state)) return state;
   const response = { SEAL_SHEN: 'ACT4_SEALED_SHEN', SEAL_CHEN: 'ACT4_SEALED_CHEN', SEAL_BOTH: 'ACT4_SEALED_BOTH' };
-  return enterNode({ ...state, bulkheadChoice: choice }, response[choice]);
+  const stalker = restingStalker();
+  if (choice === 'SEAL_BOTH') stalker.nextWaveSec = HORROR_TIMING.finalChaseDelaySec;
+  return enterNode({
+    ...state, bulkheadChoice: choice, horror: { ...state.horror, escapeAlarmActive: true, blackoutRemainingSec: 0, stalker },
+  }, response[choice]);
 }
 export function mountExitWheel(state: GameState): GameState {
   if (state.ending !== 'none' || state.wheelMountedOnExit
@@ -231,7 +255,10 @@ export function attemptExitEscape(state: GameState): GameState {
   const endings = { SEAL_SHEN: 'bad_freed_killer', SEAL_CHEN: 'true_dawn_escape', SEAL_BOTH: 'secret_seal_both' } as const;
   // On the evidence-only route Shen passes her copy through the hatch.
   const leaving = state.bulkheadChoice === 'SEAL_CHEN' ? collectTape(state, 'TAPE-WANG') : state;
-  return { ...leaving, activeDialogueId: null, ending: endings[state.bulkheadChoice] };
+  return {
+    ...leaving, activeDialogueId: null, ending: endings[state.bulkheadChoice],
+    horror: { ...leaving.horror, escapeAlarmActive: false, blackoutRemainingSec: 0, stalker: restingStalker() },
+  };
 }
 export function unlockNextHintTier(state: GameState, hintId: string): GameState {
   if (state.ending !== 'none' || !HINT_TIERS.some(hint => hint.id === hintId)) return state;

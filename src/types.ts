@@ -87,7 +87,8 @@ export type InteractableKind =
   | 'bulkhead_control'
   | 'door'
   | 'exit_door'
-  | 'blood_trail';
+  | 'blood_trail'
+  | 'hide_spot';
 
 export interface InteractableDef {
   id: string;
@@ -210,6 +211,8 @@ export interface StalkerState {
   detection: number; // 0..100
   alertReason: string;
   doorBangTimerSec: number;
+  nextWaveSec?: number;
+  peekingRoom?: RoomId | null;
 }
 
 export interface HorrorEvent {
@@ -227,7 +230,11 @@ export interface HorrorEvent {
     | 'stalker_grab_hit'
     | 'cctv_figure_flash'
     | 'intercom_cough'
-    | 'sedative_hiss';
+    | 'sedative_hiss'
+    | 'pump_bulb_pop'
+    | 'dorm_door_rattle'
+    | 'distant_lantern_pass'
+    | 'alarm_siren';
   roomId: RoomId;
   intensity: number;
   timestampMs: number;
@@ -250,6 +257,13 @@ export interface HorrorState {
   bloodTrailDiscovered: boolean;
   act3Triggered: boolean;
   act3Survived: boolean;
+  pumpScareDone?: boolean;
+  dormScareDone?: boolean;
+  corridorFlashDone?: boolean;
+  pumpBlackoutSec?: number;
+  dormRattleSec?: number;
+  corridorLanternSec?: number;
+  escapeAlarmActive?: boolean;
   stalker: StalkerState;
 }
 

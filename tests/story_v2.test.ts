@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, expectTypeOf, it, vi } from 'vitest';
 import {
-  CHARACTER_DOSSIERS, CONTRADICTIONS, DIALOGUES, DOCUMENTS, ENDING_SCENES, EVIDENCE_CATALOG,
+  CHARACTER_DOSSIERS, CONTRADICTIONS, CORE_TRUTHS, DIALOGUES, DOCUMENTS, ENDING_SCENES, EVIDENCE_CATALOG,
   HINT_TIERS, POWER_ZONE_LIST, POWER_ZONES, STORY_CONSTANTS, TAPES,
 } from '../src/data/storyData';
 import type { BulkheadChoice, EvidenceId, GameState, HorrorEvent, RoomId, TapePlaybackMode } from '../src/types';
@@ -79,9 +79,6 @@ function gatherCase(): GameState {
   s = discoverDocument(s, 'DOC-SCRATCH');
   return tryOpenSecretStash(walk(s, 'DUCT-07'));
 }
-function solveCase(s: GameState): GameState {
-  return CONTRADICTIONS.reduce((current, link) => tryLinkContradiction(current, link.evidenceA, link.evidenceB), s);
-}
 function getMainWheel(s: GameState): GameState {
   const powered = isZonePowered(s, 'ZONE_ISO') ? s : togglePowerZone(s, 'ZONE_ISO');
   return collectKeyItem(walk(powered, 'ISO-06'), 'ITEM-WHEEL-MAIN');
@@ -100,18 +97,56 @@ describe('the records brought out of Sub-07', () => {
     expect(CHARACTER_DOSSIERS.map(person => person.id)).toEqual(['CHEN', 'SHEN', 'ZHOU', 'LIN', 'WANG', 'PLAYER']);
     expect(new Set(CHARACTER_DOSSIERS.map(person => person.portraitHint)).size).toBe(6);
     expect(HINT_TIERS.map(h => h.act)).toEqual([1, 2, 3, 4, 4]);
+  });
+
+  it('fits each surface and spoken exchange in a glance, keeping the actionable clues on the objects', () => {
     for (const doc of Object.values(DOCUMENTS)) {
-      expect(doc.frontText.length).toBeGreaterThanOrEqual(5);
-      expect(doc.frontText.length).toBeLessThanOrEqual(8);
-      expect(doc.frontText.every(line => line.length >= 15)).toBe(true);
-      expect(doc.backText.length).toBeGreaterThanOrEqual(2);
+      expect([2, 3]).toContain(doc.frontText.length);
+      expect(doc.backText).toHaveLength(1);
+      for (const side of [doc.uvFrontText, doc.uvBackText]) if (side) expect(side).toHaveLength(1);
+      for (const line of [...doc.frontText, ...doc.backText, ...doc.uvFrontText ?? [], ...doc.uvBackText ?? []]) {
+        expect(line).toMatch(/^[^\r\n]{1,38}$/u);
+      }
     }
+    for (const tape of Object.values(TAPES)) {
+      expect(tape.normalTranscript).toMatch(/^[^\r\n]{1,38}$/u);
+      expect([2, 3]).toContain(tape.decodedTranscript.match(/[。！？]/gu)?.length);
+      expect(tape.decodedTranscript.length).toBeLessThanOrEqual(80);
+    }
+    for (const node of Object.values(DIALOGUES)) {
+      expect([1, 2]).toContain(node.lines.length);
+      for (const line of node.lines) expect(line).toMatch(/^[^\r\n]{1,38}$/u);
+    }
+    for (const person of CHARACTER_DOSSIERS) {
+      for (const field of [person.knownTraits, person.claimedStatus]) expect(field).toMatch(/^[^。！？\n]{1,32}[。！？]$/u);
+    }
+    expect(DOCUMENTS['DOC-ORDER'].backText[0]).toContain('王磊 10/19');
+    expect(DOCUMENTS['DOC-PUMP-LOG'].frontText.join('')).toMatch(/负荷.*跳闸/);
     expect(DOCUMENTS['ITEM-HARDHAT'].uvBackText?.join('')).toContain('0419');
-    expect(DOCUMENTS['ITEM-HARDHAT'].frontText.join('')).toMatch(/铺位牌.*十一月.*十四日/);
+    expect(DOCUMENTS['DOC-MEDICAL'].frontText.join('')).toMatch(/挂锁.*1114/);
     expect(DOCUMENTS['ITEM-ZHOU-REMAINS'].frontText.join('')).toContain('23:12');
     expect(DOCUMENTS['DOC-EXP-LOG'].frontText.at(-1)).toContain('2004.11.14 23:00');
+    expect(DOCUMENTS['DOC-MEDICAL'].frontText.join('')).toMatch(/陈默.*抽烟.*左手/);
     expect(DOCUMENTS['DOC-PHOTO'].subtitle).toContain('23:18');
-    expect(DOCUMENTS['DOC-LEDGER'].frontText.join('')).toMatch(/十四个月/);
+    expect(DOCUMENTS['DOC-PHOTO'].backText[0]).toMatch(/04号.*沈岚/);
+    expect(DOCUMENTS['DOC-SCRATCH'].frontText.join('')).toMatch(/DUCT-07.*松动水泥板/);
+    expect(DOCUMENTS['DOC-LEDGER'].frontText.join('')).toMatch(/顾承安.*十四个月/);
+  });
+
+  it('reveals each core truth from any one of its named clues or deductions', () => {
+    const unlocked = (discoveredEvidence: EvidenceId[] = [], solvedContradictions: string[] = []) =>
+      CORE_TRUTHS.filter(t => t.isUnlocked({ discoveredEvidence, solvedContradictions })).map(t => t.id);
+    expect(CORE_TRUTHS.map(t => [t.id, t.title, t.summary])).toEqual([
+      ['chen_fake', '假“周海”', '周海三年前就死在泵房格栅下，喇叭里是右手烫伤的陈默。'],
+      ['monthly_trap', '月度诱杀', '顾先生每月骗一名外包工下井，给陈默当“白纸”活体受试者。'],
+      ['shen_guilt', '沈岚黑历史', '拍立得与总账证明沈岚连领 14 个月封口费，亲手按住过 04 号。'],
+    ]);
+    expect(unlocked(['DOC-PHOTO', 'TAPE-WANG'])).toEqual([]);
+    expect(unlocked(['CLUE-ZHOU-DEAD'])).toEqual(['chen_fake']);
+    for (const id of ['dead-zhou', 'left-hand-smoker']) expect(unlocked([], [id])).toEqual(['chen_fake']);
+    expect(unlocked(['CLUE-WANG-TAPE'])).toEqual(['monthly_trap']);
+    for (const id of ['monthly-bait', 'fresh-blood-trap']) expect(unlocked([], [id])).toEqual(['monthly_trap']);
+    for (const id of ['CLUE-PHOTO-REFLECTION', 'DOC-LEDGER'] as const) expect(unlocked([id])).toEqual(['shen_guilt']);
   });
 
   it('keeps engineering units, filters, calculations and supernatural explanations out of player-facing text', () => {
@@ -218,7 +253,7 @@ const pairs = [
 ] as const;
 describe('cross-examination on the case board', () => {
   it.each(pairs)('accepts %s with %s and %s in either slot, exactly once', (id, a, b) => {
-    const all = gatherCase(), empty = createInitialGameState();
+    const all = { ...gatherCase(), solvedContradictions: [] }, empty = createInitialGameState();
     expect(tryLinkContradiction(empty, a, b)).toBe(empty);
     for (const [first, second] of [[a, b], [b, a]] as const) {
       const linked = tryLinkContradiction(all, first, second);
@@ -228,7 +263,7 @@ describe('cross-examination on the case board', () => {
     expect(tryLinkContradiction(all, a, a)).toBe(all);
   });
   it('solves the five cases in every one of the 120 investigation orders', () => {
-    const all = gatherCase();
+    const all = { ...gatherCase(), solvedContradictions: [] };
     expect(tryLinkContradiction(all, 'DOC-ORDER', 'DOC-LEDGER')).toBe(all);
     let orders = 0;
     function visit(s: GameState, remaining: typeof CONTRADICTIONS) {
@@ -238,6 +273,37 @@ describe('cross-examination on the case board', () => {
     visit(all, CONTRADICTIONS);
     expect(orders).toBe(120);
     expect(CONTRADICTIONS.map(c => c.exposesCharacter)).toEqual(['CHEN', 'CHEN', 'SPONSOR', 'CHEN', 'SHEN']);
+  });
+
+  it('deduces matches when the second item arrives by pickup, flip, UV, testimony or decode', () => {
+    const empty = createInitialGameState();
+    const remains = discoverDocument(empty, 'ITEM-ZHOU-REMAINS');
+    expect(remains.solvedContradictions).toEqual([]);
+    const letter = discoverDocument(tryUnlockDormLocker(remains, '1114'), 'DOC-LETTER');
+    expect(letter.solvedContradictions).toEqual(['dead-zhou']);
+    const atSlot = walk(reply(reply(remains, 'play_dumb'), 'end'), 'COR-02');
+    expect(reply(atSlot, 'take_note').solvedContradictions).toEqual(['dead-zhou']);
+
+    const chart = discoverDocument(empty, 'DOC-MEDICAL');
+    expect(chart.solvedContradictions).toEqual([]);
+    expect(uvScanDocument(chart, 'DOC-MEDICAL').solvedContradictions).toEqual(['left-hand-smoker']);
+    expect(discoverDocument(discoverDocument(empty, 'DOC-EXP-LOG'), 'DOC-MEDICAL').solvedContradictions).toEqual(['left-hand-smoker']);
+    const trail = discoverBloodTrail(empty), order = discoverDocument(empty, 'DOC-ORDER');
+    expect(discoverDocument(trail, 'DOC-ORDER').solvedContradictions).toEqual(['fresh-blood-trap']);
+    expect(discoverBloodTrail(order).solvedContradictions).toEqual(['fresh-blood-trap']);
+
+    const hat = discoverDocument(empty, 'ITEM-HARDHAT');
+    expect(playWang(hat).solvedContradictions).toEqual(['monthly-bait']);
+    expect(discoverDocument(playWang(empty), 'ITEM-HARDHAT').solvedContradictions).toEqual(['monthly-bait']);
+    const stash = tryOpenSecretStash(discoverDocument(empty, 'DOC-SCRATCH'));
+    const photo = discoverDocument(tryUnlockArchiveCabinet(stash, '0419'), 'DOC-PHOTO');
+    expect(photo.solvedContradictions).toEqual([]);
+    for (const inspect of [inspectDocumentBack, uvScanDocument]) {
+      const seen = inspect(photo, 'DOC-PHOTO');
+      expect(seen.solvedContradictions).toEqual(['shen-blood-hands']);
+      expect(tryLinkContradiction(seen, 'DOC-LEDGER', 'CLUE-PHOTO-REFLECTION')).toBe(seen);
+    }
+    expect([...gatherCase().solvedContradictions].sort()).toEqual(CONTRADICTIONS.map(c => c.id).sort());
   });
 });
 
@@ -292,9 +358,11 @@ describe('generator and scripted cues', () => {
     expect(events.filter(e => e.type === 'blackout_start').map(e => e.timestampMs)).toEqual([5000]);
   });
 
-  it('plays the slam and three knocks once, preserving both conversations if the player goes straight to the corridor', () => {
+  it('puts the face at the glass on the slam and sweeps the far corridor once on entry', () => {
     const arrival = stepHorrorDirector(createInitialGameState(), input('COR-02'), 0.1);
-    expect(arrival.events.map(e => e.type)).toEqual(['exit_slam', 'pipe_triple_knock', 'slot_note_slide']);
+    expect(arrival.events.map(e => e.type)).toEqual(['exit_slam', 'glass_figure_loom', 'distant_lantern_pass', 'pipe_triple_knock', 'slot_note_slide']);
+    expect(arrival.events.find(e => e.type === 'distant_lantern_pass')?.position).toEqual([16.8, 1.4, 0]);
+    expect(arrival.state.horror).toMatchObject({ windowFigureAlpha: 1, windowFigureClose: true, corridorFlashDone: true, corridorLanternSec: 2.8 });
     expect(arrival.state.activeDialogueId).toBe('ACT1_CHEN_INTRO');
     const afterPa = reply(reply(arrival.state, 'silence'), 'end');
     const note = stepHorrorDirector(afterPa, input('COR-02'), 0.1);
@@ -305,8 +373,50 @@ describe('generator and scripted cues', () => {
     const revisit = stepHorrorDirector(walk(act2, 'CR-01'), input('COR-02'), 0.1);
     expect(revisit.events).toEqual([]);
     expect(revisit.state.activeDialogueId).toBeNull();
+    expect(stepHorrorDirector(revisit.state, input('COR-02'), 3).state.horror.corridorLanternSec).toBe(0);
     const order = discoverDocument(createInitialGameState(), 'DOC-ORDER');
-    expect(stepHorrorDirector(order, input('CR-01'), 0.1).events.map(e => e.type)).toEqual(['exit_slam']);
+    const atDesk = stepHorrorDirector(order, input('CR-01'), 0.1);
+    expect(atDesk.events.map(e => e.type)).toEqual(['exit_slam', 'glass_figure_loom']);
+    expect(atDesk.state.horror.corridorFlashDone).toBe(false);
+    expect(stepHorrorDirector(atDesk.state, input('COR-02'), 0.1).events.map(e => e.type)).toContain('distant_lantern_pass');
+    const lateOrder = discoverDocument(stepHorrorDirector(createInitialGameState(), input('CR-01'), 2.95).state, 'DOC-ORDER');
+    const overlap = stepHorrorDirector(lateOrder, input('CR-01', { lookingAtObservationGlass: true }), 0.05);
+    expect(overlap.events.filter(e => e.type === 'glass_figure_loom')).toHaveLength(1);
+    expect(overlap.events.some(e => e.type === 'exit_slam')).toBe(true);
+  });
+
+  it.each([
+    ['ITEM-ZHOU-REMAINS', 'PWR-03', 'pumpScareDone', 'pumpBlackoutSec', 2.6, 22, 'pump_bulb_pop', 'intercom_cough'],
+    ['ITEM-HARDHAT', 'DOR-04', 'dormScareDone', 'dormRattleSec', 2.4, 18, 'dorm_door_rattle', 'stalker_footsteps'],
+  ] as const)('arms %s on pickup and plays the two spatial sounds once', (id, room, done, timer, seconds, dread, cue, follow) => {
+    const before = walk(openActTwo(), room);
+    const armed = discoverDocument(freeze(before), id);
+    expect(armed.horror[done]).toBe(true);
+    expect(armed.horror[timer]).toBe(seconds);
+    expect(armed.horror.dread).toBeCloseTo(before.horror.dread + dread);
+    const tense = { ...before, horror: { ...before.horror, dread: 96, peakDread: 98 } };
+    expect(discoverDocument(tense, id).horror).toMatchObject({ dread: 100, peakDread: 100 });
+    const motion = input(room, { playerForward: [1, 0, 0] });
+    const first = stepHorrorDirector(armed, motion, 0.1);
+    expect(first.events.map(e => [e.type, e.roomId])).toEqual([[cue, room], [follow, room]]);
+    for (const event of first.events) {
+      const [x, , z] = event.position!;
+      if (room === 'PWR-03') {
+        expect(x).toBeLessThan(positions[room][0]);
+        expect(x).toBeGreaterThan(positions[room][0] - 1.5);
+        expect(z).toBe(positions[room][2]);
+      } else {
+        expect(x).toBe(14);
+        expect(z).toBeGreaterThan(1.8); expect(z).toBeLessThan(2.2);
+      }
+    }
+    expect(first.state.horror[timer]).toBeCloseTo(seconds - 0.1);
+    expect(discoverDocument(first.state, id)).toBe(first.state);
+    const last = stepHorrorDirector(first.state, motion, seconds - 0.1);
+    expect(last.events).toEqual([]);
+    expect(last.state.horror[timer]).toBe(0);
+    expect(last.state.horror[done]).toBe(true);
+    expect(last.state.zones).toEqual(before.zones);
   });
 
   it('locates the human figure, monitor flicker, smoker and knocking in the station', () => {
@@ -356,7 +466,7 @@ describe('the intercom and wall handset', () => {
     expect(startDialogue(withProof, 'ACT3_CHEN_UNMASKED')).toEqual(cut.state);
   });
 
-  it('offers the photograph OR the ledger at the handset, and requires solved deductions for the final accusations', () => {
+  it('offers the photograph OR the ledger at the handset and unlocks the final accusations as proof arrives', () => {
     const plain = walk(openActFour(), 'DUCT-07');
     expect(plain.activeDialogueId).toBe('ACT3_SHEN_HANDSET');
     expect(getAvailableDialogueChoices(plain).map(c => c.id)).toEqual(['trust', 'ask_2001']);
@@ -368,13 +478,15 @@ describe('the intercom and wall handset', () => {
       expect(r.state.shenTrust).toBe(s.shenTrust - 30);
       expect(r.state.activeDialogueId).toBe('ACT3_SHEN_ICE');
     }
-    const all = gatherCase();
-    const final = startDialogue(all, 'ACT4_FINAL_STANDOFF_CHEN');
-    expect(getAvailableDialogueChoices(final).map(c => c.id)).toEqual(['terms']);
-    const shen = startDialogue(all, 'ACT4_FINAL_STANDOFF_SHEN');
+    const final = startDialogue(plain, 'ACT4_FINAL_STANDOFF_CHEN');
+    expect(getAvailableDialogueChoices(final).map(c => c.id)).toEqual(['terms', 'third_name']);
+    const shen = startDialogue(photo, 'ACT4_FINAL_STANDOFF_SHEN');
     expect(chooseDialogueOption(shen, 'paid_guard').state).toBe(shen);
-    expect(getAvailableDialogueChoices(startDialogue(solveCase(all), 'ACT4_FINAL_STANDOFF_CHEN'))).toHaveLength(5);
-    expect(getAvailableDialogueChoices(startDialogue(solveCase(all), 'ACT4_FINAL_STANDOFF_SHEN'))).toHaveLength(3);
+    const all = gatherCase();
+    expect(getAvailableDialogueChoices(startDialogue(all, 'ACT4_FINAL_STANDOFF_CHEN')).map(c => c.id))
+      .toEqual(['terms', 'dead_zhou', 'left_hand', 'monthly', 'third_name']);
+    expect(getAvailableDialogueChoices(startDialogue(all, 'ACT4_FINAL_STANDOFF_SHEN')).map(c => c.id))
+      .toEqual(['promise', 'purge', 'paid_guard']);
   });
 
   it('visits every written node and executes every individual choice from a legitimate scene', () => {
@@ -395,7 +507,7 @@ describe('the intercom and wall handset', () => {
         explore(r.state);
       }
     }
-    const all = solveCase(gatherCase());
+    const all = gatherCase();
     for (const root of [hearIntro(), hearShen(), findMedicalProof(findRemains(openActTwo())), all,
       startDialogue(all, 'ACT4_FINAL_STANDOFF_CHEN'), startDialogue(all, 'ACT4_FINAL_STANDOFF_SHEN'),
       ...(['SEAL_CHEN', 'SEAL_SHEN', 'SEAL_BOTH'] as const).map(c => chooseBulkheadSeal(all, c))]) explore(root);
@@ -460,6 +572,93 @@ describe('the living patrol', () => {
     expect(new Set(footsteps.map(e => e.id)).size).toBe(footsteps.length);
   });
 
+  it('starts an 18-second lit patrol at 24 seconds, stops at doorways, then returns after 26 seconds', () => {
+    const start = togglePowerZone(openActFour(), 'ZONE_DORM_ARC');
+    const cover = input('DOR-04', { inHidingSpot: true });
+    expect(start.horror.stalker.nextWaveSec).toBe(24);
+    const quiet = stepHorrorDirector(start, cover, 23.99).state;
+    expect(quiet.horror.stalker.active).toBe(false);
+    expect(quiet.horror.stalker.nextWaveSec).toBeCloseTo(0.01);
+    const arrival = stepHorrorDirector(quiet, cover, 0.01);
+    expect(arrival.state.horror).toMatchObject({ blackoutActive: false, blackoutRemainingSec: 18, stalker: { active: true, phase: 'patrolling' } });
+    expect(arrival.events.map(e => e.type)).toContain('crowbar_scrape');
+    let s = arrival.state;
+    const peeks = new Set<RoomId>(), steps = new Set<number>(), peeksAtRest = new Set<RoomId>();
+    const events: HorrorEvent[] = [];
+    for (let i = 0; i < 144; i++) {
+      const prev = s.horror.stalker;
+      const tick = stepHorrorDirector(s, cover, 0.125);
+      s = tick.state;
+      const chen = s.horror.stalker;
+      if (chen.peekingRoom) {
+        peeks.add(chen.peekingRoom);
+        if (chen.peekingRoom === prev.peekingRoom && chen.position[0] === prev.position[0]) peeksAtRest.add(chen.peekingRoom);
+        expect(Math.cos(chen.yaw) * (chen.peekingRoom === 'DOR-04' || chen.peekingRoom === 'PWR-03' ? 1 : -1)).toBeGreaterThan(0.9);
+      }
+      events.push(...tick.events);
+      for (const e of tick.events) if (e.type === 'stalker_footsteps') steps.add(e.position![0]);
+      expect(s.horror.blackoutActive).toBe(false);
+      expect(s.zones).toEqual(start.zones);
+    }
+    expect(peeks).toEqual(new Set(['ARC-05', 'DOR-04', 'DUCT-07', 'PWR-03']));
+    expect(peeksAtRest).toEqual(peeks);
+    expect(steps.size).toBeGreaterThan(2);
+    expect(events.filter(e => e.type === 'crowbar_scrape').length).toBeGreaterThanOrEqual(peeks.size);
+    expect(events.some(e => e.type === 'blackout_start' || e.type === 'blackout_end')).toBe(false);
+    expect(s.horror).toMatchObject({ injuries: 0, blackoutRemainingSec: 0, stalker: { active: false, peekingRoom: null, nextWaveSec: 26 } });
+    const sprint = input('ARC-05', { isMoving: true, isSprinting: true });
+    expect(stepHorrorDirector(s, sprint, 12.99).state.horror.stalker.nextWaveSec).toBeCloseTo(0.02);
+    expect(stepHorrorDirector(s, sprint, 13).state.horror.blackoutRemainingSec).toBe(18);
+    const multiple = stepHorrorDirector(start, cover, 24 + 18 + 26 + 3).state;
+    expect(multiple.horror.blackoutRemainingSec).toBeCloseTo(15);
+    expect(multiple.horror.stalker.peekingRoom).toBe('ARC-05');
+  });
+
+  it('lets a dark hiding spot break sight unless Chen was already hunting within 4.2 metres', () => {
+    const start = stepHorrorDirector(openActFour(), input('ARC-05'), 24).state;
+    const hidden = input('COR-02', { playerPos: [7.8, 1.65, 0.1], isMoving: true, isSprinting: true, inHidingSpot: true });
+    const swept = stepHorrorDirector(start, hidden, 18);
+    expect(swept.state.horror).toMatchObject({ injuries: 0, stalker: { active: false, detection: 0 } });
+    expect(swept.events.some(e => e.type === 'stalker_grab_hit')).toBe(false);
+    const lit = stepHorrorDirector(start, input('COR-02', { playerPos: [15, 1.65, 0], flashlightMode: 'white' }), 1.25).state;
+    expect(lit.horror.stalker.phase).toBe('hunting');
+    const x = lit.horror.stalker.position[0];
+    const hideAt = (distance: number) => input('COR-02', { playerPos: [x + distance, 1.65, 0], ...concealed });
+    expect(stepHorrorDirector(lit, hideAt(4.21), 0.1).state.horror.stalker.phase).toBe('patrolling');
+    expect(stepHorrorDirector(lit, hideAt(4.19), 1.4).state.horror.injuries).toBe(1);
+    const runner = stepHorrorDirector(start, input('COR-02', { isMoving: true, isSprinting: true }), 1.2);
+    expect(runner.state.horror.stalker.phase).toBe('hunting');
+  });
+
+  it('runs the generator trip independently while Chen patrols under power', () => {
+    let s = stepHorrorDirector(openActFour(), input('ARC-05'), 24).state;
+    s = togglePowerZone(togglePowerZone(s, 'ZONE_DORM_ARC'), 'ZONE_ISO');
+    const trip = stepHorrorDirector(s, input('ARC-05', concealed), 5);
+    expect(trip.events.filter(e => e.type === 'blackout_start').map(e => e.roomId)).toEqual(['PWR-03']);
+    expect(trip.state.horror).toMatchObject({ blackoutActive: false, blackoutRemainingSec: 13, stalker: { active: true } });
+    const retreat = stepHorrorDirector(trip.state, input('ARC-05', concealed), 13).state;
+    expect(retreat.zones).toEqual(trip.state.zones);
+    expect(retreat.horror.stalker.nextWaveSec).toBe(26);
+  });
+
+  it('follows a visible light through the dorm opening and loses it behind the adjacent wall', () => {
+    const peek = stepHorrorDirector(openActFour(), input('DOR-04', { inHidingSpot: true }), 24 + 6.25).state;
+    expect(peek.horror.stalker.peekingRoom).toBe('DOR-04');
+    const creeping = input('DOR-04', { playerPos: [14, 1.65, 3.4], isCrouching: true, isMoving: true });
+    expect(stepHorrorDirector(peek, creeping, 1.7).state.horror.stalker.phase).toBe('hunting');
+    expect(stepHorrorDirector(peek, { ...creeping, inHidingSpot: true }, 1.7).state.horror.stalker.detection).toBe(0);
+    const lit = input('DOR-04', { playerPos: [14, 1.65, 3.4], flashlightMode: 'white' });
+    const acquired = stepHorrorDirector(peek, lit, 1.2).state;
+    expect(acquired.horror.stalker.phase).toBe('hunting');
+    expect(stepHorrorDirector(acquired, lit, 0.2).state.horror.stalker.phase).toBe('hunting');
+    const wall = input('DOR-04', { playerPos: [16.8, 1.65, 3.4], flashlightMode: 'white' });
+    expect(stepHorrorDirector(acquired, wall, 0.1).state.horror.stalker.phase).toBe('patrolling');
+    memoryStorage();
+    const caught = stepHorrorDirector(playWang(openActTwo()), lit, 150).state;
+    expect(caught.act).toBe(4); expect(caught.ending).toBe('bad_killed_underground');
+    expect(saveGameState(caught)).toBe(true);
+  });
+
   it('acquires a runner in a doorway but cannot see through the adjacent wall or a dark crouched side room', () => {
     const cut = playWang(openActTwo());
     for (const [position, crouching, detection] of [
@@ -497,6 +696,51 @@ function confrontWithChart(): GameState {
 }
 
 describe('the two bulkheads and four complete endings', () => {
+  it.each(['SEAL_CHEN', 'SEAL_SHEN', 'SEAL_BOTH'] as const)('sounds the alarm from the instant of %s across long frames and reloads', choice => {
+    memoryStorage();
+    const cover = input('ARC-05', { inHidingSpot: true });
+    const patrol = stepHorrorDirector(gatherCase(), cover, 25).state;
+    expect(patrol.horror.stalker.active).toBe(true);
+    const sealed = chooseBulkheadSeal(patrol, choice);
+    expect(sealed.horror).toMatchObject({ escapeAlarmActive: true, blackoutActive: false, stalker: { active: false } });
+    const offset = Math.round(sealed.elapsedSec * 1000);
+    const times = (events: HorrorEvent[], type: HorrorEvent['type']) => events.filter(e => e.type === type).map(e => e.timestampMs - offset);
+    const long = stepHorrorDirector(sealed, cover, 22.1);
+    expect(times(long.events, 'alarm_siren')).toEqual([4200, 8400, 12600, 16800, 21000]);
+    expect(times(long.events, 'door_pounding')).toEqual([5500, 11000, 16500, 22000]);
+    const before = stepHorrorDirector(sealed, cover, 4.19);
+    expect(times(before.events, 'alarm_siren')).toEqual([]);
+    expect(saveGameState(before.state)).toBe(true);
+    const rest = stepHorrorDirector(loadGameState()!, cover, 22.1 - 4.19);
+    expect(times(rest.events, 'alarm_siren')).toEqual(times(long.events, 'alarm_siren'));
+    expect(times(rest.events, 'door_pounding')).toEqual(times(long.events, 'door_pounding'));
+    expect(long.state.horror.stalker.active).toBe(choice === 'SEAL_BOTH');
+  });
+
+  it('gives nine seconds after sealing both, then pursues until the wheel turns or the second grab lands', () => {
+    memoryStorage();
+    const sealed = chooseBulkheadSeal(gatherCase(), 'SEAL_BOTH');
+    expect(sealed.horror.stalker.nextWaveSec).toBe(9);
+    const sprint = input('DUCT-07', { isMoving: true, isSprinting: true });
+    const safe = stepHorrorDirector(sealed, sprint, 8.99).state;
+    expect(safe.horror.stalker.active).toBe(false);
+    const breach = stepHorrorDirector(safe, sprint, 0.01);
+    expect(breach.state.horror.stalker).toMatchObject({ active: true, phase: 'patrolling', nextWaveSec: 0 });
+    expect(breach.events.find(e => e.type === 'crowbar_scrape')?.roomId).toBe('COR-02');
+    const lingering = stepHorrorDirector(breach.state, input('ARC-05', { inHidingSpot: true }), 33).state;
+    expect(lingering.horror.stalker.active).toBe(true);
+    expect(saveGameState(lingering)).toBe(true);
+    const chase = stepHorrorDirector(loadGameState()!, input('COR-02', { playerPos: [18.5, 1.65, 0], flashlightMode: 'white' }), 1.25).state;
+    expect(chase.horror.stalker.phase).toBe('hunting');
+    const escaped = leave(chase);
+    expect(escaped.ending).toBe('secret_seal_both');
+    expect(escaped.horror.stalker.active).toBe(false);
+    expect(saveGameState(escaped)).toBe(true);
+    const caught = stepHorrorDirector(chase, input('COR-02', { flashlightMode: 'white' }), 25).state;
+    expect(caught.act).toBe(4); expect(caught.ending).toBe('bad_killed_underground');
+    expect(saveGameState(caught)).toBe(true); expect(loadGameState()).toEqual(caught);
+  });
+
   it('accepts either Chen proof together with either Shen proof, and neither side alone', () => {
     const wheelOnly = hide(triggerAct3Blackout(createInitialGameState()));
     expect(chooseBulkheadSeal(wheelOnly, 'SEAL_BOTH')).toBe(wheelOnly);
@@ -568,7 +812,7 @@ describe('the two bulkheads and four complete endings', () => {
   });
 
   it('takes the ledger and backup wheel from Wang’s panel and carries both killers’ evidence out alone', () => {
-    let s = solveCase(gatherCase());
+    let s = gatherCase();
     expect(s.keyItems).toContain('ITEM-WHEEL-BACKUP');
     expect(s.keyItems).not.toContain('ITEM-WHEEL-MAIN');
     s = reply(reply(s, 'confront'), 'end');
@@ -628,6 +872,51 @@ function replaceField(s: GameState, path: string, replacement: unknown): string 
 afterEach(() => vi.unstubAllGlobals());
 
 describe('durable V2 saves', () => {
+  it('loads original V2 slots, deduces existing proof, and starts the right remaining encounter', () => {
+    const store = memoryStorage();
+    const cover = input('DOR-04', { inHidingSpot: true });
+    for (const choice of ['none', 'SEAL_BOTH'] as const) {
+      const old = chooseBulkheadSeal(gatherCase(), choice);
+      old.solvedContradictions = ['monthly-bait'];
+      for (const key of ['pumpScareDone', 'dormScareDone', 'corridorFlashDone', 'pumpBlackoutSec', 'dormRattleSec', 'corridorLanternSec', 'escapeAlarmActive'] as const) {
+        delete old.horror[key];
+      }
+      delete old.horror.stalker.nextWaveSec;
+      delete old.horror.stalker.peekingRoom;
+      old.horror.stalker.patrolTimerSec = 28;
+      store.setItem(SAVE_KEY, JSON.stringify(old));
+      const loaded = loadGameState()!;
+      expect(loaded.solvedContradictions).toHaveLength(5);
+      expect(loaded.horror).toMatchObject({
+        pumpScareDone: true, dormScareDone: true, corridorFlashDone: true, pumpBlackoutSec: 0, dormRattleSec: 0,
+        escapeAlarmActive: choice === 'SEAL_BOTH', stalker: { peekingRoom: null, nextWaveSec: choice === 'none' ? 24 : 9 },
+      });
+      const tick = stepHorrorDirector(loaded, cover, choice === 'none' ? 24 : 9);
+      expect(tick.state.horror.stalker.active).toBe(true);
+      expect(tick.events.some(e => e.type === 'pump_bulb_pop' || e.type === 'dorm_door_rattle')).toBe(false);
+      expect(saveGameState(tick.state)).toBe(true);
+    }
+  });
+
+  it('resumes armed room scares once, half-spent timers silently, and an in-progress doorway peek in place', () => {
+    memoryStorage();
+    const armed = discoverDocument(findRemains(openActTwo()), 'ITEM-HARDHAT');
+    const dorm = input('DOR-04');
+    expect(saveGameState(armed)).toBe(true);
+    const tick = stepHorrorDirector(loadGameState()!, dorm, 0.4);
+    expect(tick.events.map(e => e.type)).toEqual(['pump_bulb_pop', 'intercom_cough', 'dorm_door_rattle', 'stalker_footsteps']);
+    expect(saveGameState(tick.state)).toBe(true);
+    const after = stepHorrorDirector(loadGameState()!, dorm, 2.2);
+    expect(after.events).toEqual([]);
+    expect(after.state.horror).toMatchObject({ pumpBlackoutSec: 0, dormRattleSec: 0 });
+    const peek = stepHorrorDirector(openActFour(), input('ARC-05', { inHidingSpot: true }), 26).state;
+    expect(peek.horror.stalker.peekingRoom).toBe('ARC-05');
+    expect(saveGameState(peek)).toBe(true);
+    const resumed = loadGameState()!;
+    expect(resumed).toEqual(peek);
+    expect(stepHorrorDirector(resumed, dorm, 19)).toEqual(stepHorrorDirector(peek, dorm, 19));
+  });
+
   it('round-trips all four acts, clues, margins, mid-sentence choices and the patrol clock', () => {
     const store = memoryStorage();
     expect(SAVE_KEY).toBe('station_sub07_v2_save'); expect(hasSavedGame()).toBe(false);
@@ -686,6 +975,10 @@ describe('durable V2 saves', () => {
       ['horror.noiseDb', 19], ['horror.heartbeatIntensity', 1.01], ['horror.dread', 42], ['horror.injuries', 2],
       ['horror.blackoutRemainingSec', 29], ['horror.stalker.detection', -1], ['horror.stalker.phase', 'teleporting'],
       ['horror.stalker.position', [1, 2, null]], ['horror.overloadTimerSec', 5], ['horror.act3Survived', true],
+      ['horror.pumpScareDone', 'yes'], ['horror.dormScareDone', 1], ['horror.corridorFlashDone', null],
+      ['horror.pumpBlackoutSec', -1], ['horror.pumpBlackoutSec', 2.6], ['horror.dormRattleSec', 2.41], ['horror.corridorLanternSec', 2.81],
+      ['horror.escapeAlarmActive', true], ['horror.stalker.nextWaveSec', 26.01], ['horror.stalker.nextWaveSec', -1],
+      ['horror.stalker.peekingRoom', 'EXIT-00'], ['horror.stalker.peekingRoom', 'ARC-05'], ['horror.unknownTimer', 0],
       ['horror.bloodTrailDiscovered', true], ['wheelMountedOnExit', true], ['bulkheadChoice', 'SEAL_BOTH'], ['ending', 'secret_seal_both'],
     ];
     const broken = ['{', '{}', '[]', 'null', '"bad"', ...badFields.map(([path, v]) => replaceField(normal, path, v))];

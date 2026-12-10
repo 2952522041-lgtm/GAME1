@@ -2,7 +2,7 @@ import { CONTRADICTIONS, DIALOGUES, DOCUMENTS, EVIDENCE_CATALOG, HINT_TIERS, TAP
 import type { EvidenceId, GameState, KeyItemId, RoomId } from '../types';
 import {
   BLACKOUT_DURATION_SEC, canSealBoth, createInitialGameState, getActiveZoneCount, isPowerOverloaded,
-  OVERLOAD_TRIP_SEC, SAVE_VERSION,
+  HORROR_TIMING, OVERLOAD_TRIP_SEC, resolveDiscoveredContradictions, SAVE_VERSION,
 } from './storyEngine';
 
 export const SAVE_KEY = 'station_sub07_v2_save';
@@ -12,15 +12,18 @@ const keys = ['ITEM-ARC-KEY', 'ITEM-WHEEL-MAIN', 'ITEM-WHEEL-BACKUP'] satisfies 
 const documents = Object.keys(DOCUMENTS), tapes = Object.keys(TAPES), evidence = Object.keys(EVIDENCE_CATALOG);
 const conversations = Object.keys(DIALOGUES), contradictions = CONTRADICTIONS.map(link => link.id);
 const hintIds = HINT_TIERS.map(hint => hint.id);
+const scareFlags = ['pumpScareDone', 'dormScareDone', 'corridorFlashDone', 'escapeAlarmActive'] as const;
+const scareTimers = ['pumpBlackoutSec', 'dormRattleSec', 'corridorLanternSec'] as const;
+const optionalHorrorFields = [...scareFlags, ...scareTimers];
 type Fields = Record<string, unknown>;
 
 function record(value: unknown): value is Fields {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
-function shape(value: unknown, pattern: object): value is Fields {
+function shape(value: unknown, pattern: object, optional: readonly string[] = []): value is Fields {
   if (!record(value)) return false;
-  const fields = Object.keys(pattern);
-  return Object.keys(value).length === fields.length && fields.every(field => Object.hasOwn(value, field));
+  return Object.keys(value).every(field => Object.hasOwn(pattern, field))
+    && Object.keys(pattern).every(field => Object.hasOwn(value, field) || optional.includes(field));
 }
 function flags(obj: Fields, ...fields: string[]): boolean {
   return fields.every(field => typeof obj[field] === 'boolean');
@@ -42,13 +45,17 @@ function point(value: unknown): boolean {
   return Array.isArray(value) && value.length === 3 && value.every(n => numberIn(n));
 }
 function validStalker(s: unknown): boolean {
-  return shape(s, template.horror.stalker) && typeof s.active === 'boolean'
+  return shape(s, template.horror.stalker, ['nextWaveSec', 'peekingRoom']) && typeof s.active === 'boolean'
     && member(s.phase, ['dormant', 'approaching', 'patrolling', 'hunting', 'banging_door', 'retreating'])
-    && point(s.position) && numberIn(s.yaw) && numberIn(s.patrolTimerSec, 0, BLACKOUT_DURATION_SEC)
+    && point(s.position) && numberIn(s.yaw) && numberIn(s.patrolTimerSec, 0, Number.MAX_SAFE_INTEGER / 1000)
+    && (!Object.hasOwn(s, 'nextWaveSec') || numberIn(s.nextWaveSec, 0, HORROR_TIMING.patrolCooldownSec))
+    && (!Object.hasOwn(s, 'peekingRoom') || s.peekingRoom === null || member(s.peekingRoom, rooms))
     && numberIn(s.detection, 0, 100) && typeof s.alertReason === 'string' && numberIn(s.doorBangTimerSec, 0);
 }
 function validHorror(h: unknown): boolean {
-  return shape(h, template.horror)
+  return shape(h, template.horror, optionalHorrorFields)
+    && scareFlags.every(field => !Object.hasOwn(h, field) || typeof h[field] === 'boolean')
+    && scareTimers.every(field => !Object.hasOwn(h, field) || numberIn(h[field], 0, HORROR_TIMING[field]))
     && flags(h, 'blackoutActive', 'windowFigureClose', 'slotNoteSlid', 'bloodTrailDiscovered', 'act3Triggered', 'act3Survived')
     && numberIn(h.dread, 0, 100) && numberIn(h.peakDread, h.dread, 100) && numberIn(h.noiseDb, 20, 95)
     && numberIn(h.blackoutRemainingSec, 0, BLACKOUT_DURATION_SEC) && numberIn(h.overloadTimerSec, 0, OVERLOAD_TRIP_SEC)
@@ -88,6 +95,33 @@ function evidenceMatchesInventory(s: GameState): boolean {
     || (found.has(link.evidenceA) && (found.has(link.evidenceB) || (!!link.alternateEvidenceB && found.has(link.alternateEvidenceB)))));
 }
 
+function validEncounter(s: GameState): boolean {
+  const h = s.horror, stalker = h.stalker;
+  const sealed = s.bulkheadChoice !== 'none';
+  const pumpRunning = (h.pumpBlackoutSec ?? 0) > 0, dormRunning = (h.dormRattleSec ?? 0) > 0;
+  if (((h.pumpScareDone || pumpRunning) && !s.discoveredDocuments.includes('ITEM-ZHOU-REMAINS'))
+    || ((h.dormScareDone || dormRunning) && !s.discoveredDocuments.includes('ITEM-HARDHAT'))
+    || (pumpRunning && h.pumpScareDone === false) || (dormRunning && h.dormScareDone === false)
+    || (h.corridorFlashDone === false && (h.corridorLanternSec ?? 0) > 0)) return false;
+  if (stalker.active === (stalker.phase === 'dormant')
+    || (!sealed && stalker.patrolTimerSec > BLACKOUT_DURATION_SEC)
+    || (h.escapeAlarmActive !== undefined && h.escapeAlarmActive !== (sealed && s.ending === 'none'))
+    || (stalker.peekingRoom && (!stalker.active || h.blackoutActive || stalker.phase !== 'patrolling'))
+    || (h.overloadTimerSec > 0 && !isPowerOverloaded(s.zones))) return false;
+  if (h.blackoutActive !== (s.act === 3 && s.ending === 'none')) return false;
+
+  let duration = 0;
+  if (h.blackoutActive) {
+    if (!stalker.active || getActiveZoneCount(s.zones) !== 0) return false;
+    duration = BLACKOUT_DURATION_SEC;
+  } else if (stalker.active) {
+    if (s.act !== 4 || s.ending !== 'none' || (sealed && s.bulkheadChoice !== 'SEAL_BOTH')) return false;
+    if (!sealed) duration = HORROR_TIMING.patrolDurationSec;
+  }
+  if (duration === 0) return h.blackoutRemainingSec === 0;
+  return h.blackoutRemainingSec > 0 && Math.abs(stalker.patrolTimerSec + h.blackoutRemainingSec - duration) <= 0.000001;
+}
+
 function validMilestones(s: GameState): boolean {
   const h = s.horror;
   if (s.dormLockerUnlocked !== s.keyItems.includes('ITEM-ARC-KEY')
@@ -100,18 +134,37 @@ function validMilestones(s: GameState): boolean {
     || (s.decodedTapes.includes('TAPE-WANG') && !h.act3Triggered)
     || (s.act === 1 && (s.discoveredEvidence.includes('DOC-SLOT-NOTE') || s.discoveredEvidence.includes('CLUE-ZHOU-DEAD')))
     || (s.bulkheadChoice !== 'none' && s.act !== 4) || (s.bulkheadChoice === 'SEAL_BOTH' && !canSealBoth(s))) return false;
-  if (h.blackoutActive !== h.stalker.active || h.stalker.active === (h.stalker.phase === 'dormant')
-    || h.blackoutActive !== (s.act === 3 && s.ending === 'none') || h.blackoutActive !== (h.blackoutRemainingSec > 0)
-    || (h.blackoutActive && (getActiveZoneCount(s.zones) !== 0 || Math.abs(h.stalker.patrolTimerSec + h.blackoutRemainingSec - BLACKOUT_DURATION_SEC) > 0.000001))
-    || (h.overloadTimerSec > 0 && !isPowerOverloaded(s.zones))) return false;
   if ((s.ending === 'bad_killed_underground') !== (h.injuries === 2) || (s.ending !== 'none' && s.activeDialogueId !== null)) return false;
   if (s.ending === 'none') return true;
-  if (s.ending === 'bad_killed_underground') return s.act === 3;
+  if (s.ending === 'bad_killed_underground') return s.act >= 3;
   const requiredSeal = { true_dawn_escape: 'SEAL_CHEN', bad_freed_killer: 'SEAL_SHEN', secret_seal_both: 'SEAL_BOTH' } as const;
   return s.wheelMountedOnExit && s.zones.ZONE_EXIT_VALVE && s.bulkheadChoice === requiredSeal[s.ending];
 }
 function validState(value: unknown): value is GameState {
-  return validSchema(value) && evidenceMatchesInventory(value) && validMilestones(value);
+  return validSchema(value) && evidenceMatchesInventory(value) && validMilestones(value) && validEncounter(value);
+}
+
+function restoreV2(s: GameState): GameState {
+  const h = s.horror, stalker = h.stalker;
+  h.pumpScareDone ??= s.discoveredDocuments.includes('ITEM-ZHOU-REMAINS');
+  h.dormScareDone ??= s.discoveredDocuments.includes('ITEM-HARDHAT');
+  h.corridorFlashDone ??= (h.corridorLanternSec ?? 0) > 0 || h.slotNoteSlid || h.act3Triggered || s.currentRoom === 'COR-02';
+  h.pumpBlackoutSec ??= 0;
+  h.dormRattleSec ??= 0;
+  h.corridorLanternSec ??= 0;
+  if (h.escapeAlarmActive === undefined) {
+    h.escapeAlarmActive = s.bulkheadChoice !== 'none' && s.ending === 'none';
+    if (h.escapeAlarmActive && !stalker.active && stalker.nextWaveSec === undefined) stalker.patrolTimerSec = 0;
+  }
+  stalker.peekingRoom ??= null;
+  if (stalker.nextWaveSec === undefined) {
+    stalker.nextWaveSec = 0;
+    if (h.act3Survived && !stalker.active && s.ending === 'none') {
+      if (s.bulkheadChoice === 'none') stalker.nextWaveSec = HORROR_TIMING.firstPatrolDelaySec;
+      if (s.bulkheadChoice === 'SEAL_BOTH') stalker.nextWaveSec = Math.max(0, HORROR_TIMING.finalChaseDelaySec - stalker.patrolTimerSec);
+    }
+  }
+  return resolveDiscoveredContradictions(s);
 }
 
 export function saveGameState(state: GameState): boolean {
@@ -134,7 +187,7 @@ export function loadGameState(): GameState | null {
     if (raw === null) return null;
     let value: unknown;
     try { value = JSON.parse(raw); } catch { /* An interrupted or malformed slot is recoverable. */ }
-    if (validState(value)) return value;
+    if (validState(value)) return restoreV2(value);
     if (store.getItem(SAVE_KEY) === raw) store.removeItem(SAVE_KEY);
   } catch { /* Storage can be disabled by the browser. */ }
   return null;

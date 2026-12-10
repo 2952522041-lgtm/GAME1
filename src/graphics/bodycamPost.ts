@@ -6,7 +6,7 @@ export function configureRealisticRenderer(renderer: THREE.WebGLRenderer, scene:
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = 1.02;
   renderer.shadowMap.enabled = true;
-  renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+  renderer.shadowMap.type = THREE.PCFShadowMap;
   scene.background = new THREE.Color(0x070a0b);
   scene.fog = new THREE.FogExp2(0x0a0e10, 0.048);
 }
@@ -183,7 +183,14 @@ export class BodycamOverlay {
     g.restore();
   }
 
-  update(horror: Pick<HorrorState, 'cmosGlitch' | 'dread' | 'heartbeatIntensity' | 'blackoutActive' | 'injuries'>, ending: EndingType, nowSec: number): void {
+  update(
+    horror: Pick<
+      HorrorState,
+      'cmosGlitch' | 'dread' | 'heartbeatIntensity' | 'blackoutActive' | 'injuries' | 'escapeAlarmActive' | 'pumpBlackoutSec'
+    >,
+    ending: EndingType,
+    nowSec: number,
+  ): void {
     if (this.disposed) return;
     const g = this.ctx;
     const w = this.width;
@@ -231,11 +238,26 @@ export class BodycamOverlay {
       g.fillRect(0, 0, w, h);
     }
 
-    // 4. Blackout emergency strobe perimeter tint
-    if (horror.blackoutActive) {
-      const strobe = Math.pow(Math.max(0, Math.sin(nowSec * 3.1)), 6);
-      if (strobe > 0.05) {
-        g.fillStyle = `rgba(150, 22, 18, ${(strobe * 0.12).toFixed(3)})`;
+    // 4. Blackout & Escape Alarm emergency strobe perimeter tint
+    if (horror.blackoutActive || horror.escapeAlarmActive) {
+      const freq = horror.escapeAlarmActive ? 5.2 : 3.1;
+      const strobe = Math.pow(Math.max(0, Math.sin(nowSec * freq)), horror.escapeAlarmActive ? 3 : 6);
+      if (strobe > 0.04) {
+        const alpha = horror.escapeAlarmActive ? strobe * 0.24 : strobe * 0.13;
+        g.fillStyle = `rgba(176, 20, 16, ${alpha.toFixed(3)})`;
+        g.fillRect(0, 0, w, h);
+      }
+    }
+
+    // 4b. Pump room bulb-pop blackout pitch-dark flash
+    if ((horror.pumpBlackoutSec ?? 0) > 0) {
+      const rem = horror.pumpBlackoutSec ?? 0;
+      const popFlash = rem > 2.45 ? 0.55 : 0;
+      if (popFlash > 0) {
+        g.fillStyle = `rgba(220, 232, 240, ${popFlash.toFixed(3)})`;
+        g.fillRect(0, 0, w, h);
+      } else {
+        g.fillStyle = `rgba(2, 4, 5, ${(Math.min(0.76, rem * 0.35)).toFixed(3)})`;
         g.fillRect(0, 0, w, h);
       }
     }

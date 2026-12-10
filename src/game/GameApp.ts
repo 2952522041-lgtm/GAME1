@@ -2,7 +2,7 @@ import * as THREE from 'three';
 import { SoundEngine } from '../audio/soundEngine';
 import { CONTRADICTIONS, DIALOGUES, DOCUMENTS, POWER_ZONES, TAPES } from '../data/storyData';
 import { BodycamOverlay, configureRealisticRenderer } from '../graphics/bodycamPost';
-import { buildBunkerWorld, type BunkerWorld } from '../graphics/worldBuilder';
+import { buildBunkerWorld, type BunkerWorld, type HidingSpotPose } from '../graphics/worldBuilder';
 import { FpsController, type TargetedInteractable } from '../player/fpsController';
 import { stepHorrorDirector } from '../systems/horrorDirector';
 import { clearGameState, hasSavedGame, loadGameState, saveGameState } from '../systems/saveSystem';
@@ -85,6 +85,17 @@ export class GameApp {
   private lastSaveAt = 0;
   private lastFrameMs = 0;
   private disposed = false;
+  private hidingSpot: HidingSpotPose | null = null;
+  private hideLerp = 0;
+  private readonly hideFromPos = new THREE.Vector3();
+  private readonly hideInsideVec = new THREE.Vector3();
+  private readonly hideForwardVec = new THREE.Vector3();
+  private hidePeekYaw = 0;
+  private hidePeekPitch = 0;
+  private hideDragPoint: { x: number; y: number } | null = null;
+  private eHeld = false;
+  private exitCrankProgress = 0;
+  private lastCrankTick = 0;
   private readonly listeners = new AbortController();
 
   constructor(host: HTMLElement) {
@@ -207,9 +218,15 @@ export class GameApp {
       this.bodycam.resize();
     }, opts);
 
-    this.renderer.domElement.addEventListener('mousedown', () => {
+    this.renderer.domElement.addEventListener('mousedown', (e) => {
       if (this.ui.current === 'none' && this.state.started && !this.endingSeq) {
         void this.sound.unlock().catch(() => {});
+        if (this.hidingSpot) {
+          if (e.button === 0 && !this.player.isLocked()) {
+            this.hideDragPoint = { x: e.clientX, y: e.clientY };
+          }
+          return;
+        }
         if (!this.player.isLocked()) {
           void this.player.requestPointerLock().catch(() => {
             if (!this.dragHintShown) {
@@ -219,6 +236,38 @@ export class GameApp {
           });
         }
       }
+    }, opts);
+
+    document.addEventListener('mouseup', (e) => {
+      if (e.button === 0) this.hideDragPoint = null;
+    }, opts);
+
+    document.addEventListener('mousemove', (e) => {
+      if (!this.hidingSpot || this.ui.current !== 'none' || this.endingSeq) return;
+      let dx = e.movementX;
+      let dy = e.movementY;
+      if (!this.player.isLocked()) {
+        if (!(e.buttons & 1)) {
+          this.hideDragPoint = null;
+          return;
+        }
+        if (!this.hideDragPoint) return;
+        dx = e.clientX - this.hideDragPoint.x;
+        dy = e.clientY - this.hideDragPoint.y;
+        this.hideDragPoint.x = e.clientX;
+        this.hideDragPoint.y = e.clientY;
+      }
+      this.hidePeekYaw = THREE.MathUtils.clamp(this.hidePeekYaw - dx * this.settings.sensitivity, -0.84, 0.84);
+      this.hidePeekPitch = THREE.MathUtils.clamp(this.hidePeekPitch - dy * this.settings.sensitivity, -0.36, 0.34);
+    }, opts);
+
+    window.addEventListener('keyup', (e) => {
+      if (e.code === 'KeyE') this.eHeld = false;
+    }, opts);
+
+    window.addEventListener('blur', () => {
+      this.eHeld = false;
+      this.hideDragPoint = null;
     }, opts);
 
     window.addEventListener('keydown', (e) => {
@@ -255,8 +304,22 @@ export class GameApp {
       }
 
       if (this.ui.current === 'none' && this.state.started && !this.endingSeq) {
+        if (e.code === 'KeyE') this.eHeld = true;
         if (this.ui.handleDialogueHotkeys(e.code, this.state)) {
           e.preventDefault();
+          return;
+        }
+        if (this.hidingSpot) {
+          if ((e.code === 'KeyE' || e.code === 'KeyC') && !e.repeat) {
+            e.preventDefault();
+            this.exitHidingSpot();
+            return;
+          }
+          if ((e.code === 'KeyF' || e.code === 'KeyU') && !e.repeat) {
+            e.preventDefault();
+            this.ui.toast('躲在掩体里不要开灯，以免暴露位置！', 'amber');
+            return;
+          }
           return;
         }
         if (e.code === 'KeyE' && !e.repeat) {
@@ -298,6 +361,12 @@ export class GameApp {
   private startNewInvestigation(): void {
     void this.sound.unlock().catch(() => {});
     this.endingSeq = null;
+    this.hidingSpot = null;
+    this.hideDragPoint = null;
+    this.eHeld = false;
+    this.exitCrankProgress = 0;
+    this.ui.setHidingOverlay(null, false);
+    this.ui.setCrankProgress(null);
     this.lastSpokenDialogueId = null;
     this.state = { ...createInitialGameState(), started: true };
     this.lastActBanner = 1;
@@ -308,7 +377,7 @@ export class GameApp {
     this.world.setExitDoorOpenProgress(0);
     this.openOverlay('none');
     this.ui.showActBanner(1);
-    this.ui.toast('已进入七号封存站总控室。先检视桌上的《夜班派工单》，或走向东侧主廊。', 'default');
+    this.ui.toast('进入七号封存站总控室。看看桌上的派工单，再往主廊查一圈。', 'default');
     this.persist();
     void this.player.requestPointerLock().catch(() => {});
   }
@@ -321,6 +390,12 @@ export class GameApp {
     }
     void this.sound.unlock().catch(() => {});
     this.endingSeq = null;
+    this.hidingSpot = null;
+    this.hideDragPoint = null;
+    this.eHeld = false;
+    this.exitCrankProgress = 0;
+    this.ui.setHidingOverlay(null, false);
+    this.ui.setCrankProgress(null);
     this.lastSpokenDialogueId = saved.activeDialogueId;
     this.state = { ...saved, started: true };
     this.lastActBanner = this.state.act;
@@ -342,8 +417,11 @@ export class GameApp {
   }
 
   private openOverlay(overlay: OverlayType): void {
+    this.eHeld = false;
     this.ui.show(overlay, this.state);
-    this.player.setEnabled(overlay === 'none' && this.state.started && !this.endingSeq && this.state.ending === 'none');
+    this.player.setEnabled(
+      overlay === 'none' && !this.hidingSpot && this.state.started && !this.endingSeq && this.state.ending === 'none',
+    );
     if (overlay === 'none') {
       this.maybeTriggerDialogueAudio();
     }
@@ -375,17 +453,70 @@ export class GameApp {
 
   private persist(): void {
     const pose = this.player.getPose();
+    const safePos: [number, number, number] = this.hidingSpot
+      ? [...this.hidingSpot.exitPos]
+      : [pose.pos[0], pose.pos[1], pose.pos[2]];
     this.state = {
       ...this.state,
-      playerPos: [pose.pos[0], pose.pos[1], pose.pos[2]],
-      playerYaw: pose.yaw,
-      playerPitch: pose.pitch,
+      playerPos: safePos,
+      playerYaw: this.hidingSpot ? this.hidingSpot.insideYaw : pose.yaw,
+      playerPitch: this.hidingSpot ? 0 : pose.pitch,
       flashlightMode: this.player.flashlightMode,
       battery: this.player.battery,
     };
     saveGameState(this.state);
     this.ui.setHasSave(true);
     this.lastSaveAt = this.state.elapsedSec;
+  }
+
+  private canCrankExitDoor(): boolean {
+    return (
+      this.state.wheelMountedOnExit &&
+      isZonePowered(this.state, 'ZONE_EXIT_VALVE') &&
+      this.state.bulkheadChoice !== 'none' &&
+      !this.state.horror.blackoutActive &&
+      this.state.ending === 'none'
+    );
+  }
+
+  private enterHidingSpot(pose: HidingSpotPose): void {
+    this.hideFromPos.copy(this.camera.position);
+    this.hidingSpot = pose;
+    this.hideLerp = 0;
+    this.hidePeekYaw = 0;
+    this.hidePeekPitch = 0;
+    this.hideDragPoint = null;
+    this.eHeld = false;
+    this.player.setFlashlightMode('off');
+    this.state = { ...this.state, flashlightMode: 'off', currentRoom: pose.roomId };
+    this.player.setEnabled(false);
+    this.sound.playHideEnter(pose.style);
+    this.ui.setHidingOverlay(pose.style, this.state.horror.stalker.active, pose.label);
+  }
+
+  private exitHidingSpot(silent = false): void {
+    const spot = this.hidingSpot;
+    if (!spot) return;
+    this.hidingSpot = null;
+    this.hideDragPoint = null;
+    this.ui.setHidingOverlay(null, false);
+    this.player.setPose(spot.exitPos, spot.insideYaw, 0);
+    if (this.ui.current === 'none' && !this.endingSeq && this.state.ending === 'none') {
+      this.player.setEnabled(true);
+    }
+    if (!silent) {
+      this.sound.playHideExit();
+    }
+  }
+
+  private announceAutoDeductions(prevSolved: readonly string[]): void {
+    for (const id of this.state.solvedContradictions) {
+      if (prevSolved.includes(id)) continue;
+      const spec = CONTRADICTIONS.find((c) => c.id === id);
+      if (spec) {
+        this.ui.toast(`破绽已记入卷宗：${spec.title}`, 'crimson');
+      }
+    }
   }
 
   private checkActBannerAndDialogue(): void {
@@ -419,9 +550,11 @@ export class GameApp {
       case 'document': {
         const docId = (def.targetId ?? def.id) as DocumentId;
         const prevCount = this.state.discoveredEvidence.length;
+        const prevSolved = this.state.solvedContradictions;
         this.state = discoverDocument(this.state, docId);
         if (this.state.discoveredEvidence.length > prevCount) {
           this.ui.toast(`已收存物证：${DOCUMENTS[docId].title}`, 'amber');
+          this.announceAutoDeductions(prevSolved);
           this.persist();
         }
         this.openInspect(docId, false);
@@ -453,8 +586,10 @@ export class GameApp {
       }
       case 'blood_trail': {
         if (this.state.flashlightMode === 'uv' || this.state.horror.bloodTrailDiscovered) {
+          const prevSolved = this.state.solvedContradictions;
           this.state = discoverBloodTrail(this.state);
           this.ui.toast('365nm 紫外显影：两道新鲜拖曳血痕一路拐进了隔离室！', 'uv');
+          this.announceAutoDeductions(prevSolved);
           this.persist();
         } else {
           this.ui.toast('水泥地面有反复擦拭过的暗色拖痕——按 [U] 切到 365nm 紫外灯照照看。', 'amber');
@@ -521,9 +656,11 @@ export class GameApp {
       case 'dorm_locker': {
         if (this.state.dormLockerUnlocked) {
           const prevCount = this.state.discoveredEvidence.length;
+          const prevSolved = this.state.solvedContradictions;
           this.state = discoverDocument(this.state, 'DOC-LETTER');
           if (this.state.discoveredEvidence.length > prevCount) {
             this.ui.toast(`已收存物证：${DOCUMENTS['DOC-LETTER'].title}`, 'amber');
+            this.announceAutoDeductions(prevSolved);
             this.persist();
           }
           this.openInspect('DOC-LETTER', false);
@@ -535,9 +672,11 @@ export class GameApp {
       case 'archive_cabinet': {
         if (this.state.archiveCabinetUnlocked) {
           const prevCount = this.state.discoveredEvidence.length;
+          const prevSolved = this.state.solvedContradictions;
           this.state = discoverDocument(this.state, 'DOC-PHOTO');
           if (this.state.discoveredEvidence.length > prevCount) {
             this.ui.toast(`已收存物证：${DOCUMENTS['DOC-PHOTO'].title}`, 'amber');
+            this.announceAutoDeductions(prevSolved);
             this.persist();
           }
           this.openInspect('DOC-PHOTO', false);
@@ -552,10 +691,12 @@ export class GameApp {
         } else if (!this.state.discoveredEvidence.includes('CLUE-SCRATCH-STASH')) {
           this.ui.toast('这块北墙水泥板有点松动，但你还不确定里面藏着什么——或许隔离室里留着线索。', 'amber');
         } else {
+          const prevSolved = this.state.solvedContradictions;
           this.state = tryOpenSecretStash(this.state);
           this.syncWorldFromState();
           this.sound.playDoorUnlock();
           this.ui.toast('推开松动水泥板：取出《全员收款总账》与王磊藏匿的【备用液压手轮】！', 'green');
+          this.announceAutoDeductions(prevSolved);
           this.persist();
           this.openInspect('DOC-LEDGER', false);
         }
@@ -578,6 +719,11 @@ export class GameApp {
       }
       case 'exit_door': {
         this.handleExitDoorInteract();
+        break;
+      }
+      case 'hide_spot': {
+        const pose = this.world.getHidingSpotPose(def.id);
+        if (pose) this.enterHidingSpot(pose);
         break;
       }
     }
@@ -613,19 +759,18 @@ export class GameApp {
       this.ui.toast('主闸连锁未解除：必须先前往 DUCT-07 防爆隔断总阀做出抉择。', 'amber');
       return;
     }
-    const next = attemptExitEscape(this.state);
-    if (next.ending !== 'none') {
-      this.state = next;
-      this.persist();
-      this.beginEndingSequence(next.ending);
+    if (this.exitCrankProgress < 0.05) {
+      this.ui.toast('按住 [E] 不放，强行摇开铸铁气密手轮！', 'amber');
     }
   }
 
   private handleInspectBack(docId: DocumentId): void {
     const prev = this.state.discoveredEvidence.length;
+    const prevSolved = this.state.solvedContradictions;
     this.state = inspectDocumentBack(this.state, docId);
     if (this.state.discoveredEvidence.length > prev) {
       this.ui.toast('翻看背面发现关键隐情，已记入案件卷宗！', 'crimson');
+      this.announceAutoDeductions(prevSolved);
       this.persist();
     }
     this.ui.refresh(this.state);
@@ -633,9 +778,11 @@ export class GameApp {
 
   private handleInspectUvReveal(docId: DocumentId): void {
     const prev = this.state.uvScannedDocuments.length;
+    const prevSolved = this.state.solvedContradictions;
     this.state = uvScanDocument(this.state, docId);
     if (this.state.uvScannedDocuments.length > prev) {
       this.ui.toast('365nm 紫外荧光显影成功！隐藏字迹已记入卷宗。', 'uv');
+      this.announceAutoDeductions(prevSolved);
       this.persist();
     }
     this.ui.refresh(this.state);
@@ -646,7 +793,7 @@ export class GameApp {
     this.sound.playBreakerSwitch(true);
     if (isPowerOverloaded(this.state.zones)) {
       this.sound.playAlarmPulse();
-      this.ui.toast('警告：合闸超过 2 路，老柴油机将在 5 秒后跳闸全黑！', 'crimson');
+      this.ui.toast('柴油机剧烈抖动，电压骤降——负荷超限，快断掉一路！', 'crimson');
     }
     this.persist();
     this.ui.refresh(this.state);
@@ -665,19 +812,21 @@ export class GameApp {
   private checkTapeDecode(tapeId: TapeId, mode: TapePlaybackMode): void {
     const wasDecoded = this.state.decodedTapes.includes(tapeId);
     const wasBlackout = this.state.horror.act3Triggered;
+    const prevSolved = this.state.solvedContradictions;
     const next = applyTapeDecode(this.state, tapeId, mode);
     if (next === this.state) return;
     this.state = next;
     this.persist();
     if (!wasDecoded) {
       this.ui.toast(`录音原话已还原：${TAPES[tapeId].label}`, 'crimson');
+      this.announceAutoDeductions(prevSolved);
     }
     if (!wasBlackout && this.state.horror.act3Triggered) {
       // Dramatic Act 3 Blackout Climax! Close tape deck so player faces the sudden darkness & Chen Mo's unmasking!
       this.sound.stopTapePlayback();
       this.openOverlay('none');
       this.checkActBannerAndDialogue();
-      this.ui.toast('全站突然断电！熄掉手电 [F]，蹲下 [C] 躲进侧室暗处！', 'crimson');
+      this.ui.toast('全站突然断电！立刻熄灯 [F]，钻进侧室空铁皮柜或床底掩体躲藏！', 'crimson');
     } else {
       this.ui.refresh(this.state);
     }
@@ -687,7 +836,7 @@ export class GameApp {
     const next = tryUnlockDormLocker(this.state, code);
     if (next === this.state) {
       this.sound.playKeypadBeep(false);
-      this.ui.toast('拨轮密码不对。再核对一下周海铺位牌和挂历。', 'amber');
+      this.ui.toast('拨轮密码不对。翻翻宿舍里的职工体检簿和留班便签。', 'amber');
       return false;
     }
     this.state = next;
@@ -725,8 +874,10 @@ export class GameApp {
   }
 
   private handleChooseDialogue(choiceId: string): void {
+    const prevSolved = this.state.solvedContradictions;
     const res = chooseDialogueOption(this.state, choiceId);
     this.state = res.state;
+    this.announceAutoDeductions(prevSolved);
     if (res.angerBurst) {
       this.sound.playAlarmPulse();
     }
@@ -738,13 +889,13 @@ export class GameApp {
       this.maybeTriggerDialogueAudio();
     }
     if (res.triggeredBlackout) {
-      this.ui.toast('陈默拉断了全站总闸！立刻关手电 [F] 蹲伏 [C] 躲进侧室！', 'crimson');
+      this.ui.toast('陈默拉断了全站总闸！立刻关手电 [F] 躲进掩体或暗处！', 'crimson');
     }
     this.checkActBannerAndDialogue();
     this.persist();
   }
 
-  private handleLinkContradiction(a: EvidenceId, b: EvidenceId): { matched: boolean; title?: string } {
+  private handleLinkContradiction(a: EvidenceId, b: EvidenceId): { matched: boolean; alreadySolved?: boolean; title?: string } {
     const prevCount = this.state.solvedContradictions.length;
     const next = tryLinkContradiction(this.state, a, b);
     if (next.solvedContradictions.length > prevCount) {
@@ -756,12 +907,27 @@ export class GameApp {
       this.persist();
       return { matched: true, title: spec?.title };
     }
+    const already = CONTRADICTIONS.find((c) => {
+      const bMatches = [c.evidenceB, ...(c.alternateEvidenceB ? [c.alternateEvidenceB] : [])];
+      const direct = c.evidenceA === a && bMatches.includes(b);
+      const rev = c.evidenceA === b && bMatches.includes(a);
+      return (direct || rev) && this.state.solvedContradictions.includes(c.id);
+    });
+    if (already) {
+      this.sound.playKeypadBeep(true);
+      this.ui.toast(`「${already.title}」已自动记入卷宗。`, 'green');
+      return { matched: true, alreadySolved: true, title: already.title };
+    }
     this.sound.playKeypadBeep(false);
     this.ui.toast('这两条线索之间没有直接矛盾，换一组再比对。', 'amber');
     return { matched: false };
   }
 
   private beginEndingSequence(ending: Exclude<EndingType, 'none'>): void {
+    this.exitHidingSpot(true);
+    this.eHeld = false;
+    this.exitCrankProgress = 0;
+    this.ui.setCrankProgress(null);
     this.endingSeq = { ending, elapsedSec: 0, durationSec: ending === 'bad_killed_underground' ? 1.8 : 3.2 };
     this.player.setEnabled(false);
     this.player.exitPointerLock();
@@ -811,35 +977,77 @@ export class GameApp {
       return;
     }
 
-    // Active exploration & horror simulation
-    const motion = this.player.update(
-      dt,
-      this.world.colliders,
-      this.state.horror.dread,
-      this.state.horror.injuries,
-      this.state.horror.heartbeatIntensity,
-    );
+    // Active exploration, hiding-spot peek & horror simulation
+    let activePos: THREE.Vector3;
+    let activeForward: THREE.Vector3;
+    let isMoving = false;
+    let isSprinting = false;
+    let isCrouching = false;
+    let roomId = this.state.currentRoom;
+    let hiding = false;
 
-    if (motion.stepped) {
-      this.sound.playFootstep(motion.surface, motion.isCrouching);
+    if (this.hidingSpot) {
+      this.hideLerp = Math.min(1, this.hideLerp + dt * 5.2);
+      const ease = 1 - (1 - this.hideLerp) ** 3;
+      this.hideInsideVec.set(
+        this.hidingSpot.insidePos[0],
+        this.hidingSpot.insidePos[1],
+        this.hidingSpot.insidePos[2],
+      );
+      this.camera.position.lerpVectors(this.hideFromPos, this.hideInsideVec, ease);
+      const breath = Math.sin(nowSec * (1.8 + this.state.horror.heartbeatIntensity * 2.2)) * 0.004;
+      this.camera.position.y += breath;
+      this.camera.rotation.set(
+        this.hidePeekPitch,
+        this.hidingSpot.insideYaw + this.hidePeekYaw,
+        0,
+        'YXZ',
+      );
+      this.camera.getWorldDirection(this.hideForwardVec);
+      activePos = this.camera.position;
+      activeForward = this.hideForwardVec;
+      isCrouching = true;
+      roomId = this.hidingSpot.roomId;
+      hiding = true;
+      this.ui.setHidingOverlay(
+        this.hidingSpot.style,
+        this.state.horror.stalker.active || (this.state.horror.dormRattleSec ?? 0) > 0,
+        this.hidingSpot.label,
+      );
+    } else {
+      const motion = this.player.update(
+        dt,
+        this.world.colliders,
+        this.state.horror.dread,
+        this.state.horror.injuries,
+        this.state.horror.heartbeatIntensity,
+      );
+      if (motion.stepped) {
+        this.sound.playFootstep(motion.surface, motion.isCrouching);
+      }
+      activePos = motion.position;
+      activeForward = motion.forward;
+      isMoving = motion.isMoving;
+      isSprinting = motion.isSprinting;
+      isCrouching = motion.isCrouching;
+      roomId = this.world.getRoomAt(motion.position.x, motion.position.z);
+      hiding = this.world.isPlayerInHidingSpot(motion.position, roomId, motion.isCrouching);
     }
 
-    const roomId = this.world.getRoomAt(motion.position.x, motion.position.z);
-    const lookingGlass = this.world.isLookingAtObservationGlass(motion.position, motion.forward);
-    const hiding = this.world.isPlayerInHidingSpot(motion.position, roomId, motion.isCrouching);
+    const lookingGlass = this.world.isLookingAtObservationGlass(activePos, activeForward);
 
     if (this.ui.current === 'none' && this.state.ending === 'none') {
       const prevInjuries = this.state.horror.injuries;
       const result = stepHorrorDirector(
         this.state,
         {
-          isMoving: motion.isMoving,
-          isSprinting: motion.isSprinting,
-          isCrouching: motion.isCrouching,
+          isMoving,
+          isSprinting,
+          isCrouching,
           flashlightMode: this.player.flashlightMode,
           roomId,
-          playerPos: motion.position,
-          playerForward: motion.forward,
+          playerPos: activePos,
+          playerForward: activeForward,
           lookingAtObservationGlass: lookingGlass,
           inHidingSpot: hiding,
         },
@@ -852,18 +1060,19 @@ export class GameApp {
 
       // Sync knockback position if stalker just grabbed & injured player
       if (this.state.horror.injuries > prevInjuries) {
+        if (this.hidingSpot) this.exitHidingSpot(true);
         const pose = this.player.getPose();
         this.player.setPose(this.state.playerPos, pose.yaw, pose.pitch);
         if (this.state.ending === 'bad_killed_underground') {
           this.persist();
           this.beginEndingSequence('bad_killed_underground');
         } else {
-          this.ui.toast('你被陈默抓伤了！镜片开裂——立刻熄灯蹲伏躲进侧室，再被抓到就完了！', 'crimson');
+          this.ui.toast('你被陈默抓伤了！镜片开裂——立刻熄灯躲进掩体，再被抓到就完了！', 'crimson');
         }
       }
 
       for (const ev of result.events) {
-        this.sound.playHorrorEvent(ev, motion.position);
+        this.sound.playHorrorEvent(ev, activePos);
         if (ev.type === 'exit_slam') {
           this.ui.toast('东头气密主闸在身后轰然反锁！', 'crimson');
         } else if (ev.type === 'slot_note_slide') {
@@ -871,11 +1080,43 @@ export class GameApp {
         } else if (ev.type === 'blackout_end') {
           this.ui.toast('北阁检修梯重新合上了，主廊应急照明恢复。', 'green');
           this.persist();
+        } else if (ev.type === 'pump_bulb_pop') {
+          this.ui.toast('头顶灯泡炸灭——背后传来一阵潮湿的烟咳！', 'crimson');
+        } else if (ev.type === 'dorm_door_rattle') {
+          this.ui.toast('宿舍铁门被猛地晃响，有人就在门外！', 'crimson');
+        } else if (ev.type === 'distant_lantern_pass') {
+          this.ui.toast('主廊东头深处晃过一盏昏黄提灯……', 'amber');
         }
       }
 
       this.checkActBannerAndDialogue();
-      this.target = this.player.getTargetedInteractable(this.world.interactables, 2.8);
+      this.target = this.hidingSpot ? null : this.player.getTargetedInteractable(this.world.interactables, 2.8);
+
+      // Hold [E] 3.5s wheel cranking at EXIT-00
+      if (!this.hidingSpot && this.eHeld && this.target?.def.kind === 'exit_door' && this.canCrankExitDoor()) {
+        this.exitCrankProgress = Math.min(1, this.exitCrankProgress + dt / 3.5);
+        if (nowSec - this.lastCrankTick >= 0.36) {
+          this.lastCrankTick = nowSec;
+          this.sound.playWheelCrankTick(this.exitCrankProgress);
+        }
+        this.world.setExitDoorOpenProgress(this.exitCrankProgress * 0.14);
+        this.ui.setCrankProgress(this.exitCrankProgress);
+        if (this.exitCrankProgress >= 1) {
+          this.eHeld = false;
+          this.exitCrankProgress = 0;
+          this.ui.setCrankProgress(null);
+          const next = attemptExitEscape(this.state);
+          if (next.ending !== 'none') {
+            this.state = next;
+            this.persist();
+            this.beginEndingSequence(next.ending);
+          }
+        }
+      } else if (this.exitCrankProgress > 0) {
+        this.exitCrankProgress = Math.max(0, this.exitCrankProgress - dt * 0.35);
+        this.world.setExitDoorOpenProgress(this.exitCrankProgress * 0.14);
+        this.ui.setCrankProgress(this.exitCrankProgress > 0.01 ? this.exitCrankProgress : null);
+      }
 
       // Auto-discover blood trail if aiming UV flashlight directly at it
       if (
@@ -883,8 +1124,10 @@ export class GameApp {
         this.player.flashlightMode === 'uv' &&
         !this.state.horror.bloodTrailDiscovered
       ) {
+        const prevSolved = this.state.solvedContradictions;
         this.state = discoverBloodTrail(this.state);
         this.ui.toast('365nm 紫外光下浮现两道新鲜拖曳血痕，直通隔离室！', 'uv');
+        this.announceAutoDeductions(prevSolved);
         this.persist();
       }
 
@@ -893,9 +1136,13 @@ export class GameApp {
       }
     } else {
       this.target = null;
+      if (this.exitCrankProgress > 0) {
+        this.exitCrankProgress = 0;
+        this.ui.setCrankProgress(null);
+      }
     }
 
-    this.sound.updateListener(motion.position, motion.forward, this.camera.up);
+    this.sound.updateListener(activePos, activeForward, this.camera.up);
     this.sound.updateAmbience(this.state.zones, this.state.horror, dt);
     this.world.updatePowerVisuals(
       this.state.zones,
@@ -905,8 +1152,8 @@ export class GameApp {
     );
     this.world.updateHorrorVisuals(
       this.state.horror,
-      motion.position,
-      motion.forward,
+      activePos,
+      activeForward,
       this.player.flashlightMode,
       dt,
       nowSec,
@@ -914,7 +1161,10 @@ export class GameApp {
 
     this.renderer.render(this.scene, this.camera);
     this.bodycam.update(this.state.horror, this.state.ending, nowSec);
-    this.ui.updateHud(this.state, this.target?.def ?? null, motion.isCrouching);
+    this.ui.updateHud(this.state, this.target?.def ?? null, isCrouching, {
+      hidingLabel: this.hidingSpot?.label ?? null,
+      canCrankExit: this.canCrankExitDoor(),
+    });
   };
 
   dispose(): void {

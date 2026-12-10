@@ -1,13 +1,13 @@
 import {
   CHARACTER_DOSSIERS,
   CONTRADICTIONS,
+  CORE_TRUTHS,
   DIALOGUES,
   DOCUMENTS,
   EVIDENCE_CATALOG,
   ENDING_SCENES,
   HINT_TIERS,
   POWER_ZONE_LIST,
-  STORY_CONSTANTS,
   TAPES,
 } from '../data/storyData';
 import { InspectViewer } from '../graphics/inspectViewer';
@@ -64,7 +64,7 @@ export interface OverlayCallbacks {
   onUnlockArchiveCabinet: (code?: string) => boolean;
   onChooseBulkhead: (choice: BulkheadChoice) => void;
   onChooseDialogue: (choiceId: string) => void;
-  onLinkContradiction: (a: EvidenceId, b: EvidenceId) => { matched: boolean; title?: string };
+  onLinkContradiction: (a: EvidenceId, b: EvidenceId) => { matched: boolean; alreadySolved?: boolean; title?: string };
   onUnlockHint: (hintId: string) => void;
   onNotesChange: (notes: string) => void;
   onSettingsChange: (patch: Partial<UserSettings>) => void;
@@ -140,6 +140,11 @@ export class OverlayManager {
   private readonly toastStack: HTMLDivElement;
   private readonly dialogueMount: HTMLDivElement;
   private readonly modalLayer: HTMLDivElement;
+  private readonly hideFrame: HTMLDivElement;
+  private readonly hidePill: HTMLDivElement;
+  private readonly crankWrap: HTMLDivElement;
+  private readonly crankFg: SVGCircleElement;
+  private readonly crankLabel: HTMLDivElement;
 
   private readonly hudRoom: HTMLDivElement;
   private readonly hudClock: HTMLDivElement;
@@ -243,7 +248,32 @@ export class OverlayManager {
     this.dialogueMount = el('div');
     this.modalLayer = el('div', 'modal-layer');
 
-    this.root.append(this.hudLayer, this.actBanner, this.toastStack, this.dialogueMount, this.modalLayer);
+    this.hideFrame = el('div', 'hide-frame');
+    this.hidePill = el('div', 'hide-pill');
+    this.hideFrame.append(this.hidePill);
+
+    this.crankWrap = el('div', 'crank-ring-wrap');
+    const svgNs = 'http://www.w3.org/2000/svg';
+    const crankSvg = document.createElementNS(svgNs, 'svg');
+    crankSvg.setAttribute('class', 'crank-ring-svg');
+    crankSvg.setAttribute('viewBox', '0 0 78 78');
+    const crankBg = document.createElementNS(svgNs, 'circle');
+    crankBg.setAttribute('class', 'crank-ring-bg');
+    crankBg.setAttribute('cx', '39');
+    crankBg.setAttribute('cy', '39');
+    crankBg.setAttribute('r', '32');
+    this.crankFg = document.createElementNS(svgNs, 'circle');
+    this.crankFg.setAttribute('class', 'crank-ring-fg');
+    this.crankFg.setAttribute('cx', '39');
+    this.crankFg.setAttribute('cy', '39');
+    this.crankFg.setAttribute('r', '32');
+    this.crankFg.setAttribute('stroke-dasharray', '201.06');
+    this.crankFg.setAttribute('stroke-dashoffset', '201.06');
+    crankSvg.append(crankBg, this.crankFg);
+    this.crankLabel = el('div', 'crank-ring-label', '按住 [E] 强行摇开气密主闸');
+    this.crankWrap.append(crankSvg, this.crankLabel);
+
+    this.root.append(this.hideFrame, this.hudLayer, this.crankWrap, this.actBanner, this.toastStack, this.dialogueMount, this.modalLayer);
     container.append(this.root);
   }
 
@@ -257,6 +287,30 @@ export class OverlayManager {
 
   setSettings(settings: UserSettings): void {
     this.lastSettings = { ...settings };
+  }
+
+  setHidingOverlay(style: 'locker' | 'bunk' | 'desk' | null, dangerNear: boolean, label?: string): void {
+    if (!style) {
+      this.hideFrame.className = 'hide-frame';
+      return;
+    }
+    this.hideFrame.className = `hide-frame is-active style-${style}`;
+    this.hidePill.className = `hide-pill${dangerNear ? ' is-near' : ''}`;
+    this.hidePill.textContent = dangerNear
+      ? '屏住呼吸 · 外面有动静 · [E / C] 钻出掩体'
+      : `正在躲藏：${label ?? '暗处'} · 拖动/移动视角张望 · [E / C] 出来`;
+  }
+
+  setCrankProgress(progress: number | null): void {
+    if (progress === null || progress <= 0.005) {
+      this.crankWrap.classList.remove('is-active');
+      this.crankFg.setAttribute('stroke-dashoffset', '201.06');
+      return;
+    }
+    const clamped = Math.max(0, Math.min(1, progress));
+    this.crankWrap.classList.add('is-active');
+    this.crankFg.setAttribute('stroke-dashoffset', (201.06 * (1 - clamped)).toFixed(2));
+    this.crankLabel.textContent = `强行摇开主闸手轮 ${Math.round(clamped * 100)}%（按住 [E] 不要松手）`;
   }
 
   showActBanner(act: StoryAct): void {
@@ -366,7 +420,12 @@ export class OverlayManager {
     return true;
   }
 
-  updateHud(state: GameState, target: InteractableDef | null, isCrouching: boolean): void {
+  updateHud(
+    state: GameState,
+    target: InteractableDef | null,
+    isCrouching: boolean,
+    opts?: { hidingLabel?: string | null; canCrankExit?: boolean },
+  ): void {
     this.lastState = state;
     const showHud = this.activeOverlay === 'none' && state.started && state.ending === 'none';
     this.hudLayer.classList.toggle('is-hidden', !showHud);
@@ -397,15 +456,23 @@ export class OverlayManager {
     else if (pct <= 18) this.hudBatFill.classList.add('is-low');
 
     const badges: string[] = [];
+    if (state.horror.escapeAlarmActive) {
+      badges.push(`<span class="hud-status-badge is-danger">撤离警报 · 冲向东头 EXIT-00！</span>`);
+    }
     if (state.horror.blackoutActive) {
       badges.push(
         `<span class="hud-status-badge is-danger">全站断电 · ${state.horror.stalker.alertReason || '有人进了走廊'}</span>`,
       );
+    } else if (state.horror.stalker.active) {
+      badges.push(
+        `<span class="hud-status-badge is-danger">${state.horror.stalker.alertReason || '主廊亮起一盏手提灯'}</span>`,
+      );
     } else if (isPowerOverloaded(state.zones)) {
-      const left = Math.max(0, 5 - state.horror.overloadTimerSec).toFixed(1);
-      badges.push(`<span class="hud-status-badge is-danger">机组过载 (${getActiveZoneCount(state.zones)}/2) · ${left}s 后跳闸</span>`);
+      badges.push(`<span class="hud-status-badge is-danger">柴油机剧烈过载 · 电压骤降！</span>`);
     }
-    if (isCrouching && state.flashlightMode === 'off') {
+    if (opts?.hidingLabel) {
+      badges.push(`<span class="hud-status-badge is-stealth">掩体潜伏 · 屏息熄灯</span>`);
+    } else if (isCrouching && state.flashlightMode === 'off') {
       badges.push(`<span class="hud-status-badge is-stealth">蹲伏熄灯 · 低暴露</span>`);
     }
     if (state.horror.injuries > 0) {
@@ -428,15 +495,23 @@ export class OverlayManager {
 
     this.hudCaseCount.textContent = `${state.discoveredEvidence.length}/${TOTAL_EVIDENCE}`;
 
-    if (target) {
+    if (opts?.hidingLabel) {
+      this.reticleWrap.classList.remove('is-active');
+    } else if (target) {
       this.reticleWrap.classList.add('is-active');
-      this.promptTitle.textContent = `[E] ${target.label}`;
-      const sub =
-        target.requiresZone && !isZonePowered(state, target.requiresZone)
-          ? '未通电 · 需先去配电井合闸'
-          : target.sublabel ?? '';
-      this.promptSub.textContent = sub;
-      this.promptSub.style.display = sub ? 'block' : 'none';
+      if (target.kind === 'exit_door' && opts?.canCrankExit) {
+        this.promptTitle.textContent = '[按住 E] 强行摇开地表气密主闸';
+        this.promptSub.textContent = '持续按住 E 转动铸铁手轮（约 3.5 秒）';
+        this.promptSub.style.display = 'block';
+      } else {
+        this.promptTitle.textContent = `[E] ${target.label}`;
+        const sub =
+          target.requiresZone && !isZonePowered(state, target.requiresZone)
+            ? '未通电 · 需先去配电井合闸'
+            : target.sublabel ?? '';
+        this.promptSub.textContent = sub;
+        this.promptSub.style.display = sub ? 'block' : 'none';
+      }
     } else {
       this.reticleWrap.classList.remove('is-active');
     }
@@ -588,7 +663,7 @@ export class OverlayManager {
       ['WASD', '移动（Shift 疾跑 / C 静音蹲伏）'],
       ['鼠标 / 拖拽', '转动视角（支持指针锁定或左键拖拽）'],
       ['F / U', '白光手电 / 365nm 紫外检漏灯'],
-      ['E', '检视实物、操作设备、使用对讲机'],
+      ['E', '检视实物、钻入掩体躲藏、按住摇闸、操作设备'],
       ['Tab', '打开案件卷宗、人物档案与拆谎台'],
       ['1 - 5', '对讲机对话分支快速回应'],
       ['Esc', '关闭界面 / 暂停与音量设置'],
@@ -756,17 +831,18 @@ export class OverlayManager {
 
     const loadBar = el('div', 'breaker-load-bar');
     const loadInfo = el('div');
+    const loadText = state.horror.blackoutActive
+      ? '全站主断路器已被北阁强制拉断，无法操作。'
+      : overloaded
+        ? '警告：柴油机转速骤降、电压表爆红，随时可能憋死跳闸！'
+        : activeCount === 0
+          ? '机组空转待机，各区分路均已断开。'
+          : activeCount === 1
+            ? '机组运行平稳，电压表指针处于绿区。'
+            : '机组负荷偏重，缸体震动明显，已接近承载上限。';
     loadInfo.append(
-      el(
-        'div',
-        '',
-        state.horror.blackoutActive
-          ? '全站主断路器已被北阁强制拉断，无法操作。'
-          : overloaded
-            ? `警告：当前合闸 ${activeCount} 路，超出老柴油机负荷！5 秒内必跳全黑！`
-            : `当前负荷：${activeCount} / ${STORY_CONSTANTS.maxSafeZones} 路（老柴油机最多同时稳定带 2 个区）`,
-      ),
-      el('div', 'hud-meta', '要进暗室或听磁带，先落下一路不需要的照明再合新闸。'),
+      el('div', '', loadText),
+      el('div', 'hud-meta', '四路按区供电。老柴油机气缸磨损严重，入冬带不动大负荷。'),
     );
     const pips = el('div', 'breaker-pips');
     for (let i = 0; i < 4; i++) {
@@ -993,8 +1069,8 @@ export class OverlayManager {
       'p',
       'hud-meta',
       isDorm
-        ? '提示：铺位牌写着“柜锁用回家那天的月和日”，抬头看看周海床头那本挂历。'
-        : '提示：可用衣柜里的钥匙开锁，或输入王磊留在安全帽帽衬里的四位编号。',
+        ? '四位机械拨轮挂锁。宿舍医务角或留班记录里或许留着后勤换锁的便签。'
+        : '铁皮物证柜，支持钥匙直开或四位机械密码。',
     );
     hint.style.marginTop = '0';
 
@@ -1190,6 +1266,17 @@ export class OverlayManager {
       }
       body.append(itemsBar, grid);
     } else {
+      const truthStrip = el('div', 'truth-strip');
+      for (const truth of CORE_TRUTHS) {
+        const done = truth.isUnlocked(state);
+        const pill = el('div', `truth-pill${done ? ' is-done' : ''}`);
+        pill.append(
+          el('div', 'truth-pill-title', `${done ? '✓ 已查明' : '○ 未查明'} · ${truth.title}`),
+          el('div', 'truth-pill-desc', done ? truth.summary : '继续搜查各室证物与录音，拼出这段真相。'),
+        );
+        truthStrip.append(pill);
+      }
+
       const cols = el('div', 'case-3col');
 
       const left = el('div', 'case-pane');
@@ -1242,7 +1329,10 @@ export class OverlayManager {
       }
 
       const center = el('div', 'case-pane');
-      center.append(el('div', 'case-pane-title', `「戳穿谎言」交叉比对台 (${state.solvedContradictions.length}/${CONTRADICTIONS.length})`));
+      center.append(
+        el('div', 'case-pane-title', `「戳穿谎言」核心破绽 (${state.solvedContradictions.length}/${CONTRADICTIONS.length})`),
+        el('div', 'hud-meta', '收齐成对关键证物时会自动记入破绽；也可在此手动复核比对。'),
+      );
       const linker = el('div', 'linker-box');
       const slotA = el('div', 'linker-slot');
       slotA.append(el('strong', '', '线索 A'), el('span', '', this.pickA ? EVIDENCE_CATALOG[this.pickA].title : '点击任意物证卡片选入'));
@@ -1326,7 +1416,7 @@ export class OverlayManager {
       }
 
       cols.append(left, center, right);
-      body.append(cols);
+      body.append(truthStrip, cols);
     }
 
     shell.append(header, tabs, body);
