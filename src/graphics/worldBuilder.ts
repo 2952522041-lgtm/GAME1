@@ -10,7 +10,7 @@ import { buildLoftWorld } from './loftWorldBuilder';
 import { getInvestigationRoom, nextPatrolWaypoint, SEARCH_ROUTES, WORK_LAMP_HALF_ANGLE } from '../systems/horrorDirector';
 import type {
   BulkheadChoice, DocumentId, FlashlightMode, HorrorState, InteractableDef, KeyItemId,
-  PlayableRoomId, PowerZoneId, RoomId, TapeId,
+  PowerZoneId, RoomId, TapeId,
 } from '../types';
 import { buildArtifactModel } from './inspectViewer';
 import { EXIT_STAIRS, sampleShenViewport, shenReaction, stairHeight, type EndingFrame, type ShenViewportState } from './endingChoreography';
@@ -64,12 +64,13 @@ export interface BunkerWorld {
   setExitWheelMounted(mounted: boolean): void;
   setExitCrankProgress(progress: number): void;
   setExitDoorOpenProgress(progress: number): void;
+  setExteriorPlayable(playable: boolean): void;
   setPumpGrateOpened(opened: boolean, immediate?: boolean): void;
   setItemCollected(targetId: string, collected: boolean): void;
   consumeLoftAudioCues(): ('open' | 'breach' | 'close')[];
   resetTransientVisuals(): void;
   getRoomAt(x: number, z: number): RoomId;
-  getRoomAt(x: number, z: number, y: number): PlayableRoomId;
+  getRoomAt(x: number, z: number, y: number): RoomId | 'LOFT-08';
   sightBlocked(from: XYZ, to: XYZ): boolean;
   getHidingSpotPose(id: string): HidingSpotPose | null;
   isLookingAtObservationGlass(playerPos: THREE.Vector3, playerForward: THREE.Vector3): boolean;
@@ -112,8 +113,8 @@ const doorways: Record<RoomId, readonly [number, number]> = {
 };
 
 function getRoomAt(x: number, z: number): RoomId;
-function getRoomAt(x: number, z: number, y: number): PlayableRoomId;
-function getRoomAt(x: number, z: number, y = 0): PlayableRoomId {
+function getRoomAt(x: number, z: number, y: number): RoomId | 'LOFT-08';
+function getRoomAt(x: number, z: number, y = 0): RoomId | 'LOFT-08' {
   if (y >= 4.5 && getExpansionRoomAt([x,y,z]) === 'LOFT-08') return 'LOFT-08';
   let nearest: RoomId = 'CR-01', best = Infinity;
   for (const [id, west, east, north, south] of bays) {
@@ -1140,6 +1141,7 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
   }
 
   function buildSurface() {
+    const oldStops: ColliderBox[] = [];
     const exterior=group(root,'Rain at the mountain shaft');
     exterior.userData.cinematicScenery=true;
     exterior.visible=false;
@@ -1167,14 +1169,14 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
     }
     for(const side of [-1,1]) {
       box(stairs,wallFinish,19.49,1.45,side*1.38,1.04,2.9,.17);
-      collider((19+top)/2,side*1.38,top-19,.17,'Exit retaining wall');
+      oldStops.push(collider((19+top)/2,side*1.38,top-19,.17,'Exit retaining wall'));
       cable(stairs,rail,[[19.65,.63,side*1.24],[19.78,.90,side*1.24],[foot,.95,side*1.24],
         [top-.18,grade+.87,side*1.24],[top+.09,grade+.87,side*1.24],[top+.13,grade+.67,side*1.24]],.032,36);
     }
     box(stairs,concrete,19.85,2.99,0,1.78,.16,2.85);
     box(stairs,wet,top+.72,grade-.10,0,1.44,.20,2.79);
     box(stairs,steel,21.82,1.41,-1.015,.18,2.82,.64); // Hinge-side return on the old rain hood.
-    collider(top+1.42,0,.10,2.76,'Surface landing');
+    oldStops.push(collider(top+1.42,0,.10,2.76,'Surface landing'));
     for(const z of [-.76,.05,.78]) {
       box(stairs,black,19.35,2.895,z,.29,.034,.30);
       for(let i=0;i<5;i++) box(stairs,alloy,19.23+i*.06,2.866,z,.018,.033,.28).rotation.z=-.36;
@@ -1251,12 +1253,19 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
     dawn.castShadow=true;Object.assign(dawn.shadow.camera,{left:-6,right:6,top:5,bottom:-5,near:.2,far:39});
     dawn.shadow.camera.updateProjectionMatrix();dawn.shadow.mapSize.set(1024,512);dawn.shadow.bias=-.00019;dawn.shadow.normalBias=.014;
     exterior.add(dawn,dawn.target);
-    let opening=0, weatherTime=0;
-    return {stairs,exterior, open(p:number) {
-      exterior.visible=p>0; opening=p; dawn.intensity=p*3.6;
-      water.uniforms.level.value=p; fog(p,weatherTime);
+    let opening=0, weatherTime=0, playable=false;
+    function showSurface() {
+      exterior.visible=!playable && opening>0;
+      dawn.intensity=opening*3.6;
+      water.uniforms.level.value=opening; fog(opening,weatherTime);
+    }
+    return {stairs,exterior, open(p:number) { opening=p; showSurface(); },
+    setExteriorPlayable(value:boolean) {
+      playable=value;
+      for (const stop of oldStops) stop.active=!value;
+      showSurface();
     },update(dt:number) {
-      if (!opening) return;
+      if (!exterior.visible) return;
       weatherTime+=dt; water.uniforms.time.value=weatherTime;fog(opening,weatherTime);
     },reset() {weatherTime=0;water.uniforms.time.value=0;}};
   }
@@ -3146,6 +3155,7 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
     setBulkheadChoice(value,immediate=false) {choice=value; if(immediate) {moveInterlocks(1);duct.viewport.restore();}},
     setExitWheelMounted(mounted) {exit.wheel.visible=mounted;},
     setExitDoorOpenProgress:exit.set,
+    setExteriorPlayable:exit.setExteriorPlayable,
     setExitCrankProgress:exit.crank,setPumpGrateOpened:power.setGrate,
     setItemCollected(id,value) {
       if(!items.has(id)) return;

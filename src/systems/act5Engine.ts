@@ -10,7 +10,7 @@ import type { ShenStance } from './trustEffects';
 
 export type Act5Route = 'SEAL_CHEN' | 'SEAL_BOTH';
 export type PolicePhone = 'ridge_signal' | 'gate_phone';
-type Distraction = 'yard_breaker' | 'shen_wrench';
+type Distraction = 'yard_breaker' | 'shen_wrench' | 'fuel_drums';
 export interface VanPatrol {
   loopTick: number;
   lightTick: number;
@@ -21,6 +21,7 @@ export interface VanPatrol {
   diversion: { source: Distraction; ticksLeft: number; origin: ExpansionPoint } | null;
 }
 export interface Act5State {
+  active: boolean;
   route: Act5Route | null;
   /** World-space feet, including the existing staircase. On a first catch, apply this position to the controller. */
   playerPos: ExpansionPoint;
@@ -44,7 +45,7 @@ export interface ExpansionProgress { loft?: LoftState; act5?: Act5State }
 
 export function createInitialAct5State(): Act5State {
   return {
-    route: null, playerPos: [...W.exit_sill.position], evidence: [], solvedContradictions: [], shenStance: 'cautious',
+    active: false, route: null, playerPos: [...W.exit_sill.position], evidence: [], solvedContradictions: [], shenStance: 'cautious',
     shenOutcome: 'absent', activeDialogueId: null, guCallSource: null, yardBreakerOff: false,
     gateLineConnected: false, gateCabinetUnlocked: false, policeCall: null, ending: 'none', hushCause: null, lastCallout: null,
     vanPatrol: { loopTick: 0, lightTick: 0, remainderSec: 0, detection: 0, catches: 0, graceTicks: 0, diversion: null },
@@ -62,7 +63,7 @@ export function enterAct5FromExit(state: Act5State, game: GameState, loft: LoftS
   const evidence = new Set(context.evidence);
   // Older completed survival saves can predate the copy Shen passes through the small window.
   if (route === 'SEAL_CHEN') evidence.add('TAPE-WANG');
-  return { ...state, route, evidence: [...evidence], solvedContradictions: [...context.solvedContradictions],
+  return { ...state, active: true, route, evidence: [...evidence], solvedContradictions: [...context.solvedContradictions],
     shenStance: context.shenStance, shenOutcome: route === 'SEAL_CHEN' ? 'waiting' : 'absent', lastCallout: 'yard_arrival' };
 }
 
@@ -72,7 +73,7 @@ function freeToAct(state: Act5State): boolean {
 function distance(a: ExpansionPoint, b: ExpansionPoint): number {
   return Math.hypot(a[0] - b[0], a[2] - b[2]);
 }
-function at(state: Act5State, id: ExpansionWaypointId): boolean {
+export function atAct5Waypoint(state: Act5State, id: ExpansionWaypointId): boolean {
   const anchor = W[id];
   return getExpansionRoomAt(state.playerPos) === anchor.roomId && distance(state.playerPos, anchor.position) <= 1.25
     && Math.abs(state.playerPos[1] - anchor.position[1]) <= 1;
@@ -83,34 +84,48 @@ function withCue(state: Act5State, id: ExpansionCalloutId): Act5State {
 
 /** No code selects the brass key. Opening the drawer takes the original carbon; lifting the phone is a separate action. */
 export function unlockGateCabinet(state: Act5State, code?: string): Act5State {
-  if (!freeToAct(state) || !at(state, 'gate_cabinet') || state.gateCabinetUnlocked) return state;
+  if (!freeToAct(state) || !atAct5Waypoint(state, 'gate_cabinet') || state.gateCabinetUnlocked) return state;
   if (code === undefined ? !state.evidence.includes('ITEM-GATE-KEY') : code !== GATE_CABINET_CODE) return state;
   return { ...state, gateCabinetUnlocked: true, evidence: [...state.evidence, 'DOC-GU-STUB'] };
 }
 export function reconnectGateLine(state: Act5State): Act5State {
-  if (!freeToAct(state) || state.gateLineConnected || !at(state, 'gate_junction')) return state;
+  if (!freeToAct(state) || state.gateLineConnected || !atAct5Waypoint(state, 'gate_junction')) return state;
   return { ...state, gateLineConnected: true, lastCallout: state.guCallSource ? null : 'phone_rings' };
 }
 function startGuCall(state: Act5State, source: 'player_phone' | 'gate_phone'): Act5State {
   return state.guCallSource ? state : { ...state, guCallSource: source, activeDialogueId: 'ACT5_GU_CALL' };
 }
 export function answerGatePhone(state: Act5State): Act5State {
-  if (!freeToAct(state) || !at(state, 'gate_phone')) return state;
+  if (!freeToAct(state) || !atAct5Waypoint(state, 'gate_phone')) return state;
   return state.gateLineConnected ? startGuCall(state, 'gate_phone') : withCue(state, 'phone_cut');
 }
 export function collectPlayerPhone(state: Act5State): Act5State {
-  if (!freeToAct(state) || !at(state, 'gate_cabinet') || !state.gateCabinetUnlocked || state.evidence.includes('ITEM-PLAYER-PHONE')) return state;
+  if (!freeToAct(state) || !atAct5Waypoint(state, 'gate_cabinet') || !state.gateCabinetUnlocked || state.evidence.includes('ITEM-PLAYER-PHONE')) return state;
   return startGuCall({ ...state, evidence: [...state.evidence, 'ITEM-PLAYER-PHONE'] }, 'player_phone');
 }
 export function callAct5Police(state: Act5State, source: PolicePhone): Act5State {
-  if (!freeToAct(state) || state.policeCall || !at(state, source)) return state;
+  if (!freeToAct(state) || state.policeCall || !atAct5Waypoint(state, source)) return state;
   if (source === 'gate_phone' ? !state.gateLineConnected || !state.guCallSource : !state.evidence.includes('ITEM-PLAYER-PHONE')) return state;
-  return { ...state, policeCall: source, lastCallout: source === 'gate_phone' ? 'gate_call' : 'ridge_call' };
+  return { ...state, policeCall: source, evidence: [...new Set<ExpansionEvidenceId>([...state.evidence, 'CLUE-110-CALLED'])],
+    lastCallout: source === 'gate_phone' ? 'gate_call' : 'ridge_call' };
+}
+
+/** The LCD rings before the player actually picks up the receiver. Keep that distinction on Continue. */
+export function acceptGuCall(state: Act5State): Act5State {
+  if (!state.guCallSource || !state.activeDialogueId || EXPANSION_DIALOGUES[state.activeDialogueId]?.speaker !== 'GU'
+    || state.evidence.includes('CLUE-GU-CALL')) return state;
+  return { ...state, evidence: [...state.evidence, 'CLUE-GU-CALL'] };
+}
+
+export function startShenRainDialogue(state: Act5State): Act5State {
+  if (!freeToAct(state) || state.route !== 'SEAL_CHEN' || state.shenOutcome !== 'waiting'
+    || getExpansionRoomAt(state.playerPos) !== 'SUR-08' || distance(state.playerPos, W.shaft_awning.position) > 3.6) return state;
+  return { ...state, activeDialogueId: 'ACT5_SHEN_RAIN_MEET' };
 }
 
 export const ACT5_PATROL = {
   tickSec: 0.25, legTicks: 40, inspectTicks: 8, lightPeriodTicks: 64, graceTicks: 32,
-  distractionTicks: { yard_breaker: 64, shen_wrench: 96 }, warnAt: 50,
+  distractionTicks: { yard_breaker: 64, shen_wrench: 96, fuel_drums: 48 }, warnAt: 50,
 } as const;
 const stops = ['driver_van', 'fuel_shed', 'gate_porch'] as const;
 const loopTicks = ACT5_PATROL.legTicks * stops.length;
@@ -142,7 +157,7 @@ function driverPose(patrol: VanPatrol, partialTick = 0) {
     const { source, origin } = patrol.diversion;
     const ticksLeft = patrol.diversion.ticksLeft - partialTick;
     const spent = ACT5_PATROL.distractionTicks[source] - ticksLeft;
-    destination = source === 'shen_wrench' ? 'fuel_drums' : 'yard_breaker';
+    destination = source === 'yard_breaker' ? 'yard_breaker' : 'fuel_drums';
     const target = W[destination].position;
     // A second noise can turn him around mid-walk. Keep his current feet through the first turn beat.
     const travelTicks = 20;
@@ -168,8 +183,12 @@ function divertDriver(state: Act5State, source: Distraction): Act5State {
     diversion: { source, ticksLeft: ACT5_PATROL.distractionTicks[source], origin: getVanPatrolPose(state).position } } };
 }
 export function triggerYardDistraction(state: Act5State): Act5State {
-  if (!freeToAct(state) || !at(state, 'yard_breaker') || state.yardBreakerOff) return state;
+  if (!freeToAct(state) || !atAct5Waypoint(state, 'yard_breaker') || state.yardBreakerOff) return state;
   return divertDriver({ ...state, yardBreakerOff: true, lastCallout: 'breaker_off' }, 'yard_breaker');
+}
+export function strikeFuelDrums(state: Act5State): Act5State {
+  if (!freeToAct(state) || !atAct5Waypoint(state, 'fuel_drums') || state.vanPatrol.diversion?.source === 'fuel_drums') return state;
+  return divertDriver(state, 'fuel_drums');
 }
 
 export function getAct5DialogueChoices(state: Act5State) {
@@ -202,10 +221,18 @@ export function resolveGuPhoneChoice(state: Act5State, choiceId: string): Act5St
   return choice.effect === 'gu_refuse' ? { ...state, activeDialogueId: null } : state;
 }
 
+export function chooseAct5DialogueOption(state: Act5State, choiceId: string): Act5State {
+  return state.activeDialogueId && EXPANSION_DIALOGUES[state.activeDialogueId]?.speaker === 'GU'
+    ? resolveGuPhoneChoice(state, choiceId) : resolveShenRainChoice(state, choiceId);
+}
+
 export interface Act5StealthInput {
   playerPos: ExpansionPoint;
   playerForward: ExpansionPoint;
   isSprinting: boolean;
+  isMoving?: boolean;
+  isCrouching?: boolean;
+  inCover?: boolean;
   flashlightMode: FlashlightMode;
 }
 function whiteLightMeetsBeam(input: Act5StealthInput, pose: ReturnType<typeof driverPose>): boolean {
@@ -252,8 +279,8 @@ export function stepAct5Stealth(state: Act5State, input: Act5StealthInput, dtSec
   let ticks = Math.floor((seconds + 1e-10) / ACT5_PATROL.tickSec);
   if (!Number.isSafeInteger(ticks)) return state;
   p.remainderSec = Math.max(0, seconds - ticks * ACT5_PATROL.tickSec);
-  const splash = input.isSprinting && distance(input.playerPos, W.yard_puddle.position) <= 2.1;
-  const sheltered = getAct5Cover(input.playerPos) !== null || (room === 'GATE-09' && !at(next, 'gate_porch'));
+  const splash = input.isSprinting && input.isMoving !== false && !input.isCrouching && distance(input.playerPos, W.yard_puddle.position) <= 2.1;
+  const sheltered = input.inCover ?? (getAct5Cover(input.playerPos) !== null || (room === 'GATE-09' && !atAct5Waypoint(next, 'gate_porch')));
   const quietTicks = sheltered || (!splash && input.flashlightMode !== 'white') ? ticks
     : Math.min(ticks, Math.max(p.graceTicks, p.diversion?.ticksLeft ?? 0));
   p.detection = Math.max(0, p.detection - 8 * quietTicks);
@@ -299,7 +326,7 @@ export function stepAct5Stealth(state: Act5State, input: Act5StealthInput, dtSec
 }
 
 export function attemptAct5Escape(state: Act5State): Act5State {
-  if (!freeToAct(state) || !at(state, 'road_barrier')) return state;
+  if (!freeToAct(state) || !atAct5Waypoint(state, 'road_barrier')) return state;
   if (!state.policeCall && state.route !== 'SEAL_BOTH') return withCue(state, 'barrier_locked');
   const full = state.route === 'SEAL_BOTH' || (state.evidence.includes('DOC-LEDGER') && state.evidence.includes('DOC-GU-STUB'));
   return { ...state, ending: full ? 'act5_full_reckoning' : 'act5_dawn_witness',

@@ -27,7 +27,7 @@ export interface Act5World {
   getGroundHeight(x: number, z: number): number;
   getOutdoorSurface(x: number, z: number): 'concrete' | 'gravel' | 'mud' | 'tin';
   isInOutdoorCover(x: number, z: number, isCrouching: boolean): boolean;
-  update(act5: Act5State, playerPos: [number, number, number], dt: number, nowSec: number): void;
+  update(act5: Act5State, playerPos: ExpansionPoint, dt: number, nowSec: number): void;
   applyEndingFrame(frame: Act5EndingFrame, dt: number, nowSec: number): void;
   dispose(): void;
 }
@@ -1040,7 +1040,7 @@ export function buildAct5World(scene: THREE.Scene): Act5World {
     rain.vanYaw.value = yaw;
     rain.vanPower.value = headlights;
   }
-  function drawMeeting(available: boolean, left: boolean, player: XYZ, dt: number) {
+  function drawMeeting(available: boolean, left: boolean, player: ExpansionPoint, dt: number) {
     if (available) {
       if (!waiting) {
         shen.actor.position.set(...meeting);
@@ -1075,12 +1075,17 @@ export function buildAct5World(scene: THREE.Scene): Act5World {
   }
   function setVisible(visible: boolean) {
     if (root.disposed) return;
+    if (!visible) {
+      tracking = waiting = false;
+      departure = Infinity;
+      cinematic = false;
+    }
     root.visible = visible;
     for (const box of colliders) box.active = visible;
     syncPicks();
   }
-  function update(state: Act5State, player: XYZ, dt: number, nowSec: number) {
-    if (root.disposed || (cinematic && state.ending !== 'none')) return;
+  function update(state: Act5State, player: ExpansionPoint, dt: number, nowSec: number) {
+    if (!root.visible || root.disposed || (cinematic && state.ending !== 'none')) return;
     const step = Number.isFinite(dt) ? Math.max(0, dt) : 0, time = Number.isFinite(nowSec) ? nowSec : 0;
     const playing = state.route !== null && state.ending === 'none', wasCinematic = cinematic;
     cinematic = state.ending !== 'none';

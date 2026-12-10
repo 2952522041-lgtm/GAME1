@@ -532,7 +532,7 @@ export class FpsController {
 
   /** A fresh collider list takes effect this frame. Telemetry vectors are reused. */
   update(dt: number, colliders: readonly ColliderBoxLike[] | number = this.colliders, dreadLevel = 0,
-    injured: number | boolean = 0, heartbeatIntensity = 0): MovementTelemetry {
+    injured: number | boolean = 0, heartbeatIntensity = 0, followFloor?: (x: number, z: number) => void): MovementTelemetry {
     // Also accept the original update(dt, dread) with constructor-supplied colliders.
     if (typeof colliders === 'number') dreadLevel = colliders;
     else this.colliders = colliders;
@@ -560,6 +560,7 @@ export class FpsController {
     const moving = distance > 0.01 * step;
     const lateral = (this.x - startX) * Math.cos(this.yaw) - (this.z - startZ) * Math.sin(this.yaw);
     const footing = floorSurface(this.x, this.z);
+    followFloor?.(this.x, this.z);
     const stepped = this.updateCamera(step, crouch, distance, step > 0 ? lateral / step : 0, footing === 'puddle');
     this.updateLight(elapsed, threat);
     const state = this.telemetry;

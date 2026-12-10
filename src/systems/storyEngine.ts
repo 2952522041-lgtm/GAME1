@@ -2,6 +2,7 @@ import {
   CONTRADICTIONS, DIALOGUES, DOCUMENTS, HINT_TIERS, ORDER_BACK_READING_ID, POWER_ZONES, STORY_CONSTANTS, TAPES,
   type StoryDialogueChoice,
 } from '../data/storyData';
+import { EXPANSION_HINTS } from '../data/expansionData';
 import type {
   ArtifactSide, BulkheadChoice, DocumentId, EvidenceId, GameState, KeyItemId, PowerZoneId, StalkerState, StoryAct,
   TapeId, TapePlaybackMode,
@@ -283,7 +284,9 @@ export function attemptExitEscape(state: GameState): GameState {
   };
 }
 export function unlockNextHintTier(state: GameState, hintId: string): GameState {
-  if (state.ending !== 'none' || !HINT_TIERS.some(hint => hint.id === hintId)) return state;
+  const known = HINT_TIERS.some(hint => hint.id === hintId) || (state.expansion?.act5?.active
+    && EXPANSION_HINTS.some(hint => hint.act === 5 && hint.id === hintId));
+  if (state.ending !== 'none' || !known) return state;
   const tier = state.hintLevelsUnlocked[hintId] ?? 0;
   return tier < 3 ? { ...state, hintLevelsUnlocked: { ...state.hintLevelsUnlocked, [hintId]: tier + 1 } } : state;
 }

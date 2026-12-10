@@ -422,6 +422,7 @@ export class ExpansionAudio {
     }
     const underRoof = zone === 'guardhouse', courtyard = zone === 'courtyard';
     const onSurface = courtyard || underRoof;
+    if (!onSurface && this.siren) this.siren.sound.target(this.siren.level.gain, 0, 0.23);
     if (onSurface) this.yard ??= this.buildYard(out);
     if (onSurface && this.outside) {
       const { sound, wall, level } = this.outside;
@@ -551,6 +552,13 @@ export class ExpansionAudio {
     }
   }
 
+  playVanEngineRev(): void {
+    const sound = this.cue(this.vanPos, true, true);
+    if (!sound) return;
+    sound.tone(41, 1.14, .34, { shape: 'sawtooth', attack: .16, hold: .40, endHz: 86 });
+    sound.noise(215, 1.28, .38, { attack: .14, hold: .37, endHz: 480 });
+  }
+
   playWrenchDrumClang(position: Point): void {
     const sound = this.cue(position, true, true);
     if (!sound) return;
@@ -603,7 +611,7 @@ export class ExpansionAudio {
     for (const delay of [0.51, 5.51, 10.51]) sound.tone(450, 1, 0.079, { delay, attack: 0.014, hold: 0.95 });
   }
 
-  playDawnSirens(intensity: number): void {
+  playDawnSirens(intensity: number, position?: Point): void {
     const weight = unit(intensity);
     if (!this.output) return;
     if (this.siren) {
@@ -612,7 +620,7 @@ export class ExpansionAudio {
     }
     if (!weight) return;
     const [x, y, z] = this.vanPos;
-    const sound = this.cue([x + 13, y + 1.4, z - 8], true, true);
+    const sound = this.cue(position ?? [x + 13, y + 1.4, z - 8], true, true);
     if (!sound) return;
     const level = sound.gain(weight);
     this.siren = { sound, level };

@@ -1,12 +1,13 @@
 import type { Vector3 } from 'three';
 import type { BulkheadChoice, DialogueNode, HorrorEvent, HorrorState, PowerZoneId, RoomId, TapePlaybackMode, TapeSpec } from '../types';
 import type { EXPANSION_TAPES } from '../data/expansionData';
-import { ExpansionAudio, type ExpansionEnvironment, type ExpansionSurface } from './expansionAudio';
+import { ExpansionAudio, type ExpansionEnvironment, type ExpansionPosition, type ExpansionSurface } from './expansionAudio';
 import { isPowerOverloaded } from '../systems/storyEngine';
 
 type PlayableTape = TapeSpec | typeof EXPANSION_TAPES['TAPE-ZHAO'];
 
 type Point = [number, number, number];
+type SceneMix = 'game' | 'courtyard' | 'ending' | 'debrief';
 type IntercomChannel = Exclude<DialogueNode['channel'], 'narration'>;
 const DIESEL: Point = [6.62, 1.1, 6.66];
 const PUMP_BULB: Point = [8.57, 3.03, 5.33];
@@ -383,6 +384,7 @@ interface BodySounds {
 export class SoundEngine {
   private expansion?: ExpansionAudio;
   private expansionBus?: GainNode;
+  private sceneMix: SceneMix = 'game';
   private chenPaLive = true;
   private restoreCut = false;
   private ctx?: AudioContext;
@@ -462,7 +464,7 @@ export class SoundEngine {
         if ('buffer' in source && source.buffer) source.start(now, between(0, source.buffer.duration));
         else source.start(now);
       }
-      ramp(this.field.bedLevel.gain, 1, now, 0.75);
+      ramp(this.field.bedLevel.gain, this.sceneMix === 'game' ? 1 : 0, now, 0.75);
       this.applyRoom(0);
       this.applyListener();
       this.updateBallasts();
@@ -489,6 +491,15 @@ export class SoundEngine {
   }
   updateEnvironment(environment: ExpansionEnvironment): void { this.expansion?.updateEnvironment(environment); }
   playSurfaceFootstep(surface: ExpansionSurface, crouching: boolean): void { this.expansion?.playSurfaceFootstep(surface,crouching); }
+  playDriverFootstep(at: ExpansionPosition): void { this.expansion?.playDriverFootstep(at); }
+  playVanHornSignal(): void { this.expansion?.playVanHornSignal(); }
+  playWrenchDrumClang(at: ExpansionPosition): void { this.expansion?.playWrenchDrumClang(at); }
+  playYardBreakerTrip(): void { this.expansion?.playYardBreakerTrip(); }
+  playFeaturePhoneKey(digit: string): void { this.expansion?.playFeaturePhoneKey(digit); }
+  playFeaturePhoneRing(at?: ExpansionPosition): void { this.expansion?.playFeaturePhoneRing(at); }
+  playEmergency110Connect(): void { this.expansion?.playEmergency110Connect(); }
+  playDawnSirens(level: number, at?: ExpansionPosition): void { this.expansion?.playDawnSirens(level, at); }
+  playVanEngineRev(): void { this.expansion?.playVanEngineRev(); }
   playLadderClimb(rung: number, up: boolean): void { this.expansion?.playLadderClimb(rung,up); }
   playLoftBoltSlide(locked: boolean): void { this.expansion?.playLoftBoltSlide(locked); }
   playPaCoaxRip(): void {
@@ -610,7 +621,7 @@ export class SoundEngine {
     if (!field) return;
     const now = field.input.context.currentTime;
     const iso = this.room === 'ISO-06', duct = this.room === 'DUCT-07';
-    const wet = ROOM_SEND[this.room];
+    const wet = this.sceneMix === 'courtyard' ? 0 : ROOM_SEND[this.room];
     // Closing the return cuts even a slam already ringing when the player crosses the seal.
     ramp(field.reflections.gain, iso ? 0 : 1, now, iso ? 0 : seconds);
     ramp(field.concreteSend.gain, duct ? 0 : wet, now, iso ? 0 : seconds);
@@ -619,7 +630,7 @@ export class SoundEngine {
     // Only a little structure-borne bass makes it through the isolation door.
     ramp(field.exteriorLevel.gain, iso ? 0.045 : 1, now, seconds);
     ramp(field.exterior.frequency, iso ? 330 : Math.min(18000, field.input.context.sampleRate * 0.46), now, seconds);
-    ramp(this.body!.level.gain, iso ? 1.32 : 1, now, seconds);
+    ramp(this.body!.level.gain, this.sceneMix === 'game' ? (iso ? 1.32 : 1) : 0, now, seconds);
     if (this.strings) ramp(this.strings.roomReturn.gain, this.stringTarget > 0 ? wet : 0, now, iso ? 0 : seconds);
     if (this.generator) {
       const near = this.room === 'PWR-03', hall = this.room === 'COR-02';
@@ -972,7 +983,7 @@ export class SoundEngine {
     breath.gain.linearRampToValueAtTime(1, this.nextBreathAt + 0.08);
   }
 
-  playFootstep(surface: 'concrete' | 'grate', crouch: boolean): void {
+  playFootstep(surface: 'concrete' | 'grate', crouch: boolean, floor = 0): void {
     const weight = (crouch ? 0.34 : 1) * between(0.76, 1.04);
     const side = (this.leftBoot ? -1 : 1) * between(0.11, 0.17);
     const heel = (this.leftBoot ? 88 : 93) * between(0.78, 1.22);
@@ -981,8 +992,8 @@ export class SoundEngine {
     this.leftBoot = !this.leftBoot;
     const length = Math.hypot(this.facing[0], this.facing[2]) || 1;
     const fx = this.facing[0] / length, fz = this.facing[2] / length;
-    const at: Point = [this.location[0] - fz * side, 0.07, this.location[2] + fx * side];
-    const toe: Point = [at[0] + 0.18 * fx, 0.035, at[2] + 0.18 * fz];
+    const at: Point = [this.location[0] - fz * side, floor + .07, this.location[2] + fx * side];
+    const toe: Point = [at[0] + 0.18 * fx, floor + .035, at[2] + 0.18 * fz];
     this.tone(heel, between(0.11, 0.18), 0.27 * weight,
       { at, endHz: heel * between(0.39, 0.53), attack: crouch ? 0.021 : 0.009 });
     this.burst(between(350, 610), between(0.068, 0.12), (0.46 - 0.33 * grit) * weight,
@@ -998,9 +1009,9 @@ export class SoundEngine {
         { at: toe, delay: roll + between(0.012, 0.044) });
     }
   }
-  playFlashlightClick(): void {
-    this.burst(between(1750, 2280), 0.022, 0.24);
-    this.tone(between(460, 540), 0.033, 0.065, { endHz: 295 });
+  playFlashlightClick(at?: Point): void {
+    this.burst(between(1750, 2280), 0.022, 0.24, { at });
+    this.tone(between(460, 540), 0.033, 0.065, { at, endHz: 295 });
   }
   playBreakerSwitch(heavy = false): void {
     this.burst(1600, 0.038, 0.34);
@@ -1062,7 +1073,8 @@ export class SoundEngine {
     this.burst(340, 0.32, 0.53, { delay: travel, at });
   }
 
-  setCinematicMix(mode: 'game' | 'ending' | 'debrief'): void {
+  setCinematicMix(mode: SceneMix): void {
+    this.sceneMix = mode;
     this.stopRainAmbience();
     this.stopSpeech();
     this.holdingBreath = false;
@@ -1076,6 +1088,7 @@ export class SoundEngine {
     }
     const stationLevel = mode === 'game' ? 1 : mode === 'ending' ? .12 : 0;
     ramp(this.field.bedLevel.gain, stationLevel, now, .22);
+    if (mode === 'courtyard') this.applyRoom(.22);
     if (this.strings) {
       this.stringTarget = 0;
       ramp(this.strings.level.gain, 0, now, .12);
@@ -1151,12 +1164,15 @@ export class SoundEngine {
     }
   }
 
-  playAirlockTrapSlam(): void {
-    const at:Point=[18.76,.58,.44];
+  playAirlockTrapSlam(at: Point = [18.76,.58,.44]): void {
     this.steelHit(at,0,1.58,74,.81);
     this.burst(240,.29,1.09,{at,endHz:68});
     this.steelHit(at,.083,.65,221,.34);
     this.burst(1770,.65,.40,{at,delay:.095,attack:.06,endHz:560});
+  }
+  playGateWireSnap(at: Point): void {
+    this.steelHit(at, 0, .28, 532, .16);
+    this.burst(2600, .032, .24, { at, delay:.048, endHz:840 });
   }
 
   playBodycamDrop(): void {
@@ -1432,7 +1448,7 @@ export class SoundEngine {
     }
   }
 
-  playHorrorEvent(event: HorrorEvent, playerPos: Vector3): void {
+  playHorrorEvent(event: HorrorEvent | (Omit<HorrorEvent, 'type' | 'roomId'> & { type: 'stalker_grab_hit'; roomId: 'SUR-08' | 'GATE-09' }), playerPos: Vector3): void {
     if (event.type === 'blackout_start' || event.type === 'blackout_end') {
       const trip = event.type === 'blackout_start';
       this.coastUntil = trip && this.ctx ? this.ctx.currentTime + DIESEL_COAST_SEC : 0;

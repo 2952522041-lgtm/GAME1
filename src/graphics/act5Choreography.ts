@@ -43,6 +43,7 @@ export interface Act5EndingFrame {
   ending: Act5EndingType;
   seconds: number;
   camera: CameraPose;
+  fov: number;
   shen: Act5ActorPose | null;
   driver: Act5ActorPose | null;
   patrolRed: number;
@@ -183,7 +184,9 @@ const shots = {
 /** Sample elapsed seconds directly. Each result owns its poses and can be sampled out of order. */
 export function sampleAct5Ending(ending: Act5EndingType, elapsedSec: number): Act5EndingFrame {
   const seconds = Number.isFinite(elapsedSec) ? Math.max(0, Math.min(elapsedSec, ACT5_ENDING_DURATIONS[ending])) : 0;
-  return { ending, seconds, shen: null, driver: null, patrolRed: 0, patrolBlue: 0, patrolHeadlights: 0,
+  const fov = ending === 'act5_hushed_disappearance' ? 68 + 8 * ease(seconds, 2, 3.25)
+    : 68 - 5 * ease(seconds, 1.4, 4.4);
+  return { ending, seconds, fov, shen: null, driver: null, patrolRed: 0, patrolBlue: 0, patrolHeadlights: 0,
     patrolPosition: null, patrolAim: null, vanHeadlights: 0, vanHeadlightYaw: 0, vanDoor: 0,
     powerDown: 0, tear: 0, cut: 0, wiper: 0,
     ...shots[ending](seconds) };

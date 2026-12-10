@@ -1,8 +1,8 @@
 import { CONTRADICTIONS, DIALOGUES, DOCUMENTS, EVIDENCE_CATALOG, HINT_TIERS, TAPES } from '../data/storyData';
-import { EXPANSION_CALLOUTS, EXPANSION_CONTRADICTIONS, EXPANSION_DIALOGUES, EXPANSION_DOCUMENTS, EXPANSION_ENDINGS,
-  EXPANSION_ITEMS } from '../data/expansionData';
+import { ACT5_CALL_CLUES, EXPANSION_CALLOUTS, EXPANSION_CONTRADICTIONS, EXPANSION_DIALOGUES, EXPANSION_DOCUMENTS, EXPANSION_ENDINGS,
+  EXPANSION_HINTS, EXPANSION_ITEMS } from '../data/expansionData';
 import { createInitialLoftState, type LoftState } from './loftEngine';
-import { createInitialAct5State, type ExpansionProgress } from './act5Engine';
+import { ACT5_PATROL, createInitialAct5State, type ExpansionProgress } from './act5Engine';
 import type { EvidenceId, GameState, KeyItemId, RoomId } from '../types';
 import {
   BLACKOUT_DURATION_SEC, canSealBoth, createInitialGameState, getActiveZoneCount, isPowerOverloaded,
@@ -12,7 +12,15 @@ import {
 export const SAVE_KEY = 'station_sub07_v2_save';
 const template = { ...createInitialGameState(), expansion: undefined };
 export function restoreExpansion(progress?: ExpansionProgress): Required<ExpansionProgress> {
-  return { loft: progress?.loft ?? createInitialLoftState(), act5: progress?.act5 ?? createInitialAct5State() };
+  let act5 = progress?.act5 ?? createInitialAct5State();
+  // Standalone Wave 6A saves identified an outdoor run by its route alone.
+  if (act5.active === undefined) {
+    const evidence = new Set(act5.evidence);
+    if (act5.guCallSource && act5.activeDialogueId !== 'ACT5_GU_CALL') evidence.add('CLUE-GU-CALL');
+    if (act5.policeCall) evidence.add('CLUE-110-CALLED');
+    act5 = { ...act5, active: act5.route !== null, evidence: [...evidence] };
+  }
+  return { loft: progress?.loft ?? createInitialLoftState(), act5 };
 }
 const expansionTemplate = restoreExpansion();
 const rooms = ['CR-01', 'COR-02', 'PWR-03', 'DOR-04', 'ARC-05', 'ISO-06', 'DUCT-07'] satisfies RoomId[];
@@ -23,8 +31,8 @@ const contradictions = CONTRADICTIONS.map(link => link.id);
 const loftDocs = Object.keys(EXPANSION_DOCUMENTS).filter(id => id !== 'DOC-GU-STUB');
 const loftItems = ['ITEM-GATE-KEY', 'ITEM-BLUE-TICKET'];
 const expansionEvidence = [...new Set([...evidence, ...documents, ...tapes, ...Object.keys(EXPANSION_DOCUMENTS),
-  ...Object.keys(EXPANSION_ITEMS), 'TAPE-ZHAO', 'CLUE-ZHAO-VOICE', 'CLUE-GATE-NUMBER'])];
-const hintIds = HINT_TIERS.map(hint => hint.id);
+  ...Object.keys(EXPANSION_ITEMS), ...Object.keys(ACT5_CALL_CLUES), 'TAPE-ZHAO', 'CLUE-ZHAO-VOICE', 'CLUE-GATE-NUMBER'])];
+const hintIds = [...HINT_TIERS, ...EXPANSION_HINTS].map(hint => hint.id);
 const scareFlags = ['pumpScareDone', 'dormScareDone', 'corridorFlashDone', 'escapeAlarmActive'] as const;
 const scareTimers = ['pumpBlackoutSec', 'dormRattleSec', 'corridorLanternSec'] as const;
 const optionalHorrorFields = [...scareFlags, ...scareTimers];
@@ -67,9 +75,10 @@ function validLoft(s: unknown): s is LoftState {
     && (s.lastCallout === null || member(s.lastCallout, Object.keys(EXPANSION_CALLOUTS).filter(id => id.startsWith('loft_'))));
 }
 function validAct5(s: unknown): boolean {
-  if (!shape(s, expansionTemplate.act5) || !shape(s.vanPatrol, expansionTemplate.act5.vanPatrol)) return false;
+  if (!shape(s, expansionTemplate.act5, ['active']) || !shape(s.vanPatrol, expansionTemplate.act5.vanPatrol)) return false;
   const p = s.vanPatrol, d = p.diversion;
-  return (s.route === null || member(s.route, ['SEAL_CHEN','SEAL_BOTH'])) && point(s.playerPos)
+  return (s.active === undefined || (typeof s.active === 'boolean' && (!s.active || s.route !== null)))
+    && (s.route === null || member(s.route, ['SEAL_CHEN','SEAL_BOTH'])) && point(s.playerPos)
     && ids(s.evidence, expansionEvidence) && ids(s.solvedContradictions, [...contradictions, ...EXPANSION_CONTRADICTIONS.map(c => c.id)])
     && member(s.shenStance, ['cautious','hostile','allied']) && member(s.shenOutcome, ['absent','waiting','distracted_driver','traded_key','fled'])
     && (s.activeDialogueId === null || (member(s.activeDialogueId, Object.keys(EXPANSION_DIALOGUES)) && EXPANSION_DIALOGUES[s.activeDialogueId].act === 5))
@@ -78,9 +87,10 @@ function validAct5(s: unknown): boolean {
     && (s.policeCall === null || member(s.policeCall, ['ridge_signal','gate_phone']))
     && member(s.ending, ['none', ...Object.keys(EXPANSION_ENDINGS)]) && (s.hushCause === null || member(s.hushCause, ['money','caught']))
     && (s.lastCallout === null || member(s.lastCallout, Object.keys(EXPANSION_CALLOUTS)))
-    && [p.loopTick,p.lightTick,p.graceTicks].every(n => integer(n,0,Number.MAX_SAFE_INTEGER))
-    && numberIn(p.remainderSec,0,1) && numberIn(p.detection,0,100) && integer(p.catches,0,2)
-    && (d === null || (shape(d,{source:null,ticksLeft:0,origin:[]}) && member(d.source,['yard_breaker','shen_wrench'])
+    && integer(p.loopTick,0,3*ACT5_PATROL.legTicks-1) && integer(p.lightTick,0,ACT5_PATROL.lightPeriodTicks-1)
+    && integer(p.graceTicks,0,ACT5_PATROL.graceTicks)
+    && numberIn(p.remainderSec,0,ACT5_PATROL.tickSec) && p.remainderSec < ACT5_PATROL.tickSec && numberIn(p.detection,0,100) && integer(p.catches,0,2)
+    && (d === null || (shape(d,{source:null,ticksLeft:0,origin:[]}) && member(d.source,['yard_breaker','shen_wrench','fuel_drums'])
       && integer(d.ticksLeft,0,Number.MAX_SAFE_INTEGER) && point(d.origin)));
 }
 function validExpansion(s: unknown): s is ExpansionProgress {
@@ -111,7 +121,8 @@ function validSchema(v: unknown): v is GameState {
   return v.version === SAVE_VERSION
     && flags(v, 'started', 'dormLockerUnlocked', 'archiveCabinetUnlocked', 'secretStashOpened', 'wheelMountedOnExit')
     && numberIn(v.elapsedSec, 0, Number.MAX_SAFE_INTEGER / 1000) && integer(v.act, 1, 4)
-    && (member(v.currentRoom, rooms) || (v.currentRoom === 'LOFT-08' && progress?.loft?.playerInLoft === true))
+    && (member(v.currentRoom, rooms) || (v.currentRoom === 'LOFT-08' && progress?.loft?.playerInLoft === true)
+      || (member(v.currentRoom, ['SUR-08','GATE-09']) && !!progress?.act5?.route && !progress.loft?.playerInLoft))
     && point(v.playerPos) && numberIn(v.playerYaw) && numberIn(v.playerPitch) && numberIn(v.battery, 0, 100)
     && member(v.flashlightMode, ['off', 'white', 'uv']) && shape(v.zones, template.zones) && flags(v.zones, ...Object.keys(template.zones))
     && ids(v.discoveredDocuments, documents) && ids(v.viewedDocumentBacks, [...v.discoveredDocuments,
@@ -146,6 +157,8 @@ function evidenceMatchesInventory(s: GameState): boolean {
 function validEncounter(s: GameState): boolean {
   const h = s.horror, stalker = h.stalker;
   const sealed = s.bulkheadChoice !== 'none';
+  const yard = s.expansion?.act5;
+  const legacyYard = !!yard?.route && yard.active === undefined;
   const pumpRunning = (h.pumpBlackoutSec ?? 0) > 0, dormRunning = (h.dormRattleSec ?? 0) > 0;
   if (((h.pumpScareDone || pumpRunning) && !s.discoveredDocuments.includes('ITEM-ZHOU-REMAINS'))
     || ((h.dormScareDone || dormRunning) && !s.discoveredDocuments.includes('ITEM-HARDHAT'))
@@ -153,7 +166,7 @@ function validEncounter(s: GameState): boolean {
     || (h.corridorFlashDone === false && (h.corridorLanternSec ?? 0) > 0)) return false;
   if (stalker.active === (stalker.phase === 'dormant')
     || (!sealed && stalker.patrolTimerSec > BLACKOUT_DURATION_SEC)
-    || (h.escapeAlarmActive !== undefined && h.escapeAlarmActive !== (sealed && s.ending === 'none'))
+    || (!legacyYard && h.escapeAlarmActive !== undefined && h.escapeAlarmActive !== (sealed && s.ending === 'none' && !yard?.active))
     || (stalker.peekingRoom && (!stalker.active || h.blackoutActive || stalker.phase !== 'patrolling'))
     || (h.overloadTimerSec > 0 && !isPowerOverloaded(s.zones))) return false;
   if (h.blackoutActive !== (s.act === 3 && s.ending === 'none')) return false;
@@ -201,7 +214,7 @@ function restoreV2(s: GameState): GameState {
   h.dormRattleSec ??= 0;
   h.corridorLanternSec ??= 0;
   if (h.escapeAlarmActive === undefined) {
-    h.escapeAlarmActive = s.bulkheadChoice !== 'none' && s.ending === 'none';
+    h.escapeAlarmActive = s.bulkheadChoice !== 'none' && s.ending === 'none' && !s.expansion?.act5?.active;
     if (h.escapeAlarmActive && !stalker.active && stalker.nextWaveSec === undefined) stalker.patrolTimerSec = 0;
   }
   stalker.peekingRoom ??= null;

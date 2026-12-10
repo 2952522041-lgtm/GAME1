@@ -1,11 +1,15 @@
 import * as THREE from 'three';
 import type { HorrorState } from '../types';
 import { SKIP_AFTER_SECONDS, type EndingFrame } from './endingChoreography';
+import type { Act5EndingFrame } from './act5Choreography';
+
+type BodycamFrame = EndingFrame | Act5EndingFrame;
+export const BODYCAM_EXPOSURE = 1.02;
 
 export function configureRealisticRenderer(renderer: THREE.WebGLRenderer, scene: THREE.Scene): void {
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
-  renderer.toneMappingExposure = 1.02;
+  renderer.toneMappingExposure = BODYCAM_EXPOSURE;
   renderer.shadowMap.enabled = true;
   renderer.shadowMap.type = THREE.PCFShadowMap;
   scene.background = new THREE.Color(0x070a0b);
@@ -203,7 +207,7 @@ export class BodycamOverlay {
       HorrorState,
       'cmosGlitch' | 'dread' | 'heartbeatIntensity' | 'blackoutActive' | 'injuries' | 'escapeAlarmActive' | 'pumpBlackoutSec'
     >,
-    frame: EndingFrame | null,
+    frame: BodycamFrame | null,
     nowSec: number,
     holdingBreath = false,
   ): void {
@@ -316,16 +320,19 @@ export class BodycamOverlay {
     if (frame) this.drawEnding(frame);
   }
 
-  private drawEnding(frame:EndingFrame): void {
+  private drawEnding(frame:BodycamFrame): void {
     const g=this.ctx,w=this.width,h=this.height,t=frame.seconds;
+    const blurAmount = 'blur' in frame ? frame.blur : frame.hypoxia;
     g.save();
-    if(frame.hypoxia>0) {
+    if(blurAmount>0) {
       const blur=this.defocus,small=blur.getContext('2d')!;
       if(this.source) {
         small.drawImage(this.source,0,0,blur.width,blur.height);
-        g.globalAlpha=.83*frame.hypoxia;g.drawImage(blur,-3,-3,w+6,h+6);
+        g.globalAlpha=.83*blurAmount;g.drawImage(blur,-3,-3,w+6,h+6);
         g.globalAlpha=1;
       }
+    }
+    if ('hypoxia' in frame && frame.hypoxia>0) {
       const tunnel=g.createRadialGradient(w*.50,h*.54,h*.045,w*.50,h*.54,Math.hypot(w,h)*.52);
       tunnel.addColorStop(0,'rgba(137,147,146,0)');
       tunnel.addColorStop(.35,'rgba(106,121,118,.19)');tunnel.addColorStop(1,'rgba(35,43,43,.92)');

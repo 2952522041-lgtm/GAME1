@@ -9,11 +9,13 @@ import {
   POWER_ZONE_LIST,
   TAPES,
 } from '../data/storyData';
-import { EXPANSION_CONTRADICTIONS, EXPANSION_DIALOGUES, EXPANSION_DOCUMENTS, EXPANSION_ITEMS, EXPANSION_ROOMS,
+import { ACT5_CALL_CLUES, EXPANSION_CONTRADICTIONS, EXPANSION_DIALOGUES, EXPANSION_DOCUMENTS, EXPANSION_HINTS, EXPANSION_ITEMS, EXPANSION_ROOMS,
   EXPANSION_TAPES, getExpansionDialogueChoices, type ExpansionDocumentId, type ExpansionEvidenceId } from '../data/expansionData';
 import { InspectViewer, isExpansionInspectId, type ExpansionInspectId } from '../graphics/inspectViewer';
 import { canEnterLoft, createInitialLoftState, getLoftConfrontation, getLoftDialogueContext, getLoftSurveillance } from '../systems/loftEngine';
-import { createExpansionHudController, type ExpansionHudController } from './expansionOverlays';
+import { createExpansionHudController, renderFeaturePhonePanel, renderGateCabinetPanel,
+  type FeaturePhonePanelProps, type ExpansionHudController } from './expansionOverlays';
+import { getAct5DialogueChoices, getAct5EndingScene, type PolicePhone } from '../systems/act5Engine';
 import { CctvScreen, type CctvSource, type MonitorState } from '../graphics/cctvScreen';
 import { CCTV_CHANNELS, CCTV_INPUTS, clampCctvPan, getCctvArchiveClip, stationClock, type CctvIndex } from '../systems/cctv';
 import { HELD_BREATH_DB } from '../systems/horrorDirector';
@@ -41,6 +43,8 @@ import type {
 } from '../types';
 
 export type InspectTarget = InspectDocumentId | DeckTapeId | ExpansionInspectId | 'wheel';
+export type PhoneMode = FeaturePhonePanelProps['mode'];
+export interface PhoneView { mode: PhoneMode; source: PolicePhone }
 const inspectDocs = { ...DOCUMENTS, ...EXPANSION_DOCUMENTS };
 export const DECK_TAPES = { ...TAPES, ...EXPANSION_TAPES };
 const untouchedLoft = createInitialLoftState();
@@ -72,6 +76,7 @@ function itemCard(id: keyof typeof EXPANSION_ITEMS) {
 const zhao=EXPANSION_TAPES['TAPE-ZHAO'];
 const CASE_CARDS = {
   ...EVIDENCE_CATALOG,
+  ...ACT5_CALL_CLUES,
   'DOC-ZHAO-NOTES':docCard('DOC-ZHAO-NOTES'), 'DOC-GU-DISPATCH':docCard('DOC-GU-DISPATCH'), 'DOC-LOFT-LOG':docCard('DOC-LOFT-LOG'),
   'DOC-GU-STUB':docCard('DOC-GU-STUB'), 'ITEM-PLAYER-PHONE':itemCard('ITEM-PLAYER-PHONE'),
   'ITEM-GATE-KEY':itemCard('ITEM-GATE-KEY'), 'ITEM-BLUE-TICKET':itemCard('ITEM-BLUE-TICKET'),
@@ -81,10 +86,23 @@ const CASE_CARDS = {
     detail:EXPANSION_DOCUMENTS['DOC-LOFT-LOG'].uvBackText![0] },
 } as const;
 const loftCardCount=Object.values(CASE_CARDS).filter(c=>c.roomId==='LOFT-08').length;
+const fiveActCardCount=Object.keys(CASE_CARDS).length;
+function evidenceRoom(state: GameState, id: ExpansionEvidenceId): PlayableRoomId {
+  const act5 = state.expansion?.act5;
+  if (id === 'CLUE-110-CALLED' && act5?.policeCall === 'ridge_signal') return 'SUR-08';
+  if (id === 'ITEM-GATE-KEY' && act5?.shenOutcome === 'traded_key'
+    && !state.expansion?.loft?.collectedLoftItems.includes(id)) return 'SUR-08';
+  return CASE_CARDS[id].roomId;
+}
 type CaseLink = Omit<typeof CONTRADICTIONS[number],'evidenceA'|'evidenceB'> & { evidenceA: ExpansionEvidenceId; evidenceB: ExpansionEvidenceId };
 const allLinks: CaseLink[]=[...CONTRADICTIONS,...EXPANSION_CONTRADICTIONS];
 const baseRooms: PlayableRoomId[]=['CR-01','COR-02','PWR-03','DOR-04','ARC-05','ISO-06','DUCT-07'];
+function dockDialogue(state: GameState) {
+  const id = state.expansion?.act5?.activeDialogueId;
+  return id && EXPANSION_DIALOGUES[id]?.channel === 'face_to_face' ? id : state.activeDialogueId;
+}
 function dialogueChoices(state: GameState) {
+  if (state.expansion?.act5?.activeDialogueId) return getAct5DialogueChoices(state.expansion.act5);
   const id=state.activeDialogueId, loft=state.expansion?.loft ?? untouchedLoft;
   if (id && EXPANSION_DIALOGUES[id]) return getExpansionDialogueChoices(id,getLoftDialogueContext(loft,state));
   const choices=getAvailableDialogueChoices(state);
@@ -125,6 +143,10 @@ export interface OverlayCallbacks {
   getTapeWave: (out: Uint8Array) => void;
   onUnlockDormLocker: (code: string) => boolean;
   onUnlockArchiveCabinet: (code?: string) => boolean;
+  onUnlockGateCabinet: (code?: string) => boolean;
+  onAnswerGu: () => void;
+  onDial110: (source: PolicePhone) => void;
+  onPhoneKey: (digit: string) => void;
   onChooseBulkhead: (choice: BulkheadChoice) => void;
   onChooseDialogue: (choiceId: string) => void;
   onLinkContradiction: (a: ExpansionEvidenceId, b: ExpansionEvidenceId) => { matched: boolean; alreadySolved?: boolean; title?: string };
@@ -133,7 +155,8 @@ export interface OverlayCallbacks {
   onSettingsChange: (patch: Partial<UserSettings>) => void;
 }
 
-const ROOM_TITLES: Record<PlayableRoomId | 'GATE-09', string> = {
+const ROOM_TITLES: Record<PlayableRoomId, string> = {
+  'SUR-08': 'SUR-08 · '+EXPANSION_ROOMS['SUR-08'].name,
   'LOFT-08': 'LOFT-08 · '+EXPANSION_ROOMS['LOFT-08'].name,
   'GATE-09': 'GATE-09 · '+EXPANSION_ROOMS['GATE-09'].name,
   'CR-01': 'CR-01 · 值班总控室',
@@ -145,14 +168,18 @@ const ROOM_TITLES: Record<PlayableRoomId | 'GATE-09', string> = {
   'DUCT-07': 'DUCT-07 · 地下检修暗室',
 };
 
-const ACT_META: Record<StoryAct, { kicker: string; title: string }> = {
+const ACT_META: Record<StoryAct | 5, { kicker: string; title: string }> = {
   1: { kicker: 'ACT I · 23:02', title: '第一幕 · 反锁与偷窥' },
   2: { kicker: 'ACT II · 23:18', title: '第二幕 · 不该存在的尸骨与血痕' },
   3: { kicker: 'ACT III · 23:39', title: '第三幕 · 断电惊魂' },
   4: { kicker: 'ACT IV · 00:08', title: '第四幕 · 双闸罗生门' },
+  5: { kicker: 'ACT V · 04:12', title: '第五幕 · 井口雨夜' },
 };
 
-const ENDING_META: Record<Exclude<GameState['ending'], 'none'>, { kicker: string; badge: string; tone: string }> = {
+const ENDING_META = {
+  act5_full_reckoning: { kicker: 'CAM-04 // 山口物证移交', badge: '五幕调查 · 铁证收网', tone: 'is-secret' },
+  act5_dawn_witness: { kicker: 'CAM-04 // 山口证人笔录', badge: '五幕调查 · 破晓证人', tone: '' },
+  act5_hushed_disappearance: { kicker: 'CAM-04 // 山路事故簿', badge: '五幕调查 · 记录中断', tone: 'is-bad' },
   true_dawn_escape: { kicker: 'ENDING 01 // SURVIVED', badge: '真结局 · 破晓逃生', tone: '' },
   bad_freed_killer: { kicker: 'ENDING 02 // BETRAYED', badge: '坏结局 · 下一张白纸', tone: 'is-bad' },
   secret_seal_both: { kicker: 'ENDING 03 // FULL RECKONING', badge: '隐藏终极结局 · 全员清算', tone: 'is-secret' },
@@ -407,6 +434,7 @@ export class OverlayManager {
   private readonly tapeWaveBuf = new Uint8Array(256);
 
   private keypadCode = '';
+  private phoneView: PhoneView = { mode: 'signal_search', source: 'ridge_signal' };
   private caseTab: 'evidence' | 'dossier' = 'evidence';
   private pickA: ExpansionEvidenceId | null = null;
   private pickB: ExpansionEvidenceId | null = null;
@@ -587,7 +615,7 @@ export class OverlayManager {
     this.crankLabel.textContent = `强行摇开主闸手轮 ${Math.round(clamped * 100)}%（按住 [E] 不要松手）`;
   }
 
-  showActBanner(act: StoryAct): void {
+  showActBanner(act: StoryAct | 5): void {
     const meta = ACT_META[act];
     this.actKicker.textContent = meta.kicker;
     this.actTitle.textContent = meta.title;
@@ -634,13 +662,14 @@ export class OverlayManager {
   show(
     overlay: OverlayType,
     state: GameState,
-    opts?: { inspectTarget?: InspectTarget; returnToBoard?: boolean; liftingGrate?: boolean },
+    opts?: { inspectTarget?: InspectTarget; returnToBoard?: boolean; liftingGrate?: boolean; phone?: PhoneView },
   ): void {
     this.root.hidden = false;
     this.cleanupTransientModal();
     this.activeOverlay = overlay;
     if (overlay !== 'none') this.clearRoomCallout();
     this.lastState = state;
+    if (opts?.phone) this.phoneView = opts.phone;
     if (overlay === 'inspect' && opts?.inspectTarget) {
       this.inspectTarget = opts.inspectTarget;
       this.inspectReturnBoard = Boolean(opts.returnToBoard);
@@ -688,7 +717,7 @@ export class OverlayManager {
   }
 
   handleDialogueHotkeys(code: string, state: GameState): boolean {
-    if (!state.activeDialogueId || this.activeOverlay !== 'none') return false;
+    if (!dockDialogue(state) || this.activeOverlay !== 'none') return false;
     const match = code.match(/^Digit([1-9])$/);
     if (!match) return false;
     const index = Number(match[1]) - 1;
@@ -709,13 +738,14 @@ export class OverlayManager {
     state: GameState,
     target: InteractableDef | null,
     isCrouching: boolean,
-    opts?: { hidingLabel?: string | null; canCrankExit?: boolean; holdingBreath?: boolean },
+    opts?: { hidingLabel?: string | null; canCrankExit?: boolean; holdingBreath?: boolean; inHeadlights?: boolean },
   ): void {
     this.lastState = state;
     const showHud = this.activeOverlay === 'none' && state.started && state.ending === 'none';
     this.hudLayer.classList.toggle('is-hidden', !showHud);
-    this.hudLayer.classList.toggle('has-dialogue', Boolean(showHud && state.activeDialogueId));
-    this.hideFrame.classList.toggle('with-dialogue', Boolean(showHud && state.activeDialogueId));
+    const dialogue = showHud && !!dockDialogue(state);
+    this.hudLayer.classList.toggle('has-dialogue', dialogue);
+    this.hideFrame.classList.toggle('with-dialogue', dialogue);
     this.hideFrame.hidden = !showHud;
     this.renderDialogueDock(state);
 
@@ -725,9 +755,10 @@ export class OverlayManager {
     if (!showHud) return;
 
     this.hudRoom.textContent = ROOM_TITLES[state.currentRoom] ?? state.currentRoom;
-    this.expansionHud.update({ roomId:state.currentRoom, loft:state.expansion?.loft });
+    const act5 = state.expansion?.act5;
+    this.expansionHud.update({ roomId:state.currentRoom, loft:state.expansion?.loft, act5, inHeadlights:opts?.inHeadlights });
     this.hudClock.textContent = stationClock(state.elapsedSec);
-    this.hudActPill.textContent = ACT_META[state.act].title;
+    this.hudActPill.textContent = ACT_META[act5?.active ? 5 : state.act].title;
 
     const lampText =
       state.flashlightMode === 'white'
@@ -759,7 +790,7 @@ export class OverlayManager {
     } else if (isCrouching && state.flashlightMode === 'off') {
       badges.push(['stealth', '蹲伏熄灯 · 低暴露']);
     }
-    if (state.horror.injuries > 0) {
+    if (state.horror.injuries > 0 || act5?.vanPatrol.catches) {
       badges.push(['warn', '记录仪镜片裂损 · 已负伤']);
     }
     const badgeKey = badges.join('|');
@@ -781,7 +812,8 @@ export class OverlayManager {
     const loft=state.expansion?.loft;
     const extra=loft ? loft.discoveredLoftDocs.length+loft.collectedLoftItems.length+Number(loft.zhaoTape!=='missing')
       +Number(loft.zhaoTape==='decoded')+Number(loft.logReadUnderUv) : 0;
-    this.hudCaseCount.textContent = `${state.discoveredEvidence.length+extra}/${TOTAL_EVIDENCE+(loftFileOpen(state)?loftCardCount:0)}`;
+    this.hudCaseCount.textContent = act5?.active ? `${act5.evidence.length}/${fiveActCardCount}`
+      : `${state.discoveredEvidence.length+extra}/${TOTAL_EVIDENCE+(loftFileOpen(state)?loftCardCount:0)}`;
 
     if (opts?.hidingLabel) {
       this.reticleWrap.classList.remove('is-active');
@@ -806,12 +838,13 @@ export class OverlayManager {
   }
 
   private renderDialogueDock(state: GameState): void {
+    const id = dockDialogue(state);
     const canShow =
       state.started &&
       state.ending === 'none' &&
-      state.activeDialogueId !== null &&
+      id !== null &&
       this.activeOverlay === 'none';
-    if (!canShow || !state.activeDialogueId) {
+    if (!canShow || !id) {
       if (this.renderedDialogueKey !== '') {
         this.renderedDialogueKey = '';
         this.dialogueMount.innerHTML = '';
@@ -819,8 +852,7 @@ export class OverlayManager {
       return;
     }
 
-    const node = Object.hasOwn(EXPANSION_DIALOGUES,state.activeDialogueId)
-      ? EXPANSION_DIALOGUES[state.activeDialogueId] : DIALOGUES[state.activeDialogueId];
+    const node = Object.hasOwn(EXPANSION_DIALOGUES,id) ? EXPANSION_DIALOGUES[id] : DIALOGUES[id];
     if (!node) return;
     const choices = dialogueChoices(state);
     const key = `${node.id}:${choices.map((c) => c.id).join(',')}`;
@@ -839,7 +871,7 @@ export class OverlayManager {
           ? '暗道内线听筒'
           : node.channel === 'slot_whisper'
             ? '焊门门缝'
-            : node.channel==='through_grille' ? '北阁检修网' : '现场记录';
+            : node.channel==='face_to_face' ? '井口雨棚' : node.channel==='through_grille' ? '北阁检修网' : '现场记录';
     const speaker = el('div', 'dialogue-speaker');
     const wave = el('span', 'dialogue-wave');
     wave.innerHTML = '<i></i><i></i><i></i><i></i>';
@@ -933,6 +965,22 @@ export class OverlayManager {
       case 'bulkhead_control':
         this.renderBulkheadModal(state);
         break;
+      case 'gate_cabinet':
+        if (state.expansion?.act5) renderGateCabinetPanel(this.modalLayer, {
+          state: state.expansion.act5, onUnlock: this.cb.onUnlockGateCabinet, onClose: this.cb.onCloseOverlay,
+        });
+        break;
+      case 'feature_phone': {
+        const act5 = state.expansion?.act5;
+        if (!act5) break;
+        const { mode, source } = this.phoneView;
+        const common = { state: act5, onKey: this.cb.onPhoneKey, onClose: this.cb.onCloseOverlay };
+        renderFeaturePhonePanel(this.modalLayer, mode === 'incoming_gu' ? {
+          ...common, mode, ringing: act5.activeDialogueId === 'ACT5_GU_CALL' && !act5.evidence.includes('CLUE-GU-CALL'),
+          onAnswer: this.cb.onAnswerGu, onHangUp: () => this.cb.onChooseDialogue('hang_up'), onChoice: this.cb.onChooseDialogue,
+        } : mode === 'dial_110' ? { ...common, mode, source, onDial110: this.cb.onDial110 } : { ...common, mode });
+        break;
+      }
       case 'case_board':
         this.renderCaseBoardModal(state);
         break;
@@ -989,6 +1037,7 @@ export class OverlayManager {
       ['E', '检视实物、躲入掩体、按住摇闸、', '操作设备'],
       ['空格', '在藏身处按住屏息，松开换气'],
       ['Tab', '打开案件卷宗、人物档案与拆谎台'],
+      ['P', '取出或收起自己的手机（取回后）'],
       ['1 - 5', '对讲机对话分支快速回应'],
       ['Esc', '关闭界面 / 暂停与音量设置'],
     ];
@@ -1576,13 +1625,14 @@ export class OverlayManager {
   private renderCaseBoardModal(state: GameState): void {
     const loft=state.expansion?.loft ?? untouchedLoft;
     const context=getLoftDialogueContext(loft,state);
-    const gateEvidence=state.expansion?.act5?.evidence.filter(id=>id==='DOC-GU-STUB' || id==='ITEM-PLAYER-PHONE') ?? [];
-    const found: ExpansionEvidenceId[]=[...context.evidence,...gateEvidence];
-    const rooms: (PlayableRoomId|'GATE-09')[]=[...baseRooms];
-    const expanded=loftFileOpen(state);
+    const act5=state.expansion?.act5;
+    const found=[...new Set([...context.evidence, ...(act5?.evidence ?? [])])];
+    const rooms: PlayableRoomId[]=[...baseRooms];
+    const expanded=!!act5?.active || loftFileOpen(state);
     if (expanded) rooms.push('LOFT-08');
-    if (gateEvidence.length) rooms.push('GATE-09');
-    const allCards=Object.values(CASE_CARDS).filter(c=>rooms.some(r=>r===c.roomId));
+    if (found.some(id => evidenceRoom(state,id) === 'SUR-08')) rooms.push('SUR-08');
+    if (act5?.active || found.includes('DOC-GU-STUB')) rooms.push('GATE-09');
+    const allCards=Object.values(CASE_CARDS).filter(c=>rooms.includes(evidenceRoom(state,c.id)));
     const total=allCards.length, solvedIds=context.solvedContradictions;
     const links: CaseLink[]=expanded ? allLinks : CONTRADICTIONS;
     const backdrop = el('div', 'modal-backdrop');
@@ -1590,7 +1640,7 @@ export class OverlayManager {
     const header = el('div', 'modal-header');
     const tg = el('div', 'modal-title-group');
     tg.append(
-      el('span', 'modal-kicker', `${ACT_META[state.act].title} // 物证 ${found.length}/${total} · 戳穿谎言 ${solvedIds.length}/${links.length}`),
+      el('span', 'modal-kicker', `${ACT_META[act5?.active ? 5 : state.act].title} // 物证 ${found.length}/${total} · 戳穿谎言 ${solvedIds.length}/${links.length}`),
       el('h2', 'modal-title', '许明的随身案件卷宗'),
     );
     const close = el('button', 'btn btn-ghost', '合上卷宗 (Tab / Esc)');
@@ -1623,7 +1673,9 @@ export class OverlayManager {
       if (state.keyItems.includes('ITEM-WHEEL-MAIN')) invNames.push('主液压手轮（隔离室）');
       if (state.keyItems.includes('ITEM-WHEEL-BACKUP')) invNames.push('备用液压手轮（王磊暗格）');
       if (state.wheelMountedOnExit) invNames.push('【手轮已安装至 EXIT-00】');
-      for (const id of loft.collectedLoftItems) invNames.push(EXPANSION_ITEMS[id].title);
+      for (const [id, item] of Object.entries(EXPANSION_ITEMS)) {
+        if (found.includes(id as ExpansionEvidenceId)) invNames.push(item.title);
+      }
       itemsBar.append(
         el('div', 'doc-section-label', '随身携带关键物品'),
         el('p', '', invNames.length ? invNames.join(' · ') : '目前仅有随身记录仪、双光手电（白光 / 365nm 紫外）与工具包。'),
@@ -1668,7 +1720,7 @@ export class OverlayManager {
       // Room-by-room completion tracker for full-collection clarity (zero spoilers)
       const roomGrid = el('div', 'room-progress-grid');
       for (const rId of rooms) {
-        const roomCards = allCards.filter((c) => c.roomId === rId);
+        const roomCards = allCards.filter(c => evidenceRoom(state,c.id) === rId);
         const foundCount = roomCards.filter((c) => found.includes(c.id)).length;
         const done = foundCount >= roomCards.length;
         const chip = el('span', `room-chip${done ? ' is-complete' : ' is-missing'}`, `${done ? '✓ ' : ''}${rId} ${foundCount}/${roomCards.length}`);
@@ -1702,7 +1754,7 @@ export class OverlayManager {
         if (usedInSolved.has(id)) {
           tags.append(el('span', 'evidence-tag is-used', '已印证'));
         }
-        tags.append(el('span', 'evidence-tag', `${entry.roomId} · ${entry.category}`));
+        tags.append(el('span', 'evidence-tag', `${evidenceRoom(state,id)} · ${entry.category}`));
         head.append(el('span', '', entry.title), tags);
         const detail = id === 'DOC-LOFT-LOG' && !loft.logReadUnderUv ? EXPANSION_DOCUMENTS[id].frontText[0] : entry.detail;
         card.append(head, el('div', 'evidence-card-desc', detail));
@@ -1855,7 +1907,8 @@ export class OverlayManager {
       right.append(hintToggle);
 
       if (this.hintsExpanded) {
-        for (const h of HINT_TIERS) {
+        const hints = act5?.active ? EXPANSION_HINTS.filter(hint => hint.act === 5) : HINT_TIERS;
+        for (const h of hints) {
           const level = state.hintLevelsUnlocked[h.id] ?? 0;
           const card = el('div', 'hint-card');
           card.append(el('div', 'breaker-code', `第 ${h.act} 幕 · ${h.title}`));
@@ -1869,7 +1922,6 @@ export class OverlayManager {
             unlockBtn.style.fontSize = '11.5px';
             unlockBtn.addEventListener('click', () => {
               this.cb.onUnlockHint(h.id);
-              this.renderModal(this.lastState ?? state);
             });
             card.append(unlockBtn);
           }
@@ -1963,9 +2015,13 @@ export class OverlayManager {
   }
 
   private renderEndingScreen(state: GameState): void {
-    const scene = getEndingSceneForState(state);
-    if (!scene || state.ending === 'none') return;
-    const meta = ENDING_META[state.ending];
+    const act5 = state.expansion?.act5;
+    const outdoor = act5?.active && act5.ending !== 'none' ? act5 : null;
+    const ending = outdoor?.ending ?? state.ending;
+    if (ending === 'none') return;
+    const scene = outdoor ? getAct5EndingScene(outdoor) : getEndingSceneForState(state);
+    if (!scene) return;
+    const meta = ENDING_META[ending];
     const screen = el('div', 'ending-screen');
     const card = el('div', `ending-card ${meta.tone}`);
 
@@ -1975,7 +2031,7 @@ export class OverlayManager {
       el('h1', 'ending-title', scene.title),
     );
     for (const line of scene.lines) {
-      left.append(el('p', line === scene.coda ? 'ending-coda' : '', line));
+      left.append(el('p', 'coda' in scene && line === scene.coda ? 'ending-coda' : '', line));
     }
 
     const right = el('div', 'ending-stats');
@@ -1992,12 +2048,21 @@ export class OverlayManager {
             : '未落闸';
     const rows: [string, string][] = [
       ['夜班耗时', formatDuration(state.elapsedSec)],
-      ['收集物证', `${state.discoveredEvidence.length} / ${TOTAL_EVIDENCE}`],
-      ['戳穿谎言', `${state.solvedContradictions.length} / ${CONTRADICTIONS.length}`],
+      ['收集物证', outdoor ? `${outdoor.evidence.length} / ${fiveActCardCount}` : `${state.discoveredEvidence.length} / ${TOTAL_EVIDENCE}`],
+      ['戳穿谎言', outdoor ? `${outdoor.solvedContradictions.length} / ${allLinks.length}` : `${state.solvedContradictions.length} / ${CONTRADICTIONS.length}`],
       ['最终隔断抉择', choiceText],
-      ['负伤次数', `${state.horror.injuries} 次`],
+      [outdoor ? '井下负伤' : '负伤次数', `${state.horror.injuries} 次`],
       ['峰值惊悸度', `${Math.round(state.horror.peakDread)} / 100`],
     ];
+    if (outdoor) {
+      for (const room of ['LOFT-08', 'SUR-08', 'GATE-09'] as const) {
+        const cards = Object.values(CASE_CARDS).filter(card => evidenceRoom(state,card.id) === room);
+        if (!cards.length) continue;
+        rows.push([ROOM_TITLES[room], cards.filter(card => outdoor.evidence.includes(card.id)).length+' / '+cards.length]);
+      }
+      rows.push(['院落遇袭', outdoor.vanPatrol.catches+' 次'],
+        ['110 接警', outdoor.policeCall === 'gate_phone' ? '值班亭外线' : outdoor.policeCall ? '松脊手机' : '未拨通']);
+    }
     for (const [k, v] of rows) dl.append(el('dt', '', k), el('dd', '', v));
     top.append(dl);
 

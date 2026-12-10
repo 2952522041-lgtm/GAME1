@@ -1,4 +1,4 @@
-import type { ExpansionDocumentId } from './data/expansionData';
+import type { ExpansionDocumentId, ExpansionRoomId } from './data/expansionData';
 import type { ExpansionProgress } from './systems/act5Engine';
 
 export type RoomId =
@@ -10,7 +10,7 @@ export type RoomId =
   | 'ISO-06'
   | 'DUCT-07';
 
-export type PlayableRoomId = RoomId | 'LOFT-08';
+export type PlayableRoomId = RoomId | ExpansionRoomId;
 export type InspectDocumentId = DocumentId | ExpansionDocumentId;
 export type DeckTapeId = TapeId | 'TAPE-ZHAO';
 
@@ -76,6 +76,8 @@ export type OverlayType =
   | 'tape_deck'
   | 'dorm_locker'
   | 'archive_cabinet'
+  | 'gate_cabinet'
+  | 'feature_phone'
   | 'bulkhead_control'
   | 'case_board'
   | 'ending';

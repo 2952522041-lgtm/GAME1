@@ -1643,3 +1643,9 @@ canvas.webgl-stage {
   .tape-deck-grid, .ending-card { grid-template-columns: 1fr; }
   .ending-stats { padding-left: 0; padding-top: 18px; border-left: none; border-top: 1px solid var(--border-iron); }
 }
+.chan-face_to_face .dialogue-speaker { color: #c7d2ca; }
+.chan-face_to_face { border-top-color: #758b87; }
+.exp-device-layer { background: radial-gradient(ellipse at center, #0c151924, #080e12d6); }
+.exp-device-layer .exp-lcd { text-shadow: 0 1px 0 #d9dfb850; }
+.exp-dial-number { display: block; letter-spacing: .22em; font-size: 1.6rem; }
+.exp-device-layer .exp-lock-result { border-left: 2px solid #bca577; padding-left: .6rem; }

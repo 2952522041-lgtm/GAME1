@@ -9,7 +9,13 @@ export type LoftDocumentId = 'DOC-ZHAO-NOTES' | 'DOC-GU-DISPATCH' | 'DOC-LOFT-LO
 export type LoftItemId = 'ITEM-GATE-KEY' | 'ITEM-BLUE-TICKET';
 export type ExpansionDocumentId = LoftDocumentId | 'DOC-GU-STUB';
 export type ExpansionEvidenceId = EvidenceId | ExpansionDocumentId | LoftItemId | 'ITEM-PLAYER-PHONE'
-  | 'TAPE-ZHAO' | 'CLUE-ZHAO-VOICE' | 'CLUE-GATE-NUMBER';
+  | 'TAPE-ZHAO' | 'CLUE-ZHAO-VOICE' | 'CLUE-GATE-NUMBER' | keyof typeof ACT5_CALL_CLUES;
+export const ACT5_CALL_CLUES = {
+  'CLUE-GU-CALL': { id: 'CLUE-GU-CALL', roomId: 'GATE-09', category: '通话', title: '顾承安的来电',
+    detail: '顾承安知道许明的名字。他要许明把胸前的记录仪交给门卫。' },
+  'CLUE-110-CALLED': { id: 'CLUE-110-CALLED', roomId: 'GATE-09', category: '接警', title: '110 接警记录',
+    detail: '接警员复述了七号站山口的位置，叫许明在网门里面等。' },
+} as const;
 export type Act5Ending = 'act5_full_reckoning' | 'act5_dawn_witness' | 'act5_hushed_disappearance';
 
 export const ACT5_TITLE = '井口雨夜 · 山口值班亭';
@@ -200,6 +206,7 @@ export interface ExpansionDialogueChoice {
   nextNodeId?: string;
   requiresEvidence?: ExpansionEvidenceId;
   requiresAnyEvidence?: ExpansionEvidenceId[];
+  requiresAllEvidence?: ExpansionEvidenceId[];
   requiresContradiction?: string;
   requiresShenStance?: ShenStance;
   effect?: 'shen_wrench' | 'shen_key' | 'shen_leave' | 'gu_hush' | 'gu_refuse';
@@ -331,6 +338,8 @@ const expansionNodes: ExpansionDialogueNode[] = [
   guCall('ACT5_GU_TICKET', ['领回来就把票放进柜里。那一格得留给下一班。']),
   guCall('ACT5_GU_SIGNATURE', ['他停了一下。“底联不出柜。许师傅，你先把纸放平。”']),
   guCall('ACT5_GU_TERMS', ['一万五，数目跟派工单上一样。你说一声收到，司机就来替你拿记录仪。'], [
+    { id: 'refuse_with_records', text: '总账、北阁交接条，还有你签的底联，我都带着。钱退给你。',
+      requiresAllEvidence: ['DOC-LEDGER', 'DOC-GU-DISPATCH', 'DOC-GU-STUB'], effect: 'gu_refuse' },
     { id: 'take_money', text: '说收到。把记录仪卸下来。', effect: 'gu_hush' }, hangUp,
   ]),
 ];
@@ -342,6 +351,7 @@ export function getExpansionDialogueChoices(nodeId: string | null, context: Expa
     (!choice.requiresShenStance || choice.requiresShenStance === context.shenStance)
     && (!choice.requiresEvidence || context.evidence.includes(choice.requiresEvidence))
     && (!choice.requiresAnyEvidence || choice.requiresAnyEvidence.some(id => context.evidence.includes(id)))
+    && (!choice.requiresAllEvidence || choice.requiresAllEvidence.every(id => context.evidence.includes(id)))
     && (!choice.requiresContradiction || context.solvedContradictions.includes(choice.requiresContradiction)));
 }
 

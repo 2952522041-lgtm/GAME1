@@ -80,7 +80,7 @@ const phoneCss = `
 /** The host owns Act 5 state and re-renders the modal after applying an action.
  * Ringing is a presentation beat: the engine can already have opened Gu's first dialogue node.
  * onHangUp handles both declining and the connected hang_up choice. */
-export type FeaturePhonePanelProps = { state: Act5State } & (
+export type FeaturePhonePanelProps = { state: Act5State; onKey?: (digit: string) => void } & (
   | { mode: 'incoming_gu'; ringing: boolean; onAnswer: () => void; onHangUp: () => void; onChoice: (id: string) => void }
   | { mode: 'signal_search'; onClose: () => void }
   | { mode: 'dial_110'; source: PolicePhone; onDial110: (source: PolicePhone) => void; onClose: () => void }
@@ -185,7 +185,7 @@ export function renderFeaturePhonePanel(container: HTMLElement, props: FeaturePh
     const button = el('button', 'exp-key', digit);
     button.type = 'button';
     button.disabled = !action;
-    if (action) button.addEventListener('click', action);
+    if (action) button.addEventListener('click', () => { props.onKey?.(digit); action(); });
     if (digit === '*') button.setAttribute('aria-label', '清除号码');
     if (digit === '#') button.setAttribute('aria-label', '拨号');
     pad.append(button);
@@ -339,9 +339,10 @@ export function createExpansionHudController(root: HTMLElement): ExpansionHudCon
         let signal = '';
         if (!exposed && !act5.activeDialogueId && !act5.policeCall && act5.evidence.includes('ITEM-PLAYER-PHONE')) {
           if (roomId === 'GATE-09') signal = act5.gateLineConnected ? '线路已接通 · 使用亭内电话' : '信号微弱 · 检查亭外接线盒';
-          else if (!callAct5Police(act5, 'ridge_signal').policeCall) signal = '信号微弱 · 需前往山口值班亭';
+          else if (!callAct5Police(act5, 'ridge_signal').policeCall) signal = '信号微弱 · 需前往山口值班亭接线，或到西北松脊拨号';
         }
-        show(exposed ? '车灯扫过 —— 伏低隐蔽！' : '暴雨掩护中 · 泥地脚步已压低', signal, exposed ? 'is-danger' : '');
+        const warning = act5.vanPatrol.detection >= ACT5_PATROL.warnAt ? '车灯扫过，手电逼近 —— 伏低隐蔽！' : '车灯扫过 —— 伏低隐蔽！';
+        show(exposed ? warning : '暴雨掩护中 · 泥地脚步已压低', signal, exposed ? 'is-danger' : '');
       } else if (!strip.hidden) clear();
     },
     clear,
