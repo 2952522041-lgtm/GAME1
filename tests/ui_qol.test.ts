@@ -302,10 +302,28 @@ describe('field overlays', () => {
       ? Object.assign(createCanvas(1, 1), { setAttribute() {}, remove() {} }) : new Element(tag) });
     ui.show('cctv_monitor', state);
     const canvas = root.querySelector('.cctv-bezel').children[0] as unknown as HTMLCanvasElement;
-    sample(canvas.getContext('2d')!).forEach((value, i) => expect(before[i] - value).toBeGreaterThan(35));
+    const context = canvas.getContext('2d')!;
+    sample(context).forEach((value, i) => expect(before[i] - value).toBeGreaterThan(35));
+    const recordingInk = () => {
+      const { data, width } = context.getImageData(canvas.width - 80, 12, 70, 22);
+      const dot: number[] = [], letters: number[] = [];
+      for (let i = 0; i < data.length; i += 4) {
+        const x = (i / 4) % width;
+        const [r, g, b] = data.subarray(i, i + 3);
+        if (r > 180 && r > 2 * g && r > 1.5 * b) dot.push(x);
+        if (r > 210 && g > 220 && b > 205) letters.push(x);
+      }
+      return { dot, letters };
+    };
+    const { dot, letters } = recordingInk();
+    expect(dot.length).toBeGreaterThan(30);
+    expect(letters.length).toBeGreaterThan(10);
+    expect(Math.max(...dot)).toBeLessThan(Math.min(...letters));
     const angle = root.querySelector('.cctv-pan-angle'), [live, archive] = root.querySelector('.cctv-modes').children;
     expect(angle.text).toBe('PAN +00°');
     const now = performance.now() / 1000;
+    ui.updateCctvMonitor({ ...state, elapsedSec: .75 }, 0, now + .75);
+    expect(recordingInk().dot).toEqual(dot);
     ui.handleCctvKey('KeyD', true);
     ui.updateCctvMonitor(state, 1, now + 1);
     expect(angle.text).toBe('PAN +18°');
@@ -315,6 +333,7 @@ describe('field overlays', () => {
     ui.updateCctvMonitor(state, 1, now + 2);
     expect(angle.text).toBe('PAN −18°');
     archive.click();
+    expect(recordingInk().dot).toHaveLength(0);
     expect(angle.hidden).toBe(true);
     expect(archive.getAttribute('aria-pressed')).toBe('true');
     live.click();

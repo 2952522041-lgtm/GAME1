@@ -35,10 +35,7 @@ const galleryCss = `
 .sub07-archive .ag-head, .sub07-archive .ag-foot, .sub07-archive .ag-actions {
   display: flex; align-items: center; justify-content: space-between; gap: 10px;
 }
-.sub07-archive .ag-head {
-  padding-block: 18px 12px;
-  background: linear-gradient(#93805d, #93805d) clamp(12px, 3vw, 30px) top / 4rem 2px no-repeat;
-}
+.sub07-archive .ag-head { padding-block: 18px 12px; }
 .sub07-archive .ag-label {
   display: flex; align-items: center; gap: 12px; padding: 5px 12px; background: var(--paper);
   border: 3px double #665e4c; color: var(--ink);

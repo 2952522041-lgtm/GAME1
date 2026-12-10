@@ -186,10 +186,10 @@ const ENDING_META = {
   act5_full_reckoning: { kicker: 'CAM-04 // 山口物证移交', badge: '五幕调查 · 铁证收网', tone: 'is-secret' },
   act5_dawn_witness: { kicker: 'CAM-04 // 山口证人笔录', badge: '五幕调查 · 破晓证人', tone: '' },
   act5_hushed_disappearance: { kicker: 'CAM-04 // 山路事故簿', badge: '五幕调查 · 记录中断', tone: 'is-bad' },
-  true_dawn_escape: { kicker: 'ENDING 01 // SURVIVED', badge: '真结局 · 破晓逃生', tone: '' },
-  bad_freed_killer: { kicker: 'ENDING 02 // BETRAYED', badge: '坏结局 · 下一张白纸', tone: 'is-bad' },
-  secret_seal_both: { kicker: 'ENDING 03 // FULL RECKONING', badge: '隐藏终极结局 · 全员清算', tone: 'is-secret' },
-  bad_killed_underground: { kicker: 'ENDING 04 // SIGNAL LOST', badge: '死亡结局 · 第七具无名尸', tone: 'is-bad' },
+  true_dawn_escape: { kicker: '卷宗 01 // 出井记录', badge: '真结局 · 破晓逃生', tone: '' },
+  bad_freed_killer: { kicker: '卷宗 02 // 夹廊交班记录', badge: '坏结局 · 下一张白纸', tone: 'is-bad' },
+  secret_seal_both: { kicker: '卷宗 03 // 双闸落锁记录', badge: '隐藏终极结局 · 全员清算', tone: 'is-secret' },
+  bad_killed_underground: { kicker: '卷宗 04 // 井下末段影像', badge: '死亡结局 · 第七具无名尸', tone: 'is-bad' },
 };
 
 const TOTAL_EVIDENCE = Object.keys(EVIDENCE_CATALOG).length;
@@ -384,27 +384,34 @@ class CctvMonitor {
     g.save();
     g.font = 'bold 14px "Courier New", "Noto Sans Mono CJK SC", "Microsoft YaHei", monospace';
     g.textBaseline = 'top';
-    const badge = (text: string, x: number, y: number, align: 'left' | 'right', cut = false) => {
-      const w = g.measureText(text).width;
+    const badge = (text: string, x: number, y: number, align: 'left' | 'right', kind: 'live' | 'cut' | 'recording' = 'live') => {
+      const markerWidth = kind === 'recording' ? 16 : 0;
+      const w = markerWidth + g.measureText(text).width;
       const left = align === 'right' ? x - w : x;
       g.shadowBlur = 0;
-      g.fillStyle = cut ? '#17201b' : 'rgba(8, 17, 12, .76)';
+      g.fillStyle = kind === 'live' ? 'rgba(8, 17, 12, .76)' : '#17201b';
       g.beginPath();
       g.roundRect(left - 5, y - 3, w + 10, 22, 5);
       g.fill();
+      if (kind === 'recording') {
+        g.fillStyle = '#ff5264';
+        g.beginPath();
+        g.arc(left + 4.5, y + 8, 4.5, 0, Math.PI * 2);
+        g.fill();
+      }
       g.fillStyle = '#e2eddf';
       g.shadowColor = '#07100b';
       g.shadowBlur = 2;
-      g.textAlign = align;
-      g.fillText(text, x, y);
+      g.textAlign = 'left';
+      g.fillText(text, left + markerWidth, y);
     };
     const station = CCTV_CHANNELS[this.channel];
     badge(station.code + ' · ' + station.title + ' // LIVE', 18, 15, 'left');
-    badge(Math.floor(state.elapsedSec * 2) % 2 ? 'REC  ' : 'REC ●', width - 18, 15, 'right');
+    badge('REC', width - 18, 15, 'right', 'recording');
     badge(stationClock(state.elapsedSec), 18, bottom, 'left');
     const cut = !getLoftSurveillance(state.expansion?.loft ?? untouchedLoft).northMonitorLive;
     if (cut || (state.bulkheadChoice !== 'SEAL_CHEN' && state.bulkheadChoice !== 'SEAL_BOTH')) {
-      badge(cut ? '北阁信号已切断' : '北阁联机监看', width - 18, bottom, 'right', cut);
+      badge(cut ? '北阁信号已切断' : '北阁联机监看', width - 18, bottom, 'right', cut ? 'cut' : 'live');
     }
     g.restore();
   }
@@ -687,12 +694,8 @@ export class OverlayManager {
       this.scheduleToastRemoval(existing);
       return;
     }
-    if (this.toasts.length >= 2) {
-      const oldest = this.toasts.shift()!;
-      window.clearTimeout(oldest.fadeTimer);
-      window.clearTimeout(oldest.removeTimer);
-      oldest.node.remove();
-    }
+    const limit = this.renderedDialogueKey ? 1 : 2;
+    this.trimToasts(limit - 1);
     const node = el('div', `toast-item tone-${tone}`, text);
     this.toastStack.append(node);
     const entry: ToastEntry = { text, node, fadeTimer: 0, removeTimer: 0 };
@@ -723,7 +726,7 @@ export class OverlayManager {
     if (overlay === 'title') {
       window.clearTimeout(this.actBannerTimer);
       this.actBanner.classList.remove('is-visible');
-      this.clearToasts();
+      this.trimToasts(0);
     }
     if (overlay !== 'none') this.clearRoomCallout();
     this.lastState = state;
@@ -914,6 +917,7 @@ export class OverlayManager {
       if (this.renderedDialogueKey !== '') {
         this.renderedDialogueKey = '';
         this.dialogueMount.innerHTML = '';
+        this.toastStack.classList.remove('with-dialogue');
       }
       return;
     }
@@ -923,6 +927,10 @@ export class OverlayManager {
     const choices = dialogueChoices(state);
     const key = `${node.id}:${choices.map((c) => c.id).join(',')}`;
     if (this.renderedDialogueKey === key) return;
+    if (!this.renderedDialogueKey) {
+      this.trimToasts(1);
+      this.toastStack.classList.add('with-dialogue');
+    }
     this.clearRoomCallout();
     this.renderedDialogueKey = key;
 
@@ -2203,13 +2211,13 @@ export class OverlayManager {
     }
   }
 
-  private clearToasts(): void {
-    for (const t of this.toasts) {
-      window.clearTimeout(t.fadeTimer);
-      window.clearTimeout(t.removeTimer);
-      t.node.remove();
+  private trimToasts(limit: number): void {
+    while (this.toasts.length > limit) {
+      const oldest = this.toasts.shift()!;
+      window.clearTimeout(oldest.fadeTimer);
+      window.clearTimeout(oldest.removeTimer);
+      oldest.node.remove();
     }
-    this.toasts.length = 0;
   }
 
   dispose(): void {
@@ -2217,7 +2225,7 @@ export class OverlayManager {
     this.cleanupTransientModal();
     window.clearTimeout(this.actBannerTimer);
     this.clearRoomCallout();
-    this.clearToasts();
+    this.trimToasts(0);
     this.root.remove();
   }
 }
