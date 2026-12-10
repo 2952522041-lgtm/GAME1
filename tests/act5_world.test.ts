@@ -1,5 +1,6 @@
 import * as THREE from 'three';
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { createCanvas } from '@napi-rs/canvas';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { EXPANSION_ROOM_BOUNDS, EXPANSION_WAYPOINTS as W, GATE_CABINET_CODE, type ExpansionPoint, type ExpansionWaypointId } from '../src/data/expansionData';
 import { ACT5_ENDING_DURATIONS, sampleAct5Ending } from '../src/graphics/act5Choreography';
 import { buildAct5World, type Act5InteractableDef, type Act5World } from '../src/graphics/act5WorldBuilder';
@@ -15,6 +16,13 @@ const outside = (route: Act5State['route'] = 'SEAL_BOTH'): Act5State => ({
 });
 const observe = (position: ExpansionPoint) => ({ playerPos: position, playerForward: [0, 0, -1] as const, isSprinting: false, flashlightMode: 'off' as const });
 const feet = (point: ExpansionPoint): [number, number, number] => [...point];
+
+function entryCamera(x: number, z: number, yaw: number, pitch = 0) {
+  const camera = new THREE.PerspectiveCamera(68, 16/9, .06, 65);
+  camera.position.set(x, floor + 1.65, z); camera.rotation.set(pitch, yaw, 0, 'YXZ');
+  camera.updateMatrixWorld();
+  return camera;
+}
 
 function finiteTransforms(root: THREE.Object3D) {
   root.updateMatrixWorld(true);
@@ -71,7 +79,9 @@ describe('standalone Act 5 exterior', () => {
   const tick = (state: Act5State, dt = 1 / 60, time = 1) => world.update(state, feet(state.playerPos), dt, time);
   beforeAll(() => {
     scene.add(bunkerLight); scene.background = background; scene.fog = fog;
-    world = buildAct5World(scene); hiddenAtMount = !world.root.visible;
+    vi.stubGlobal('document', { createElement: () => createCanvas(1, 1) });
+    try { world = buildAct5World(scene); hiddenAtMount = !world.root.visible; }
+    finally { vi.unstubAllGlobals(); }
   });
   beforeEach(() => {
     world.setVisible(true); tick(createInitialAct5State(), 8, 0);
@@ -181,14 +191,16 @@ describe('standalone Act 5 exterior', () => {
       act5_fuel_drums: ['fuel_drums', 28.57, 2.35, 4.20], act5_yard_breaker: ['yard_breaker', 27.25, 2.75, 6.46],
       act5_barrier: ['road_barrier', 34.90, 2.79, 8.45], act5_ridge_signal: ['ridge_signal', 32.07, 2.76, -8.60],
       act5_gate_junction: ['gate_junction', 34.92, 2.83, -3.65], act5_gate_phone: ['gate_phone', 36.9, 2.81, -4.02],
-      act5_gate_cabinet: ['gate_cabinet', 40.50, 3.18, 1.55], act5_shen_rain: ['shaft_awning', 23.22, 3.04, -1.98],
+      act5_gate_cabinet: ['gate_cabinet', 40.50, 3.18, .31], act5_shen_rain: ['shaft_awning', 25.48, 3.04, -1.31],
     };
     expect(new Set(ids())).toEqual(new Set(Object.keys(marks)));
     world.root.updateMatrixWorld(true);
     for (const target of world.interactables) {
       const def = target.userData.interactable as Act5InteractableDef, mark = marks[def.id];
       const site = W[def.waypoint].position, eye = new THREE.Vector3(site[0], floor + 1.65, site[2]);
-      const direction = new THREE.Vector3(mark[1], mark[2], mark[3]).sub(eye).normalize();
+      const aim = target.name === 'Stairwell bell pull' ? node('Worn wooden bell grip').getWorldPosition(new THREE.Vector3())
+        : new THREE.Vector3(mark[1], mark[2], mark[3]);
+      const direction = aim.sub(eye).normalize();
       expect(def.waypoint).toBe(mark[0]); expect(def.roomId).toBe(W[def.waypoint].roomId); expect(def.label).toBeTruthy();
       expect(new THREE.Raycaster(eye, direction, 0, 2.8).intersectObject(target, true).length, def.id).toBeGreaterThan(0);
     }
@@ -198,8 +210,7 @@ describe('standalone Act 5 exterior', () => {
     expect(sight.some(h => h.object.name === 'Oxidised west siding')).toBe(false);
     const exteriorEye = new THREE.Vector3(34.43, floor + 1.65, -3.65);
     const throughWall = new THREE.Raycaster(exteriorEye, new THREE.Vector3(36.9, 2.81, -4.02).sub(exteriorEye).normalize(), 0, 2.8);
-    expect(throughWall.intersectObject(node('Magneto crank')).length +
-      throughWall.intersectObject(node('Bakelite telephone base')).length).toBeGreaterThan(0);
+    expect(throughWall.intersectObject(node('Hand generator case')).length).toBeGreaterThan(0);
     expect(throughWall.intersectObject(node('act5_gate_phone'), true)).toHaveLength(0);
   });
 
@@ -209,7 +220,8 @@ describe('standalone Act 5 exterior', () => {
     const driverStart = outside(), sample = observe(W.driver_van.position);
     let s = stepAct5Stealth(driverStart, sample, 3.125); tick(s, .125, 3.125);
     const initialWiper = node('Wiper spindle').rotation.z, start = driver.position.clone();
-    expect(driver.visible).toBe(true); expect(driver.position.toArray()).toEqual(getVanPatrolPose(s).position);
+    expect(driver.visible).toBe(true);
+    expect(van.worldToLocal(start.clone()).x).toBeGreaterThan(1.25);
     s = stepAct5Stealth(s, sample, .07); tick(s, .07, 3.195);
     expect(s.vanPatrol.remainderSec).toBeGreaterThan(0); expect(driver.position.distanceTo(start)).toBeGreaterThan(0);
     expect(driver.position.distanceTo(start)).toBeLessThan(.10); expect(driver.position.y).toBe(floor);
@@ -227,19 +239,109 @@ describe('standalone Act 5 exterior', () => {
     const localEye = new THREE.Vector3(1.71, 1.52, 0), center = new THREE.Vector3(0, 1.52, 0);
     van.localToWorld(localEye); van.localToWorld(center);
     expect(new THREE.Raycaster(localEye, center.sub(localEye).normalize(), 0, 1.71).intersectObject(van, true)).toHaveLength(0);
-    expect(light('Halogen left').intensity).toBeGreaterThan(0);
+    for (const lamp of ['Halogen left', 'Halogen right']) {
+      const spot = node(lamp) as THREE.SpotLight;
+      expect(spot.intensity).toBeGreaterThan(230); expect(spot.distance).toBeGreaterThan(20);
+      const origin = spot.getWorldPosition(new THREE.Vector3());
+      const direction = spot.target.getWorldPosition(new THREE.Vector3()).sub(origin).normalize();
+      const groundHit = origin.addScaledVector(direction, (floor-origin.y)/direction.y);
+      expect(groundHit.x).toBeGreaterThan(19); expect(groundHit.x).toBeLessThan(35);
+      expect(Math.abs(groundHit.z)).toBeLessThan(10);
+      const beam = node(lamp + ' rain mist') as THREE.Mesh<THREE.BufferGeometry,THREE.ShaderMaterial>;
+      expect(beam.visible).toBe(true); expect(beam.material.blending).toBe(THREE.AdditiveBlending);
+      expect(beam.material.uniforms.gain.value).toBeGreaterThan(.4);
+    }
+    for (let tickIndex=0; tickIndex<120; tickIndex++) {
+      const patrol = {...driverStart, vanPatrol:{...driverStart.vanPatrol, loopTick:tickIndex}};
+      tick(patrol, .25, tickIndex*.25);
+      const local = van.worldToLocal(driver.position.clone());
+      expect(local.x > 1.2 || Math.abs(local.z) > 2.5, 'patrol tick ' + tickIndex).toBe(true);
+      const mark = new THREE.Vector3(...getVanPatrolPose(patrol).position);
+      if (mark.distanceTo(van.position) > 5) expect(driver.position.distanceTo(mark)).toBeLessThan(.001);
+    }
     tick({ ...s, ending: 'act5_full_reckoning' }); expect(driver.visible).toBe(false);
+  });
+
+  it('feathers the waterline into gravel and preserves both the clear coat and the reflected sky', () => {
+    const pools = world.root.getObjectsByProperty('name','Standing water in wheel rut') as THREE.Mesh<THREE.BufferGeometry,THREE.MeshPhysicalMaterial>[];
+    expect(pools.length).toBeGreaterThan(4);
+    for (const pool of pools) {
+      expect(pool.material).toBeInstanceOf(THREE.MeshPhysicalMaterial);
+      expect(pool.material).toMatchObject({roughness:.08,clearcoat:.95,transparent:true,depthWrite:false});
+      expect(pool.material.envMap?.mapping).toBe(THREE.EquirectangularReflectionMapping);
+    }
+    const mask = pools[0].material.alphaMap as THREE.CanvasTexture;
+    expect(mask.isCanvasTexture).toBe(true);
+    const canvas = mask.image as HTMLCanvasElement, size = canvas.width;
+    const pixels = canvas.getContext('2d')!.getImageData(0,0,size,size).data;
+    const green = (x:number,y:number) => pixels[4*(y*size+x)+1];
+    expect(green(size/2,size/2)).toBe(255);
+    for (let i=0; i<size; i++) expect(green(i,0)+green(0,i)+green(i,size-1)+green(size-1,i)).toBe(0);
+    const row = Array.from({length:size},(_,x)=>green(x,size/2));
+    expect(new Set(row).size).toBeGreaterThan(12);
+    expect(row).not.toEqual([...row].reverse());
+  });
+
+  it('frames the waiting silhouette and keeps the awning above the entrance camera', () => {
+    const state = outside('SEAL_CHEN'), camera = entryCamera(22.96,0,-1.48);
+    world.update(state,[22.96,floor,0],.2,1);
+    const actor=node('act5_shen_rain'), rim=node('Shen cold dawn rim') as THREE.SpotLight;
+    expect(actor.visible).toBe(true); expect(rim.parent).toBe(actor); expect(rim.intensity).toBeGreaterThan(3);
+    expect(rim.color.b).toBeGreaterThan(rim.color.r);
+    for (const name of ['Rain face','Bare foot']) {
+      const projected = node(name).getWorldPosition(new THREE.Vector3()).project(camera);
+      expect(Math.abs(projected.x)).toBeLessThan(.85); expect(Math.abs(projected.y)).toBeLessThan(1);
+      expect(projected.z).toBeLessThan(1);
+    }
+    const ray = new THREE.Raycaster();
+    for (const x of [-.65,0,.65]) {
+      ray.setFromCamera(new THREE.Vector2(x,.70), camera);
+      expect(ray.intersectObject(node('Dripping corrugated canopy'))).toHaveLength(0);
+    }
+    tick(outside()); expect(actor.visible).toBe(false); expect(rim.intensity).toBe(0);
   });
 
   it('cuts the sodium lamp, dims the fluorescent and moves the breaker lever on a real diversion', () => {
     const state = { ...outside(), playerPos: W.yard_breaker.position }, breaker = node('Knife lever pivot');
-    tick(state, 2, 1); const on = light('Duty room fluorescent').intensity, raised = breaker.rotation.x;
+    tick(state, 2, 1); const tube = node('Duty room fluorescent') as THREE.SpotLight;
+    const on = tube.intensity, raised = breaker.rotation.x, fill = light('Duty desk bounced light');
+    expect(tube).toBeInstanceOf(THREE.SpotLight); expect(on).toBeGreaterThan(36); expect(fill.intensity).toBeGreaterThan(3);
+    const source = tube.getWorldPosition(new THREE.Vector3()), axis = tube.target.getWorldPosition(new THREE.Vector3()).sub(source).normalize();
+    expect(axis.y).toBeLessThan(-.94);
+    const camera = entryCamera(36.3,-1,-1.2,-.08);
+    for (const name of ['Bakelite telephone base','Pressed door 2','Folded desk top']) {
+      const pos = node(name).getWorldPosition(new THREE.Vector3());
+      expect(pos.distanceTo(source)).toBeLessThan(tube.distance);
+      expect(pos.clone().sub(source).normalize().dot(axis)).toBeGreaterThan(Math.cos(tube.angle));
+      const ndc = pos.project(camera);
+      expect(Math.abs(ndc.x)).toBeLessThan(.95); expect(Math.abs(ndc.y)).toBeLessThan(.85);
+    }
+    const panels = world.root.getObjectsByProperty('name','East siding') as THREE.Mesh[];
+    expect(new Set(panels.map(panel=>panel.geometry.attributes.uv.getX(0))).size).toBeGreaterThan(2);
     const cut = triggerYardDistraction(state); tick(cut, .05, 1);
     expect(light('Sodium porch light').intensity).toBe(0); expect(light('Sodium porch light').visible).toBe(false);
     expect(breaker.rotation.x).toBeGreaterThan(raised); expect(breaker.rotation.x).toBeLessThan(2.47);
     tick(cut, 1, 1); expect(breaker.rotation.x).toBeCloseTo(2.47, 2);
-    expect(light('Duty room fluorescent').intensity).toBeGreaterThan(0); expect(light('Duty room fluorescent').intensity).toBeLessThan(on);
+    expect(tube.intensity).toBeGreaterThan(0); expect(tube.intensity).toBeLessThan(.12*on);
+    expect(fill.intensity).toBeLessThan(1); expect(tube.color.r).toBeGreaterThan(tube.color.b);
     tick(state, 2, 1); expect(light('Sodium porch light').visible).toBe(true);
+  });
+
+  it('keeps the full door and its pull outside a 35 cm hinge-side stance in both directions', () => {
+    const state = {...outside(), playerPos:W.gate_cabinet.position}, open = unlockGateCabinet(state,GATE_CABINET_CODE);
+    const hinge = node('Compartment 3 hinge');
+    const margin = world.colliders.find(b=>b.id==='Compartment three swing')!;
+    expect(clear(world.colliders,40.04,1.25)).toBe(true);
+    const [x,,z] = state.playerPos;
+    for (const s of [open,state]) for (let frame=0; frame<75; frame++) {
+      tick(s,1/60,frame/60);
+      const swept = new THREE.Box3().setFromObject(hinge,true);
+      expect(swept.min.x).toBeGreaterThanOrEqual(margin.minX); expect(swept.max.x).toBeLessThanOrEqual(margin.maxX);
+      expect(swept.min.z).toBeGreaterThanOrEqual(margin.minZ); expect(swept.max.z).toBeLessThanOrEqual(margin.maxZ);
+      const door = {minX:swept.min.x,maxX:swept.max.x,minZ:swept.min.z,maxZ:swept.max.z,active:true};
+      expect(clear([door],40.04,1.25)).toBe(true);
+      for (let back=0;back<=.70;back+=.07) expect(clear([...world.colliders,door],x-back,z)).toBe(true);
+    }
   });
 
   it('exposes the signed carbon and feature phone in compartment three, then removes the collected phone from picking', () => {
@@ -331,7 +433,7 @@ describe('standalone Act 5 exterior', () => {
       const frame = sampleAct5Ending(ending, seconds);
       world.applyEndingFrame(frame, .016, seconds);
       expect(world.interactables).toHaveLength(0);
-      expect(light('Halogen left').intensity).toBeCloseTo(frame.vanHeadlights * 78);
+      expect(light('Halogen left').intensity).toBeCloseTo(frame.vanHeadlights * 310);
       expect(rain().uniforms.amount.value).toBe(frame.rain);
       expect(shen.visible).toBe(!!frame.shen && frame.shen.opacity > .002);
       expect(driver.visible).toBe(!!frame.driver && frame.driver.opacity > .002);
@@ -361,6 +463,38 @@ describe('standalone Act 5 exterior', () => {
     if (ending === 'act5_hushed_disappearance') expect(Math.abs(closedZ - door.position.z)).toBeGreaterThan(1);
     finiteTransforms(world.root); tick(outside()); expect(lights.visible).toBe(false);
     expect(ids()).toContain('act5_barrier'); expect(driver.visible).toBe(true);
+  });
+
+  it('keeps the patrol lights moving behind the dossier and stops when the screen closes', () => {
+    const screen = { isConnected: true }, reduced = { matches: true };
+    let redraw: FrameRequestCallback;
+    const request = vi.fn((callback: FrameRequestCallback) => { redraw = callback; return 1; });
+    const render = vi.fn(), cancel = vi.fn();
+    const renderer = { getRenderTarget: () => null, domElement: { parentElement:
+      { querySelector: (selector: string) => selector === '.ending-screen' ? screen : null } }, render } as unknown as THREE.WebGLRenderer;
+    const sky = node('Cold overcast sky') as THREE.Mesh<THREE.BufferGeometry, THREE.ShaderMaterial>;
+    const camera = new THREE.PerspectiveCamera(), sweep = node('Patrol headlights') as THREE.SpotLight;
+    const frame = sampleAct5Ending('act5_full_reckoning', ACT5_ENDING_DURATIONS.act5_full_reckoning);
+    vi.stubGlobal('window', { matchMedia: () => reduced }); vi.stubGlobal('document', { hidden: false });
+    vi.stubGlobal('requestAnimationFrame', request); vi.stubGlobal('cancelAnimationFrame', cancel);
+    const clock = vi.spyOn(performance, 'now').mockReturnValue(1000);
+    try {
+      world.applyEndingFrame(frame, .016, frame.seconds);
+      const drawSky = () => sky.onAfterRender(renderer, scene, camera, sky.geometry, sky.material, world.root);
+      drawSky(); expect(request).not.toHaveBeenCalled();
+      reduced.matches = false; drawSky(); drawSky(); expect(request).toHaveBeenCalledTimes(1);
+      redraw!(1536);
+      expect(render).toHaveBeenCalledWith(scene, camera);
+      expect(light('Ridge red beacon').intensity).toBeGreaterThan(light('Ridge blue beacon').intensity);
+      const aim = sweep.target.position.x;
+      redraw!(1982);
+      expect(light('Ridge blue beacon').intensity).toBeGreaterThan(light('Ridge red beacon').intensity);
+      expect(sweep.target.position.x).not.toBeCloseTo(aim);
+      screen.isConnected = false; redraw!(2100);
+      expect(cancel).toHaveBeenCalledTimes(1); expect(render).toHaveBeenCalledTimes(2);
+    } finally {
+      tick(outside()); clock.mockRestore(); vi.unstubAllGlobals();
+    }
   });
 
   it('disposes every owned geometry, material, texture, instance buffer and light shadow once, even while hidden', () => {

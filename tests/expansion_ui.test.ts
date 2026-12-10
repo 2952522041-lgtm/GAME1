@@ -256,12 +256,19 @@ describe('the 04:12 feature phone', () => {
     }
     render();
     expect(host.visibleText).toContain('来电：顾先生');
+    const lcd = host.find(n => n.className === 'exp-lcd')!;
+    expect(lcd.find(n => n.attributes.get('role') === 'status')?.textContent).toBe('正在振铃...');
+    expect(lcd.find(n => n.className === 'exp-ring-waves')).toBeDefined();
+    expect(lcd.find(n => n.className === 'exp-lcd-softkeys')!.children.map(n=>n.textContent)).toEqual(['接听','挂断']);
+    expect(host.button('接听').className).toContain('exp-answer'); expect(host.button('挂断').className).toContain('exp-hang');
+    expect(host.button('7').attributes.get('data-letters')).toBe('PQRS');
     expect(host.visibleText).toContain('04:12');
     expect(host.find(n => n.attributes.get('aria-label') === '电池三格')).toBeDefined();
     expect(host.find(n => n.className === 'exp-signal')!.children.filter(n => n.className === 'is-lit')).toHaveLength(1);
     expect(host.visibleText).not.toContain(EXPANSION_DIALOGUES.ACT5_GU_CALL.lines[0]);
     host.button('接听').click();
     expect(answer).toHaveBeenCalledTimes(1);
+    expect(host.visibleText).not.toContain('正在振铃...');
     expect(host.visibleText).toContain(EXPANSION_DIALOGUES.ACT5_GU_CALL.lines[0]);
     host.button('1').click();
     expect(choose).toHaveBeenLastCalledWith('workers');
@@ -384,6 +391,7 @@ describe('the guardhouse third compartment', () => {
     expect(unlock.mock.calls).toEqual([[]]);
     expect(state.evidence).toContain('DOC-GU-STUB');
     expect(host.visibleText).toContain('第三格已打开');
+    expect(host.find(n=>n.className.includes('is-third'))?.textContent).toBe('叁已开');
     expect(host.visibleText).not.toContain('使用三号柜黄铜钥匙开锁');
     host.button('合上').click();
     expect(close).toHaveBeenCalledOnce();
@@ -420,6 +428,31 @@ describe('the guardhouse third compartment', () => {
     renderGateCabinetPanel(container, { state, onUnlock: unlock, onClose: vi.fn() });
     expect(host.children).toHaveLength(1);
     expect(host.visibleText).not.toContain('清除');
+  });
+
+  it('turns four independent mechanical wheels in either direction and shares their digits with both keypads', () => {
+    const { host, container } = mount(), state = surface('gate_cabinet');
+    const unlock = vi.fn((code?:string)=>unlockGateCabinet(state,code).gateCabinetUnlocked);
+    function render(open=false) {
+      renderGateCabinetPanel(container,{state:{...state,gateCabinetUnlocked:open},onUnlock:unlock,onClose:vi.fn()});
+    }
+    render();
+    const face=host.find(n=>n.attributes.get('role')==='dialog')!, display=host.find(n=>n.tag==='output')!;
+    const slots=host.find(n=>n.className==='exp-compartments')!.children;
+    expect(slots.map(n=>n.textContent)).toEqual(['壹已锁','贰已锁','叁已锁']);
+    expect(slots.every(n=>n.find(c=>c.className==='exp-lock-icon'))).toBe(true);
+    const turn=(i:number,up:boolean)=>host.find(n=>n.attributes.get('aria-label')==='第'+i+'轮向'+(up?'上':'下')+'拨')!.click();
+    const press=(key:string)=>face.dispatchEvent(Object.assign(new Event('keydown',{cancelable:true}),{key}));
+    turn(4,false); expect(display.textContent).toBe('···9');
+    turn(4,true); expect(display.textContent).toBe('···0');
+    turn(4,false); turn(2,false); expect(display.textContent).toBe('·9·9');
+    host.button('0').click(); press('2'); expect(display.textContent).toBe('0929');
+    turn(3,false); expect(display.textContent).toBe('0919'); expect(host.button('开锁').disabled).toBe(false);
+    press('Backspace'); expect(display.textContent).toBe('091·'); expect(host.button('开锁').disabled).toBe(true);
+    turn(4,false); press('Enter');
+    expect(unlock.mock.calls).toEqual([['0919']]); expect(slots[2].className).toContain('is-open');
+    render(true);
+    expect(host.find(n=>n.className==='exp-compartments')!.children.map(n=>n.textContent)).toEqual(['壹已锁','贰已锁','叁已开']);
   });
 });
 
@@ -468,12 +501,18 @@ describe('the expansion HUD strip', () => {
     expect(strip.visibleText).not.toContain('信号微弱');
     expect(strip.className).not.toContain('is-danger');
     const shack = { ...act5, playerPos: W.gate_phone.position };
-    hud.update({ roomId: 'GATE-09', act5: shack });
+    hud.update({ roomId: 'GATE-09', act5: shack, inHeadlights:true });
+    expect(strip.visibleText).toContain('铁皮屋顶'); expect(strip.visibleText).not.toContain('泥地脚步');
+    expect(strip.className).not.toContain('is-danger');
     expect(strip.visibleText).toContain('检查亭外接线盒');
     hud.update({ roomId: 'GATE-09', act5: { ...shack, gateLineConnected: true } });
     expect(strip.visibleText).toContain('使用亭内电话');
     hud.update({ roomId: 'GATE-09', act5: { ...shack, policeCall: 'gate_phone' } });
     expect(strip.visibleText).not.toContain('信号微弱');
+    hud.update({ roomId:'GATE-09', act5:{...shack,vanPatrol:{...shack.vanPatrol,detection:ACT5_PATROL.warnAt}} });
+    expect(strip.visibleText).toBe('巡逻手电逼近 · 避开窗沿'); expect(strip.className).toContain('is-danger');
+    hud.update({roomId:'SUR-08',act5});
+    expect(strip.visibleText).toContain('暴雨掩护中'); expect(strip.visibleText).not.toContain('铁皮屋顶');
     hud.update({ roomId: 'GATE-09', act5: { ...shack, ending: 'act5_dawn_witness' } });
     expect(strip.hidden).toBe(true);
   });
