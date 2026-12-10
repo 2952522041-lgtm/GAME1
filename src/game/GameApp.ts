@@ -520,7 +520,13 @@ export class GameApp {
       }
       case 'dorm_locker': {
         if (this.state.dormLockerUnlocked) {
-          this.ui.toast('衣柜已开，里面放着周海未寄出的家书。', 'default');
+          const prevCount = this.state.discoveredEvidence.length;
+          this.state = discoverDocument(this.state, 'DOC-LETTER');
+          if (this.state.discoveredEvidence.length > prevCount) {
+            this.ui.toast(`已收存物证：${DOCUMENTS['DOC-LETTER'].title}`, 'amber');
+            this.persist();
+          }
+          this.openInspect('DOC-LETTER', false);
         } else {
           this.openOverlay('dorm_locker');
         }
@@ -528,7 +534,13 @@ export class GameApp {
       }
       case 'archive_cabinet': {
         if (this.state.archiveCabinetUnlocked) {
-          this.ui.toast('物证柜已开，里面放着 2001 年监控拍立得老照片。', 'default');
+          const prevCount = this.state.discoveredEvidence.length;
+          this.state = discoverDocument(this.state, 'DOC-PHOTO');
+          if (this.state.discoveredEvidence.length > prevCount) {
+            this.ui.toast(`已收存物证：${DOCUMENTS['DOC-PHOTO'].title}`, 'amber');
+            this.persist();
+          }
+          this.openInspect('DOC-PHOTO', false);
         } else {
           this.openOverlay('archive_cabinet');
         }
