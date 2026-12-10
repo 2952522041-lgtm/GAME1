@@ -5,7 +5,7 @@ import { buildEvidenceModel } from './inspectViewer';
 import {
   createAcousticFoamPBR, createBrushedMetalPBR, createConcreteFloorPBR, createConcretePBR,
   createCondensationAnomalyTexture, createCrtScreenTexture, createDocumentTexture, createGratePBR,
-  createIndustrialTilePBR, createObservationGlassPBR, createRustedSteelPBR, createSignageTexture,
+  createIndustrialTilePBR, createObservationGlassPBR, createPaperPBR, createRustedSteelPBR, createSignageTexture,
   createWhiteboardTexture, createWoodDeskPBR, disposeMeshResources, drawCrtFrame, seededRandom,
 } from './textures';
 
@@ -80,29 +80,182 @@ function mesh(parent: Parent, geometry: THREE.BufferGeometry, material: THREE.Ma
   return result;
 }
 
+function paintedMap(w: number, h: number, paint: (ink: CanvasRenderingContext2D) => void) {
+  const canvas = document.createElement('canvas');
+  canvas.width = w; canvas.height = h;
+  paint(canvas.getContext('2d')!);
+  const map = new THREE.CanvasTexture(canvas);
+  map.colorSpace = THREE.SRGBColorSpace;
+  map.anisotropy = 4;
+  return map;
+}
+
+function curvedScreen(width: number, height: number, crown: number) {
+  const geometry = new THREE.PlaneGeometry(width, height, 16, 10);
+  const vertices = geometry.attributes.position;
+  for (let i = 0; i < vertices.count; i++) {
+    const u = 2 * vertices.getX(i) / width, v = 2 * vertices.getY(i) / height;
+    vertices.setZ(i, crown * (1 - u*u) * (1 - v*v));
+  }
+  geometry.computeVertexNormals();
+  return geometry;
+}
+
+const securityViews = [
+  { id: 'COR-02', eye: [5.46, 2.52, -1.84], aim: new THREE.Vector3(13.85, 1.03, .20) },
+  { id: 'PWR-03', eye: [12.51, 2.75, 3.57], aim: new THREE.Vector3(7.72, 1.19, 7.43) },
+] as const;
+
+function renderSample(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera: THREE.Camera,
+                      target: THREE.WebGLRenderTarget, cubeFace = 0) {
+  const previous = renderer.getRenderTarget(), face = renderer.getActiveCubeFace(), mip = renderer.getActiveMipmapLevel();
+  const shadows = renderer.shadowMap.autoUpdate, dirty = renderer.shadowMap.needsUpdate, xr = renderer.xr.enabled;
+  try {
+    renderer.xr.enabled = false;
+    renderer.shadowMap.autoUpdate = renderer.shadowMap.needsUpdate = false;
+    renderer.setRenderTarget(target,cubeFace);
+    if (!renderer.autoClear) renderer.clear();
+    renderer.render(scene,camera);
+  } finally {
+    renderer.setRenderTarget(previous,face,mip);
+    renderer.shadowMap.autoUpdate = shadows; renderer.shadowMap.needsUpdate = dirty;
+    renderer.xr.enabled = xr;
+  }
+}
+
+// The tube remembers the renderer that last drew its face. Capture between game
+// frames, so a camera can never recursively render its own monitor.
+function installSecurityFeed(scene: THREE.Scene, screen: THREE.Mesh, glass: THREE.MeshStandardMaterial) {
+  const width = 192, height = 144;
+  const texture = paintedMap(width, height, g => {
+    g.fillStyle = '#171717'; g.fillRect(0, 0, width, height);
+  });
+  texture.generateMipmaps = false;
+  texture.minFilter = THREE.LinearFilter;
+  glass.emissiveMap = texture;
+  const ink = (texture.image as HTMLCanvasElement).getContext('2d')!;
+  const image = ink.createImageData(width, height);
+  const pixels = new Uint8Array(width * height * 4);
+  const target = new THREE.WebGLRenderTarget(width, height, { colorSpace: THREE.SRGBColorSpace });
+  const camera = new THREE.PerspectiveCamera(60, width / height, .12, 15);
+  let seenBy: THREE.WebGLRenderer | undefined;
+  let nextSample = 0, pending = false, disposed = false;
+  screen.onAfterRender = (renderer, _scene, viewer) => {
+    if (viewer !== camera) seenBy = renderer;
+  };
+  function expose(id: string, time: number, interference: number) {
+    const field = Math.floor(time * 3);
+    const rollingLine = (field * 17) % height;
+    const sag = Math.sin(field * 2.31) > .79 ? 1 - interference * .19 : 1;
+    for (let y = 0; y < height; y++) {
+      const gain = sag * (y % 3 === 0 ? .82 : 1) * (1 - .12 * Math.abs(2*y/height - 1));
+      const tear = Math.abs(y - rollingLine) < 3 ? Math.round(interference * 5) : 0;
+      for (let x = 0; x < width; x++) {
+        const src = ((height-1-y)*width + Math.min(x+tear,width-1))*4;
+        const dst = (y*width+x)*4;
+        const luma = .24*pixels[src] + .65*pixels[src+1] + .11*pixels[src+2];
+        const grain = ((x*13 ^ y*7 ^ field*5) & 7) - 3;
+        const value = 13 + gain * luma * 1.16 + grain;
+        image.data[dst] = image.data[dst+1] = image.data[dst+2] = value;
+        image.data[dst+3] = 255;
+      }
+    }
+    ink.putImageData(image, 0, 0);
+    ink.font = 'bold 11px monospace';
+    ink.fillStyle = '#ddd'; ink.shadowColor = '#111'; ink.shadowBlur = 2;
+    ink.fillText(id + '  /  SEQ', 7, 15);
+    const clock = (23*3600 + 14*60 + Math.floor(time)) % 86400;
+    const stamp = [Math.floor(clock/3600), Math.floor(clock/60)%60, clock%60]
+      .map(v => String(v).padStart(2,'0')).join(':');
+    ink.fillText(stamp, width-61, height-8);
+    ink.shadowBlur = 0;
+    texture.needsUpdate = true;
+  }
+  return {
+    update(time: number, threat: ThreatState, inControlRoom: boolean) {
+      const renderer = seenBy;
+      seenBy = undefined;
+      if (!renderer || !inControlRoom || !glass.emissiveIntensity || pending || time < nextSample) return;
+      nextSample = time + 1/3;
+      const feed = securityViews[Math.floor(time/5) % securityViews.length];
+      camera.position.fromArray(feed.eye); camera.lookAt(feed.aim);
+      renderSample(renderer,scene,camera,target);
+      pending = true;
+      const interference = Math.min(1, threat.level/100 + threat.cmosGlitch*.3);
+      void renderer.readRenderTargetPixelsAsync(target, 0, 0, width, height, pixels).then(() => {
+        if (!disposed) expose(feed.id, time, interference);
+      }).catch(() => { nextSample = time + 1; }).finally(() => { pending = false; });
+    },
+    dispose() { disposed = true; seenBy = undefined; target.dispose(); },
+  };
+}
+
+// A floor-height reflection of the actual pipes, lights and exit. Spread a bake
+// over six visible frames, then reuse it until the lighting or blast door changes.
+function installPuddleProbe(scene: THREE.Scene, pool: THREE.Mesh, water: THREE.MeshPhysicalMaterial) {
+  const target = new THREE.WebGLCubeRenderTarget(128, { generateMipmaps:false });
+  const probe = new THREE.CubeCamera(.06,16,target);
+  probe.coordinateSystem = THREE.WebGLCoordinateSystem;
+  probe.updateCoordinateSystem();
+  let seenBy: THREE.WebGLRenderer | undefined;
+  let face = 0, nextFace = 0;
+  pool.onAfterRender = renderer => { seenBy = renderer; };
+  return {
+    invalidate(readyAt = 0) { face = 0; nextFace = readyAt; },
+    update(time: number, inCorridor: boolean) {
+      const renderer = seenBy;
+      seenBy = undefined;
+      if (!renderer || !inCorridor || face >= 6 || time < nextFace) return;
+      if (face === 0) {
+        pool.getWorldPosition(probe.position); probe.position.y += .055;
+        probe.updateMatrixWorld(true);
+      }
+      nextFace = time + .09;
+      pool.visible = false;
+      try {
+        renderSample(renderer,scene,probe.children[face] as THREE.PerspectiveCamera,target,face);
+      } finally {
+        pool.visible = true;
+      }
+      if (++face === 6) {
+        if (water.envMap === target.texture) target.texture.needsPMREMUpdate = true;
+        else { water.envMap = target.texture; water.needsUpdate = true; }
+      }
+    },
+    dispose() { seenBy = undefined; target.dispose(); },
+  };
+}
+
 // Keep animation pivots and pick targets intact. Repeated hardware within a bay
 // (keys, bolts, radiator fins, tray rungs) shares one draw call per finish.
-function batchHardware(parent: Parent, cellSize = 5) {
-  const batches = new Map<string, THREE.Mesh[]>();
-  for (const child of [...parent.children]) {
-    if (child instanceof THREE.Group) { batchHardware(child); continue; }
+function batchHardware(parent: Parent, fixedFrames: ReadonlySet<Parent>) {
+  const batches = new Map<string, {part: THREE.Mesh; matrix: THREE.Matrix4}[]>();
+  const inverse = parent.matrixWorld.clone().invert();
+  function collect(child: THREE.Object3D) {
+    if (child instanceof THREE.Group) {
+      if (fixedFrames.has(child)) child.children.forEach(collect);
+      else batchHardware(child, fixedFrames);
+      return;
+    }
     if (!(child instanceof THREE.Mesh) || child instanceof THREE.InstancedMesh || child.name ||
-        Array.isArray(child.material) || child.material.transparent || child.children.length) continue;
-    const cell = [Math.floor(child.position.x / cellSize), Math.floor(child.position.z / cellSize)];
+        Array.isArray(child.material) || child.material.transparent || child.children.length) return;
+    const matrix = new THREE.Matrix4().multiplyMatrices(inverse,child.matrixWorld);
+    const cell = [Math.round(matrix.elements[12]/5), Math.round(matrix.elements[14]/5)];
     const key = [child.geometry.uuid, child.material.uuid, child.castShadow, child.receiveShadow, ...cell].join('/');
     const batch = batches.get(key);
-    if (batch) batch.push(child); else batches.set(key, [child]);
+    const member = {part:child, matrix};
+    if (batch) batch.push(member); else batches.set(key, [member]);
   }
+  parent.children.forEach(collect);
   for (const members of batches.values()) {
-    if (members.length < 3) continue;
-    const first = members[0];
+    if (members.length < 2) continue;
+    const first = members[0].part;
     const instances = new THREE.InstancedMesh(first.geometry, first.material, members.length);
     instances.castShadow = first.castShadow;
     instances.receiveShadow = first.receiveShadow;
-    members.forEach((part, index) => {
-      part.updateMatrix();
-      instances.setMatrixAt(index, part.matrix);
-      parent.remove(part);
+    members.forEach(({part,matrix}, index) => {
+      instances.setMatrixAt(index, matrix);
+      part.removeFromParent();
     });
     parent.add(instances);
   }
@@ -118,14 +271,25 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
   const foam = createAcousticFoamPBR(), glass = createObservationGlassPBR();
   const rubber = new THREE.MeshStandardMaterial({ color: 0x242829, roughness: .87 });
   const ceramic = new THREE.MeshStandardMaterial({ color: 0xb7ae92, roughness: .32 });
+  const enamel = new THREE.MeshStandardMaterial({ color: 0x90372a, metalness: .34, roughness: .33 });
+  const kraft = createPaperPBR();
+  kraft.color.set(0xae8967);
   const insulation = createConcretePBR();
   insulation.color.set(0xb2b2a0);
   insulation.bumpScale = .004;
   const cube = new THREE.BoxGeometry(), round = new THREE.CylinderGeometry(1, 1, 1, 20);
   const sphere = new THREE.SphereGeometry(1, 20, 14), face = new THREE.PlaneGeometry();
+  const rivet = new THREE.SphereGeometry(1,10,6), pin = new THREE.CylinderGeometry(1,1,1,12);
   const axisY = new THREE.Vector3(0, 1, 0);
   const tau = Math.PI * 2;
   const random = seededRandom(7001);
+  const ringGeometries = new Map<string, THREE.TorusGeometry>();
+  const fixedFrames = new Set<Parent>();
+  function fixedFrame(p: Parent, name: string, x=0, y=0, z=0) {
+    const frame=group(p,name,x,y,z);
+    fixedFrames.add(frame);
+    return frame;
+  }
 
   function box(p: Parent, m: THREE.Material, x: number, y: number, z: number, w: number, h: number, d: number) {
     const part = mesh(p, cube, m, x, y, z);
@@ -133,25 +297,68 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
     return part;
   }
   function ellipsoid(p: Parent, m: THREE.Material, x: number, y: number, z: number, rx: number, ry: number, rz: number) {
-    const part = mesh(p, sphere, m, x, y, z);
+    const part = mesh(p, Math.max(rx,ry,rz)<=.05 ? rivet : sphere, m, x, y, z);
     part.scale.set(rx, ry, rz);
     return part;
   }
   function rod(p: Parent, m: THREE.Material, a: XYZ, b: XYZ, radius: number) {
     const delta = new THREE.Vector3(b[0]-a[0], b[1]-a[1], b[2]-a[2]);
-    const part = mesh(p, round, m, (a[0]+b[0])/2, (a[1]+b[1])/2, (a[2]+b[2])/2);
+    const part = mesh(p, radius<=.045 ? pin : round, m, (a[0]+b[0])/2, (a[1]+b[1])/2, (a[2]+b[2])/2);
     part.scale.set(radius, delta.length(), radius);
     part.quaternion.setFromUnitVectors(axisY, delta.normalize());
     return part;
   }
   function torus(p: Parent, m: THREE.Material, x: number, y: number, z: number, radius: number, tube: number) {
-    return mesh(p, new THREE.TorusGeometry(radius, tube, 8, 48), m, x, y, z);
+    const key = radius + '/' + tube;
+    let geo = ringGeometries.get(key);
+    if (!geo) {
+      geo = new THREE.TorusGeometry(radius, tube, 6, radius > .3 ? 72 : 32);
+      ringGeometries.set(key, geo);
+    }
+    return mesh(p, geo, m, x, y, z);
+  }
+  function cable(p: Parent, m: THREE.Material, points: XYZ[], radius: number, segments = points.length*4) {
+    const path = new THREE.CatmullRomCurve3(points.map(v => new THREE.Vector3(...v)));
+    return mesh(p, new THREE.TubeGeometry(path, segments, radius, 6, false), m);
+  }
+  function turned(profile: [number, number][], sides = 24) {
+    return new THREE.LatheGeometry(profile.map(([r, y]) => new THREE.Vector2(r, y)), sides);
   }
   function printSurface(p: Parent, tex: THREE.Texture, x: number, y: number, z: number, w: number, h: number) {
     const part = mesh(p, face, new THREE.MeshStandardMaterial({ map: tex, roughness: .74 }), x, y, z);
     part.scale.set(w, h, 1);
     part.castShadow = false;
     return part;
+  }
+  function stockLabelMap(title: string, line: string) {
+    return paintedMap(256, 80, g => {
+      g.fillStyle = '#c0b69b'; g.fillRect(0,0,256,80);
+      g.fillStyle = '#433e33'; g.font = 'bold 26px monospace'; g.fillText(title,9,31,237);
+      g.fillRect(9,40,237,2); g.font = '19px monospace'; g.fillText(line,9,66,237);
+    });
+  }
+  function stockLabel(p: Parent, title: string, line: string, x: number, y: number, z: number, w: number, h: number) {
+    return printSurface(p,stockLabelMap(title,line),x,y,z,w,h);
+  }
+  const paint = paintedMap(256, 64, g => {
+    g.fillStyle = '#aba05b'; g.fillRect(0,0,256,64);
+    g.fillStyle = '#323530';
+    for (let x = -128; x < 256; x += 128) {
+      g.beginPath(); g.moveTo(x,0); g.lineTo(x+64,0); g.lineTo(x+112,64); g.lineTo(x+48,64); g.fill();
+    }
+    const wear = seededRandom(71);
+    g.globalCompositeOperation = 'destination-out';
+    for (let i = 0; i < 1200; i++) g.fillRect(wear()*256,wear()*64,1+wear()**3*14,1+wear()*2);
+  });
+  paint.wrapS = THREE.RepeatWrapping;
+  const hazardPaint = new THREE.MeshStandardMaterial({ map:paint, roughness:.88, alphaTest:.44 });
+  function floorStripe(p: Parent, x: number, z: number, length: number, width: number, yaw = 0) {
+    const geo = new THREE.PlaneGeometry(length, width);
+    const uv = geo.attributes.uv;
+    for (let i=0; i<uv.count; i++) uv.setX(i,uv.getX(i)*length/(4*width));
+    const strip = mesh(p, geo, hazardPaint, x,.003,z);
+    strip.rotation.set(-Math.PI/2,yaw,0,'YXZ');
+    strip.castShadow = false;
   }
   function sign(p: Parent, code: string, zh: string, en: string, x: number, y: number, z: number,
                 yaw = 0, width = 1, accent = '#b99a59') {
@@ -343,14 +550,7 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
     box(p, steel, 0, .35, .222, width-.027, .51, .046);
     const offset = isScope ? -.15 : 0;
     box(p, rubber, offset, .36, .25, .71, .445, .047);
-    const crtGlass = new THREE.PlaneGeometry(.66,.385,16,10);
-    const vertices = crtGlass.attributes.position;
-    for (let i=0; i<vertices.count; i++) {
-      const u=vertices.getX(i)/.33, v=vertices.getY(i)/.1925;
-      vertices.setZ(i,.021*(1-u*u)*(1-v*v));
-    }
-    crtGlass.computeVertexNormals();
-    mesh(p,crtGlass,screen,offset,.36,.276);
+    mesh(p,curvedScreen(.66,.385,.021),screen,offset,.36,.276);
     box(p, steel, 0, .33, -.315, width*.71, .40, .16);
     for (let i=0; i<12; i++) box(p, rubber, -width*.38+i*.054, .633, -.03, .017, .006, .24);
     if (isScope) {
@@ -366,6 +566,101 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
     }
   }
   evidence('DOC-01', -.48, .833, -3.08, -Math.PI/2, -.16);
+
+  const leads = group(root,'BNC patch leads');
+  box(leads,steel,2.53,.87,-3.872,.35,.115,.046);
+  for (let ch=0; ch<2; ch++) {
+    const x=.63+ch*.13, jack=2.44+ch*.16;
+    // Bayonet shells meet the original front-panel sockets. The service loops
+    // lie on the desk, rising one cable diameter on each turn.
+    rod(leads,alloy,[x,.92,-3.105],[x,.92,-3.057],.023);
+    rod(leads,ch ? copper : rubber,[x,.92,-3.06],[x,.92,-3.019],.017);
+    const points: XYZ[] = [[x,.92,-3.025],[x+.024,.877,-2.966],[x+.23,.833,-2.86-ch*.034],[1.5,.832,-2.85-ch*.061]];
+    for (let i=0;i<=20;i++) {
+      const a=i*tau/12;
+      points.push([1.88+ch*.34+.185*Math.sin(a),.831+i*.0015,-3.22-ch*.19+.213*Math.cos(a)]);
+    }
+    points.push([2.2+ch*.17,.838,-3.68],[jack,.853,-3.77],[jack,.876,-3.812]);
+    cable(leads,rubber,points,.008,85);
+    rod(leads,brass,[jack,.876,-3.856],[jack,.876,-3.83],.028);
+    rod(leads,alloy,[jack,.876,-3.84],[jack,.876,-3.808],.019);
+  }
+  const mug = group(root,'Glazed stoneware coffee mug',-.97,.822,-3.25);
+  const coffee = new THREE.MeshStandardMaterial({color:0x3a2519,roughness:.19});
+  mesh(mug,turned([[.035,0],[.046,.006],[.050,.091],[.053,.103],[.051,.107],
+    [.046,.106],[.044,.096],[.040,.017],[0,.017]]),ceramic);
+  cable(mug,ceramic,[[-.045,.086,0],[-.077,.082,0],[-.082,.054,0],[-.072,.031,0],[-.046,.029,0]],.008);
+  rod(mug,coffee,[0,.061,0],[0,.063,0],.0435);
+  torus(mug,coffee,0,.078,0,.0444,.0014).rotation.x=Math.PI/2;
+  const stain = mesh(mug,new THREE.TorusGeometry(.043,.0022,4,32,5.33),coffee,.11,.001, .037);
+  stain.rotation.x=-Math.PI/2; stain.scale.y=.92;
+  const clipboard = group(root,'Shift clipboard',-2.51,.824,-3.27);
+  clipboard.rotation.y=-.24;
+  box(clipboard,kraft,0,.005,0,.235,.010,.324);
+  const check = stockLabel(clipboard,'WATCH LOG','AIR / TEMP / HUM',0,.012,-.076,.20,.104);
+  check.rotation.x=-Math.PI/2;
+  box(clipboard,ceramic,0,.009,.043,.20,.005,.15);
+  for (let i=0;i<6;i++) box(clipboard,kraft,0,.012,.001+i*.020,.166,.001,.002);
+  box(clipboard,alloy,0,.018,-.138,.104,.014,.044);
+  rod(clipboard,rubber,[.156,.008,-.089],[.183,.008,.047],.006);
+  rod(clipboard,brass,[.183,.008,.047],[.186,.007,.061],.0034);
+
+  const monitor = group(root,'Wall-mounted CCTV monitor',3.80,1.87,-3.59);
+  box(root,steel,3.80,1.76,-3.868,.29,.36,.045);
+  rod(root,alloy,[3.8,1.65,-3.85],[3.8,1.65,-3.59],.045);
+  monitor.rotation.set(.075,-.30,0,'YXZ');
+  box(monitor,olive,0,0,-.03,.94,.72,.41);
+  box(monitor,steel,0,.009,.186,1.00,.77,.091);
+  box(monitor,rubber,-.018,.034,.237,.852,.637,.045);
+  const cctvGlass = new THREE.MeshStandardMaterial({color:0x17201e,emissive:0xf2f4f2,roughness:.22,metalness:.14});
+  const cctvFace = mesh(monitor,curvedScreen(.80,.59,.03),cctvGlass,-.018,.034,.262);
+  cctvFace.name='Security CRT glass'; cctvFace.castShadow=false;
+  const security = installSecurityFeed(scene,cctvFace,cctvGlass);
+  for (let i=0;i<12;i++) box(monitor,rubber,-.345+i*.063,.364,-.032,.019,.008,.221);
+  stockLabel(monitor,'CCTV / 2 CH','AUTO SEQUENCE',-.242,-.319,.234,.241,.066);
+  for (const x of [.283,.381]) controlKnob(monitor,x,-.321,.228,.027);
+
+  const weave = paintedMap(64,32,g => {
+    g.fillStyle='#343932'; g.fillRect(0,0,64,32);
+    for (const side of [-1,1]) for (let x=-64;x<128;x+=16) {
+      g.strokeStyle=side>0?'#63665b':'#484d48'; g.lineWidth=4;
+      g.beginPath(); g.moveTo(x,0); g.lineTo(x+side*32,32); g.stroke();
+    }
+  });
+  weave.wrapS=weave.wrapT=THREE.RepeatWrapping; weave.repeat.set(54,2);
+  const braid = new THREE.MeshStandardMaterial({map:weave,bumpMap:weave,bumpScale:.0008,metalness:.21,roughness:.63});
+  const trunk = group(root,'Braided console cable loom',-3.36,0,0);
+  for (let i=0;i<4;i++) {
+    const offset=(i-1.5)*.051;
+    cable(trunk,braid,[[1.08+offset,.35,-3.46],[.96+offset,.047,-3.22],[.29+offset,.03,-2.66],
+      [offset,.029,-1.46],[offset,.03,.43],[-.18+offset,.029,1.34],[-.82,.033,1.97+offset],[-1.11,.27,2.21+offset]],.023,44);
+  }
+  const rampSection = new THREE.Shape();
+  rampSection.moveTo(-.34,0); rampSection.lineTo(-.166,.078); rampSection.lineTo(.166,.078);
+  rampSection.lineTo(.34,0); rampSection.closePath();
+  const rampShell = new THREE.ExtrudeGeometry(rampSection,{depth:.49,bevelEnabled:false});
+  for (const z of [-1.18,.22]) {
+    mesh(trunk,rampShell,rubber,0,.002,z-.245);
+    box(trunk,olive,0,.082,z,.225,.012,.473);
+    for (let i=0;i<7;i++) box(trunk,rubber,0,.090,z-.19+i*.063,.182,.006,.011);
+  }
+
+  const vent = group(root,'Ceiling exhaust louver',2.05,3.19,1.66);
+  box(vent,rubber,0,-.023,0,.98,.046,.90);
+  for (const side of [-1,1]) {
+    box(vent,steel,side*.477,-.092,0,.054,.14,.93);
+    box(vent,alloy,0,-.092,side*.444,.91,.14,.042);
+  }
+  const fan = group(vent,'Exhaust impeller',0,-.091,0);
+  const blade = new THREE.Shape();
+  blade.moveTo(.044,-.03); blade.quadraticCurveTo(.18,-.065,.355,-.015);
+  blade.quadraticCurveTo(.395,.06,.306,.136); blade.quadraticCurveTo(.18,.045,.044,.038); blade.closePath();
+  const airfoil = new THREE.ExtrudeGeometry(blade,{depth:.009,bevelEnabled:false,curveSegments:6});
+  airfoil.rotateX(-Math.PI/2+.16);
+  for (let i=0;i<6;i++) mesh(fan,airfoil,olive).rotation.y=i*tau/6;
+  rod(fan,alloy,[0,-.035,0],[0,.03,0],.074);
+  for (let i=0;i<8;i++) box(vent,alloy,0,-.164,-.366+i*.104,.91,.018,.032).rotation.x=-.44;
+
   const chair = group(root, 'chair', 0, 0, -2.5);
   rod(chair, alloy, [0,.09,0], [0,.53,0], .055);
   for (let i=0; i<5; i++) {
@@ -400,7 +695,8 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
 
   // Front faces of equipment are local +Z. Instruments share the same dial
   // construction so the kW needle can move against a permanently engraved scale.
-  function gauge(p: Parent, x: number, y: number, z: number, r: number, unit: string, maximum: number) {
+  function gauge(p: Parent, x: number, y: number, z: number, r: number, unit: string, maximum: number,
+                 workingRange?: [number, number]) {
     const dial = group(p, unit + ' gauge', x, y, z);
     rod(dial, alloy, [0,0,-.04], [0,0,0], r*1.10);
     const canvas = document.createElement('canvas');
@@ -409,6 +705,11 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
     g.fillStyle = '#c2bda4'; g.fillRect(0, 0, 256, 256);
     g.translate(128,128); g.strokeStyle = g.fillStyle = '#33392e';
     g.textBaseline='middle'; g.textAlign='center'; g.font='17px monospace';
+    if (workingRange) {
+      g.beginPath(); g.strokeStyle='#596c4a'; g.lineWidth=8;
+      const angle=(v:number)=>(v/maximum-.5)*Math.PI*1.42-Math.PI/2;
+      g.arc(0,0,98,angle(workingRange[0]),angle(workingRange[1])); g.stroke(); g.strokeStyle='#33392e';
+    }
     for (let i=0; i<=24; i++) {
       const angle = (i/24-.5)*Math.PI*1.42;
       const dx = Math.sin(angle), dy = -Math.cos(angle), major = i%4 === 0;
@@ -516,20 +817,60 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
   evidence('DOC-02', 10.85,1.53,-2.035,0);
   box(root, alloy, 10.85,1.668,-2.024,.094,.024,.015);
 
+  const bottle = group(root,'Wall-mounted dry powder extinguisher',11.78,.49,1.92);
+  bottle.rotation.y=Math.PI;
+  box(bottle,steel,0,.36,-.14,.22,.58,.047);
+  const tank = turned([[.073,.007],[.106,.015],[.116,.046],[.116,.472],[.112,.514],
+    [.091,.548],[.042,.57],[.031,.59]],28);
+  mesh(bottle,tank,enamel);
+  torus(bottle,rubber,0,.055,0,.115,.007).rotation.x=Math.PI/2;
+  torus(bottle,alloy,0,.19,0,.117,.008).rotation.x=Math.PI/2;
+  mesh(bottle,new THREE.CylinderGeometry(.117,.117,.143,18,1,true,-.72,1.44),
+    new THREE.MeshStandardMaterial({map:stockLabelMap('ABC / 4 kg','DRY POWDER'),roughness:.65}),0,.35,0).castShadow=false;
+  rod(bottle,brass,[0,.568,0],[0,.658,0],.038);
+  rod(bottle,brass,[0,.614,.022],[.032,.63,.094],.017);
+  gauge(bottle,.034,.636,.099,.042,'bar',24,[8,16]).rotation.z=.11;
+  for (const y of [.659,.704])
+    box(bottle,enamel,-.05,y,0,.19,.020,.035).rotation.z=y>.69 ? -.12 : .09;
+  torus(bottle,brass,.067,.655,.04,.023,.003);
+  cable(bottle,rubber,[[.034,.635,-.017],[.13,.611,-.033],[.152,.49,-.034],
+    [.145,.32,-.026],[.138,.207,.017]],.013);
+  rod(bottle,rubber,[.138,.217,.016],[.138,.131,.047],.022);
+  floorStripe(root,16.48,0,2.28,.085,Math.PI/2);
+  for (const side of [-1,1]) floorStripe(root,16.10,side*1.18,.84,.055);
+
   const transformer = group(root, 'Oil-cooled step-down transformer', 7.56,0,7.48);
   box(transformer, concrete, 0,.12,0,3.18,.24,1.88);
   box(transformer, olive, 0,.97,0,2.69,1.46,1.25);
   box(transformer, steel, 0,1.73,0,2.82,.12,1.40);
   for (const side of [-1,1]) for (let i=0; i<24; i++)
     box(transformer, olive, -1.27+i*.11,.97,side*.716,.034,1.25,.27);
+  for (const side of [-1,1]) {
+    floorStripe(transformer,0,side*1.034,3.53,.073);
+    floorStripe(transformer,side*1.73,0,1.99,.073,Math.PI/2);
+  }
+  const skirts: [number,number][]=[[.083,0],[.091,.030]];
+  for (let i=0;i<5;i++) {
+    const y=.035+i*.084, r=.155-i*.009;
+    skirts.push([.074,y],[r,y+.008],[r+.003,y+.019],[.085,y+.047],[.071,y+.058]);
+  }
+  skirts.push([.069,.492],[.051,.511]);
+  const bushing=turned(skirts);
   for (const x of [-.89,0,.89]) {
-    rod(transformer, ceramic, [x,1.77,0], [x,2.28,0], .086);
-    for (let i=0; i<5; i++)
-      rod(transformer, ceramic, [x,1.82+i*.083,0], [x,1.855+i*.083,0], .15-i*.009);
+    mesh(transformer,bushing,ceramic,x,1.77,0);
+    rod(transformer,alloy,[x,1.784,0],[x,1.813,0],.122);
+    rod(transformer,brass,[x,2.269,0],[x,2.299,0],.065);
     rod(transformer, copper, [x,2.28,0], [x,2.46,0], .046);
     rod(transformer, copper, [x,2.43,0], [x,2.43,1.38], .035);
   }
   sign(transformer,'T-03','降压变压器','OIL IMMERSED / 630 kVA',0,1.15,-.87,Math.PI,.95);
+  for (const z of [-.39,.37]) {
+    box(transformer,copper,1.392,.95,z,.014,1.45,.062);
+    box(transformer,copper,1.437,.236,z,.104,.018,.062);
+    box(transformer,copper,1.382,1.68,z,.052,.103,.084);
+    rod(transformer,brass,[1.394,1.681,z],[1.422,1.681,z],.024);
+    rod(transformer,alloy,[1.47,.245,z],[1.47,.267,z],.026);
+  }
   collider(7.56,7.48,3.18,1.88,'transformer');
   for (let i=0; i<3; i++) {
     const x=5.33+i*.21;
@@ -537,11 +878,52 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
     rod(root, steel, [x,2.75,8.78], [x,2.75,4.32], .078);
     wheel(root, x,1.24,8.62,.10).rotation.y=Math.PI;
   }
+  const manifold = group(root,'Coolant supply and return manifold',5.33,0,4.98);
+  manifold.rotation.y=Math.PI/2;
+  rod(manifold,copper,[-.53,1.27,.018],[.66,1.27,.018],.064);
+  const pressureNeedles: THREE.Group[]=[];
+  for (const x of [-.33,.27]) {
+    box(manifold,steel,x,1.32,-.188,.123,.69,.036);
+    rod(manifold,alloy,[x,1.28,-.183],[x,1.28,.032],.043);
+    rod(manifold,brass,[x,1.30,.018],[x,1.63,.018],.034);
+    rod(manifold,alloy,[x,1.63,.013],[x,1.63,.098],.056);
+    pressureNeedles.push(gauge(manifold,x,1.63,.137,.125,'bar',12,[3,8]));
+    wheel(manifold,x,1.269,.222,.088);
+  }
+  rod(manifold,steel,[.66,1.27,.018],[.66,2.75,.018],.058);
+  rod(manifold,copper,[-.53,.044,.018],[-.53,1.27,.018],.045);
   slabBox(grate, 7.55,.017,6.08,2.88,.034,.64,1.36);
   for (const z of [5.75,6.41]) box(root, alloy, 7.55,.024,z,2.92,.034,.034);
   evidence('ITEM-BADGE', 8.30,.032,5.71,-Math.PI/2,-.24);
-  bench(11.26,8.45,2.45,.92);
+  const powerBench = bench(11.26,8.45,2.45,.92);
   evidence('DOC-03', 11.28,.827,8.37,-Math.PI/2,Math.PI+.13);
+  const fuseRack = group(powerBench,'Spare cartridge fuses',-.77,.821,.14);
+  fuseRack.rotation.y=Math.PI-.12;
+  box(fuseRack,olive,0,.025,0,.50,.05,.21);
+  for (const side of [-1,1]) box(fuseRack,alloy,side*.228,.104,0,.025,.156,.20);
+  box(fuseRack,steel,0,.176,0,.48,.029,.096);
+  const fuseGlass=new THREE.MeshStandardMaterial({color:0xc2d5ce,metalness:.16,roughness:.13,
+    transparent:true,opacity:.27,depthWrite:false});
+  for (let i=0;i<5;i++) {
+    const x=(i-2)*.081;
+    rod(fuseRack,alloy,[x,.054,0],[x,.087,0],.025);
+    rod(fuseRack,alloy,[x,.218,0],[x,.247,0],.025);
+    rod(fuseRack,fuseGlass,[x,.085,0],[x,.22,0],.024).castShadow=false;
+    rod(fuseRack,copper,[x-.008,.085,0],[x+.008,.22,0],.0038);
+  }
+  stockLabel(fuseRack,'HRC / SPARES','250 V',0,.050,.107,.211,.059);
+  const wrench = new THREE.Shape();
+  wrench.moveTo(-.027,-.133); wrench.quadraticCurveTo(-.023,-.171,.011,-.157);
+  wrench.quadraticCurveTo(.034,-.147,.015,-.112); wrench.lineTo(.015,.081);
+  wrench.lineTo(.047,.112); wrench.lineTo(.039,.15); wrench.lineTo(.021,.161);
+  wrench.lineTo(.021,.128); wrench.lineTo(-.006,.116); wrench.lineTo(-.026,.134);
+  wrench.lineTo(-.022,.164); wrench.quadraticCurveTo(-.065,.14,-.044,.10);
+  wrench.lineTo(-.014,.077); wrench.lineTo(-.012,-.105); wrench.closePath();
+  const eye = new THREE.Path(); eye.absarc(-.003,-.134,.013,0,tau,true); wrench.holes.push(eye);
+  const oiled = new THREE.MeshStandardMaterial({color:0x696a58,metalness:.88,roughness:.22,roughnessMap:alloy.roughnessMap});
+  const tool=mesh(powerBench,new THREE.ExtrudeGeometry(wrench,{depth:.007,bevelSize:.0017,
+    bevelThickness:.0017,bevelSegments:1,curveSegments:8}),oiled,.71,.826,-.073);
+  tool.rotation.set(-Math.PI/2,-.65,0,'YXZ');
 
   const panel = group(root, 'breaker_panel',12.76,1.47,5.46);
   panel.rotation.y = -Math.PI/2;
@@ -573,7 +955,10 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
 
   // Three parallel drawer banks stop short of the entrance and leave a
   // continuous central working aisle between the evidence table and cabinets.
-  for (const z of [-4.35,-6.24,-8.18]) {
+  const canister = turned([[0,0],[.184,0],[.192,.006],[.19,.015],[.19,.056],
+    [.196,.060],[.196,.070],[.184,.074],[.171,.065],[.13,.065],[.127,.069],[0,.069]],32);
+  const shelfMarks = ['ALIGNMENT','ROOM TONE','LEADER'];
+  for (const [bank,z] of [-4.35,-6.24,-8.18].entries()) {
     const cabinet = group(root,'Archive drawer bank',5.99,0,z);
     cabinet.rotation.y=Math.PI/2;
     box(cabinet,olive,0,.82,0,1.40,1.64,1.25);
@@ -584,6 +969,19 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
       box(cabinet,ceramic,x,y+.055,.674,.225,.074,.01);
       rod(cabinet,alloy,[x-.113,y-.037,.702],[x+.113,y-.037,.702],.016);
     }
+    for (let i=0;i<(bank===1?3:2);i++) {
+      const carton=fixedFrame(cabinet,'Reel transit carton',-.285+i*.021,1.64+i*.133,-.07+i*.036);
+      carton.rotation.y=-.08+.065*i+.035*bank;
+      box(carton,kraft,0,.065,0,.53,.13,.48);
+      box(carton,kraft,0,.116,0,.54,.03,.49);
+      box(carton,olive,-.14,.133,0,.038,.004,.487);
+      if(i===0) stockLabel(carton,shelfMarks[bank],'7 IN / 19 cm/s',.056,.071,.242,.239,.073);
+    }
+    for(let i=0;i<=bank%2;i++) mesh(cabinet,canister,alloy,.33,1.64+i*.074,-.24);
+    const tin=group(cabinet,'Labeled magnetic tape canister',.30,1.837,.113);
+    tin.rotation.x=-.12;
+    mesh(tin,canister,olive,0,0,-.036).rotation.x=Math.PI/2;
+    stockLabel(tin,'1/4 IN  /  '+String(bank+1).padStart(2,'0'),shelfMarks[bank],0,0,.038,.237,.080);
     collider(5.99,z,1.26,1.40);
   }
   box(root,olive,6.70,1.008,-6.23,.46,.041,.64);
@@ -614,13 +1012,52 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
   }
   for(let i=0;i<5;i++) box(transport,rubber,-.16+i*.082,.083,.231,.065,.064,.049);
   evidence('DOC-04',9.24,.828,-7.84,-Math.PI/2,.19);
-  const lamp=group(root,'Archive task lamp',9.23,.822,-8.34);
-  rod(lamp,olive,[0,0,0],[0,.039,0],.145);
-  rod(lamp,alloy,[0,.03,0],[.16,.44,0],.019);
-  rod(lamp,alloy,[.16,.44,0],[-.06,.61,.17],.016);
-  mesh(lamp,new THREE.ConeGeometry(.12,.14,28,1,true),olive,-.07,.57,.17);
-  const lampBulb=new THREE.MeshStandardMaterial({color:0xd3caba,emissive:0xffddb0});
-  ellipsoid(lamp,lampBulb,-.07,.516,.17,.06,.026,.06);
+  const lamp=group(root,'Archive task lamp',8.80,2.29,-8.86);
+  box(lamp,steel,0,0,0,.179,.253,.054);
+  for(const side of [-1,1]) {
+    const x=side*.034;
+    rod(lamp,olive,[x,-.023,.024],[x+.30,.16,.56],.018);
+    rod(lamp,alloy,[x+.30,.16,.56],[x-.36,.081,1.21],.015);
+  }
+  for(const [x,y,z] of [[0,-.023,.034],[.30,.16,.56],[-.36,.081,1.21]]) {
+    rod(lamp,brass,[x-.061,y,z],[x+.061,y,z],.047);
+  }
+  cable(lamp,rubber,[[0,.007,.034],[.13,.024,.33],[.3,.128,.56],[-.06,.065,.90],[-.36,.08,1.21]],.009);
+  cable(lamp,steel,[[-.36,.081,1.21],[-.46,.091,1.34],[-.55,.028,1.51],[-.55,-.10,1.52]],.023);
+  const shade=group(lamp,'Spun tungsten reflector',-.55,-.106,1.52);
+  const reelFocus=new THREE.Vector3(8.18,1.32,-7.89);
+  shade.quaternion.setFromUnitVectors(new THREE.Vector3(0,-1,0),
+    reelFocus.clone().sub(lamp.position).sub(shade.position).normalize());
+  mesh(shade,turned([[.159,-.132],[.163,-.126],[.15,-.098],[.092,-.036],[.046,.013],[.036,.04]]),olive);
+  mesh(shade,turned([[.034,.026],[.087,-.043],[.145,-.103],[.157,-.13]]),ceramic);
+  const lampBulb=new THREE.MeshStandardMaterial({color:0xd3caba,emissive:0xffcc8b,roughness:.28});
+  ellipsoid(shade,lampBulb,0,-.066,0,.044,.057,.044);
+
+  const scuffs=paintedMap(256,512,g=>{
+    const grit=seededRandom(1404);
+    for(let i=0;i<11;i++) {
+      const t=i/10;
+      g.save(); g.translate(47+159*t+(i%2?12:-12),485-456*t);
+      g.rotate(.23+.28*Math.sin(t*4)+(i%2?.18:-.12));
+      for(let j=0;j<95;j++){
+        const y=grit()*30-15, x=(grit()-.5)*(13-.016*y*y);
+        g.fillStyle=j%4?'#403d3219':'#b7ac8d26';
+        g.fillRect(x,y,.5+grit()*2,2+grit()**2*10);
+      }
+      g.restore();
+    }
+    // A trolley turned here. Dust has collected along the outside of the two arcs.
+    for(let i=0;i<35;i++) {
+      const offset=grit()*5+(i%2)*38;
+      g.beginPath(); g.moveTo(101+offset,265+grit()*10);
+      g.bezierCurveTo(109+offset,197,179+offset,148,173+offset,60+grit()*19);
+      g.lineWidth=.3+grit()*.9; g.strokeStyle=i%3?'#4e4a3c0c':'#cfbea418'; g.stroke();
+    }
+  });
+  const trail=mesh(root,face,new THREE.MeshStandardMaterial({map:scuffs,roughness:.95,
+    transparent:true,depthWrite:false}),9.53,.004,-5.53);
+  trail.name='Dust scuffs towards evidence bench';
+  trail.rotation.x=-Math.PI/2; trail.scale.set(2.64,3.91,1); trail.castShadow=false;
 
   const strongbox=group(root,'evidence_box',10.37,.82,-7.94);
   register(strongbox,{id:'evidence_box',kind:'evidence_box',label:'机械锁物证箱',roomId:'ARC-04'});
@@ -687,7 +1124,7 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
   const ampLed = new THREE.MeshStandardMaterial({ color:0x8b734a,emissive:0xefaa53,emissiveIntensity:0 });
   for(let i=0;i<16;i++) {
     const a=i*tau/16, x=ringRadius*Math.sin(a), z=ringRadius*Math.cos(a);
-    const mount=group(ring,'Resonator shoe',x,.09,z);
+    const mount=fixedFrame(ring,'Resonator shoe',x,.09,z);
     mount.rotation.y=a;
     box(mount,steel,0,0,0,.17,.088,.22);
     rod(mount,brass,[0,.043,0],[0,.066,0],.039);
@@ -713,6 +1150,68 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
   rod(ring,alloy,[-.72,2.60,-.31],[.03,2.32,.025],.025);
   rod(ring,rubber,[.03,2.35,.025],[.03,2.06,.025],.037);
   ellipsoid(ring,alloy,.03,2.04,.025,.059,.074,.059);
+  const boom=group(root,'Suspended condenser microphone',0,0,ringZ);
+  box(boom,steel,-.72,3.485,-.31,.24,.13,.20);
+  rod(boom,brass,[-.72,2.61,-.392],[-.72,2.61,-.226],.076);
+  rod(boom,steel,[-1.03,2.719,-.447],[-.72,2.60,-.31],.025);
+  ellipsoid(boom,rubber,-1.0,2.707,-.43,.087,.067,.079);
+  cable(boom,rubber,[[-.78,3.40,-.34],[-.79,2.68,-.35],[-.65,2.56,-.32],
+    [-.31,2.41,-.15],[.055,2.48,.04],[.03,2.34,.025]],.009);
+  for (const y of [2.13,2.235]) {
+    torus(boom,alloy,.03,y,.025,.078,.006).rotation.x=Math.PI/2;
+    for(let i=0;i<4;i++) {
+      const a=i*tau/4;
+      rod(boom,rubber,[.03+.076*Math.cos(a),y,.025+.076*Math.sin(a)],
+        [.03+.037*Math.cos(a+.6),y-.038,.025+.037*Math.sin(a+.6)],.004);
+    }
+  }
+  rod(boom,alloy,[-.09,2.36,-.024],[-.048,2.13,.025],.009);
+  rod(boom,olive,[.03,2.086,.025],[.03,2.252,.025],.041);
+  for(let i=0;i<6;i++) torus(boom,rubber,.03,2.006+i*.015,.025,.052,.0032).rotation.x=Math.PI/2;
+
+  const guideLens = new THREE.MeshStandardMaterial({color:0x592626,emissive:0xb92a32,roughness:.35});
+  const guides=group(root,'Subgrate alignment guides',0,0,ringZ);
+  for (let i=0;i<4;i++) {
+    const rail=fixedFrame(guides,'Recessed guide rail');
+    rail.rotation.y=.14+i*tau/4;
+    box(rail,steel,0,-.159,2.04,.092,.046,1.36);
+    for(let j=0;j<4;j++) box(rail,guideLens,0,-.133,1.53+j*.332,.022,.009,.254);
+  }
+  const vapor = paintedMap(128,48,g=>{
+    const noise=seededRandom(507);
+    for(let i=0;i<38;i++) {
+      const x=22+noise()*84, y=24+(noise()-.5)*13;
+      g.save(); g.translate(x,y); g.scale(10+noise()*14,3+noise()*8);
+      const plume=g.createRadialGradient(0,0,0,0,0,1);
+      plume.addColorStop(0,'#e1e9e23a'); plume.addColorStop(1,'#a9b8b500');
+      g.fillStyle=plume; g.fillRect(-1,-1,2,2); g.restore();
+    }
+  });
+  const haze = new THREE.MeshBasicMaterial({map:vapor,color:0xa6b8b4,transparent:true,
+    depthWrite:false,side:THREE.DoubleSide,forceSinglePass:true});
+  const mist = new THREE.InstancedMesh(face,haze,16);
+  mist.name='Acoustic mist'; mist.position.z=ringZ; mist.visible=false;
+  mist.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  mist.boundingSphere=new THREE.Sphere(new THREE.Vector3(),2.65);
+  root.add(mist);
+  const drift=seededRandom(534);
+  const wisps=Array.from({length:mist.count},(_,i)=>({
+    angle:i*tau/mist.count,radius:.99+drift()*.63,height:.084+drift()*.09,
+    speed:(i%2?1:-1)*(.032+drift()*.025),width:.7+drift()*.49,
+  }));
+  function driftMist(level:number, time:number) {
+    mist.visible=level>40;
+    if(!mist.visible) return;
+    haze.opacity=.055+.19*THREE.MathUtils.smoothstep(level,40,90);
+    wisps.forEach((w,i)=>{
+      const a=w.angle+time*w.speed, r=w.radius+.085*Math.sin(time*.36+i);
+      placement.position.set(r*Math.sin(a),w.height+.025*Math.sin(time*.52+i),r*Math.cos(a));
+      placement.rotation.set(-.57+.12*Math.sin(a),a,0,'YXZ');
+      placement.scale.set(w.width,.22,1); placement.updateMatrix();
+      mist.setMatrixAt(i,placement.matrix);
+    });
+    mist.instanceMatrix.needsUpdate=true;
+  }
   const pedestal=group(root,'Calibration pedestal',2.23,0,-7.24);
   box(pedestal,steel,0,.05,0,.54,.1,.48);
   box(pedestal,alloy,0,.54,0,.17,1,.18);
@@ -772,51 +1271,129 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
   cableTray(-3.3,0,7.64,2.95,Math.PI/2);
   cableTray(10.81,-5.58,6.35,2.94,Math.PI/2);
   cableTray(8.33,-9.41,6.10,2.95);
-  const leakX=11.34, leakZ=1.13;
+  const cameraLens=new THREE.MeshPhysicalMaterial({color:0x22292b,roughness:.09,metalness:.19,clearcoat:1});
+  for(const feed of securityViews) {
+    const [x,y,z]=feed.eye;
+    const head=group(root,feed.id+' surveillance camera',x,y,z);
+    head.lookAt(feed.aim);
+    box(head,olive,0,.009,-.161,.157,.139,.255);
+    box(head,steel,0,.088,-.102,.185,.014,.318);
+    rod(head,rubber,[0,0,-.054],[0,0,-.007],.049);
+    rod(head,cameraLens,[0,0,-.010],[0,0,-.003],.032);
+    const boss=head.localToWorld(new THREE.Vector3(0,.088,-.18));
+    rod(root,alloy,[boss.x,boss.y,boss.z],[boss.x,feed.id==='COR-02'?2.98:3.18,boss.z],.025);
+  }
+  const leakX=10.20, leakZ=.20;
+  // Branch off the insulated main. The open union, drop and impact share a plumb line.
+  pipeRun([leakX,2.65,1.13],[leakX,2.65,leakZ],.042,copper);
   rod(root,copper,[leakX,2.65,leakZ],[leakX,2.38,leakZ],.028);
   rod(root,brass,[leakX,2.415,leakZ],[leakX,2.445,leakZ],.057);
+  for(const x of [11.86,15.67]) {
+    const valve=group(root,'Pressure relief takeoff',x,2.49,1.69);
+    valve.rotation.y=Math.PI;
+    rod(valve,steel,[0,.26,0],[0,-.17,0],.046);
+    rod(valve,brass,[0,-.119,-.064],[0,-.119,.19],.066);
+    wheel(valve,0,-.119,.34,.148);
+  }
+  for(const x of [5.9,9.35,12.75,16.13]) {
+    for(let i=0;i<3;i++) {
+      const z=1.13+i*.29;
+      torus(root,steel,x,2.65+i*.06,z,.081+i*.015,.009).rotation.y=Math.PI/2;
+      for(const side of [-1,1]) {
+        const foot=z+side*(.081+i*.015);
+        rod(root,alloy,[x,2.49,foot],[x,2.65+i*.06,foot],.009);
+      }
+    }
+  }
 
   // A blurred rectangular strip in a dark reflection field supplies the broad
   // specular highlight of the ceiling fixture even when the flashlight is off.
   const envCanvas=document.createElement('canvas'); envCanvas.width=256;envCanvas.height=128;
   const env=envCanvas.getContext('2d')!;
-  env.fillStyle='#373e41';env.fillRect(0,0,256,128);
+  const bounce=env.createLinearGradient(0,0,0,128);
+  bounce.addColorStop(0,'#67777c'); bounce.addColorStop(.46,'#424c4c');
+  bounce.addColorStop(.67,'#373833'); bounce.addColorStop(1,'#282928');
+  env.fillStyle=bounce;env.fillRect(0,0,256,128);
   for (const [x,y,w,h,color] of [[24,36,72,7,'#d5dbca'],[163,49,35,4,'#b9c9d1'],[113,67,18,21,'#695547']] as const) {
     env.fillStyle=color;env.fillRect(x,y,w,h);
   }
   const reflection=new THREE.CanvasTexture(envCanvas);
   reflection.colorSpace=THREE.SRGBColorSpace; reflection.mapping=THREE.EquirectangularReflectionMapping;
-  for(const metal of [alloy,brass,copper,steel,olive,grate,glass]) {metal.envMap=reflection;metal.envMapIntensity=.23;}
-  const wet=new THREE.MeshPhysicalMaterial({color:0x333b38,roughness:.066,metalness:.24,clearcoat:1,
-    clearcoatRoughness:.045,envMap:reflection,envMapIntensity:.58});
+  for(const metal of [alloy,brass,copper,steel,olive,grate,glass,ceramic,enamel,fuseGlass,oiled,cctvGlass,cameraLens]) {
+    metal.envMap=reflection; metal.envMapIntensity=.43;
+  }
+  for (const masonry of [concrete,slab,tile]) { masonry.envMap=reflection; masonry.envMapIntensity=.17; }
+  const wet=new THREE.MeshPhysicalMaterial({map:slab.map,color:0xa5afa6,roughness:.16,metalness:.12,
+    bumpMap:slab.bumpMap,bumpScale:.0013,clearcoat:1,ior:1.333,
+    clearcoatRoughness:.035,envMap:reflection,envMapIntensity:1.15});
   const outline=new THREE.Shape();
   for(let i=0;i<=60;i++) {
     const a=tau*i/60, variation=1+.10*Math.sin(3*a)+.065*Math.cos(7*a+.4)+.035*Math.sin(11*a);
     const x=Math.cos(a)*1.07*variation, y=Math.sin(a)*.45*variation;
     if(i===0) outline.moveTo(x,y); else outline.lineTo(x,y);
   }
-  const pool=mesh(root,new THREE.ShapeGeometry(outline),wet,leakX,.004,leakZ);
+  // Continue the slab's aggregate and formwork through the shallow water.
+  // Matching the floor's metric UVs also keeps the damp meniscus registered.
+  function wetFootprint(sx:number, sy:number) {
+    const geo=new THREE.ShapeGeometry(outline).scale(sx,sy,1);
+    const pos=geo.attributes.position, uv=geo.attributes.uv;
+    for(let i=0;i<pos.count;i++) uv.setXY(i,(leakX+pos.getX(i)-5)/3,(2.2-leakZ+pos.getY(i))/3);
+    return geo;
+  }
+  const dampConcrete=slab.clone();
+  dampConcrete.color.set(0xc5c8c0); dampConcrete.roughness=.63;
+  const damp=mesh(root,wetFootprint(1.065,1.09),dampConcrete,leakX,.002,leakZ);
+  damp.rotation.x=-Math.PI/2; damp.castShadow=false;
+  const pool=mesh(root,wetFootprint(1,1),wet,leakX,.004,leakZ);
+  pool.name='Corridor condensation pool';
   pool.rotation.x=-Math.PI/2;pool.castShadow=false;
-  const drip=ellipsoid(root,wet,leakX,2.3,leakZ,.009,.022,.009);
-  drip.name='Falling condensation';
-  const ripple=torus(root,wet,leakX,.007,leakZ,.11,.002);
-  ripple.rotation.x=-Math.PI/2;
+  const puddleProbe=installPuddleProbe(scene,pool,wet);
+  const water=new THREE.MeshPhysicalMaterial({color:0x9eafa8,metalness:.23,roughness:.07,
+    clearcoat:1,envMap:reflection,envMapIntensity:1.1,transparent:true,opacity:.77,depthWrite:false});
+  const drip=ellipsoid(root,water,leakX,2.38,leakZ,.010,.017,.010);
+  drip.name='Falling condensation'; drip.castShadow=false;
+  const rippleGeometry=new THREE.TorusGeometry(1,.017,5,48);
+  const ripples=[0,.14].map(delay=>{
+    const crest=water.clone();
+    const wave=mesh(root,rippleGeometry,crest,leakX,.008,leakZ);
+    wave.name='Water ripple'; wave.rotation.x=-Math.PI/2; wave.castShadow=wave.visible=false;
+    return {wave,crest,delay};
+  });
+  function updateLeak(time:number) {
+    const phase=time%2.17, age=phase-.35, flight=Math.sqrt(2*(2.365-.014)/9.81);
+    drip.visible=age<flight;
+    if(drip.visible) {
+      const t=Math.max(0,age), size=.35+.65*Math.min(1,phase/.35);
+      drip.position.y=2.365-4.905*t*t;
+      drip.scale.set(.010*size,(.014+t*.024)*size,.010*size);
+    }
+    for(const {wave,crest,delay} of ripples) {
+      const t=age-flight-delay;
+      wave.visible=t>=0 && t<.86;
+      if(!wave.visible) continue;
+      const radius=.025+.39*t;
+      wave.scale.set(radius,radius,.17);
+      crest.opacity=(.62-delay)*(1-t/.86)**1.4;
+    }
+  }
 
-  const ambient=new THREE.HemisphereLight(0xb3c6d4,0x5f594a,.32);
+  const ambient=new THREE.HemisphereLight(0xbacfd9,0x726a58,.53);
   root.add(ambient);
-  type Fixture = { feed?: CircuitId; lamp: THREE.SpotLight; diffuser: THREE.MeshStandardMaterial; intensity: number };
+  type Fixture = { feed?: CircuitId; lamp: THREE.SpotLight; diffuser: THREE.MeshStandardMaterial;
+    intensity: number; energized: boolean; age: number; delay: number; output: number };
   const fixtures: Fixture[]=[];
-  function fluorescent(x:number, height:number, z:number, intensity:number, target:XYZ, feed?:CircuitId, shadows=false, yaw=0) {
+  function fluorescent(x:number, height:number, z:number, intensity:number, target:XYZ, feed?:CircuitId,
+                       shadows=false, yaw=0, tint=0xdde8dc) {
     const housing=group(root,'Fluorescent luminaire',x,height-.055,z);
     housing.rotation.y=yaw;
     box(housing,steel,0,-.043,0,1.61,.086,.32);
     box(housing,ceramic,0,-.096,0,1.49,.03,.267);
-    const diffuser=new THREE.MeshStandardMaterial({color:0xbcc1ad,emissive:0xdde7d1,roughness:.37});
+    const diffuser=new THREE.MeshStandardMaterial({color:0xbcc1ad,emissive:tint,roughness:.32});
     for(const dz of [-.078,.078]) {
       rod(housing,diffuser,[-.70,-.129,dz],[.70,-.129,dz],.031);
       for(const dx of [-.728,.728]) box(housing,rubber,dx,-.126,dz,.059,.085,.083);
     }
-    const lamp=new THREE.SpotLight(0xe2ead9,intensity,12,1.22,.65,2);
+    const lamp=new THREE.SpotLight(tint,intensity,12,1.19,.61,2);
     lamp.position.set(x,height-.224,z);
     lamp.target.position.set(...target);
     lamp.castShadow=shadows;
@@ -830,15 +1407,15 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
       lamp.shadow.needsUpdate=true;
     }
     root.add(lamp,lamp.target);
-    fixtures.push({feed,lamp,diffuser,intensity});
+    fixtures.push({feed,lamp,diffuser,intensity,energized:false,age:1,delay:.037*(fixtures.length%3),output:0});
   }
-  fluorescent(-.68,3.2,-.34,58,[0,.55,-2.7],'CTRL_CORE',true);
+  fluorescent(-.68,3.2,-.34,53,[0,.55,-2.7],'CTRL_CORE',true);
   fluorescent(8.25,3,-.18,32,[8,0,-.08],'CORRIDOR_LIGHT');
-  fluorescent(14.4,3,-.1,31,[15.6,.4,.08],'CORRIDOR_LIGHT');
-  fluorescent(9.88,3.2,5.99,54,[8.72,.35,6.82],undefined,true);
-  fluorescent(8.54,3.2,-6.20,48,[8.83,.48,-7.60],'ARCHIVE_DECK',true);
+  fluorescent(14.4,3,-.1,29,[15.6,.4,.08],'CORRIDOR_LIGHT',false,0,0xc3d4d7);
+  fluorescent(9.88,3.2,5.99,51,[8.72,.35,6.82],undefined,true,0,0xd1e2ec);
+  fluorescent(8.54,3.2,-6.20,34,[8.83,.48,-7.60],'ARCHIVE_DECK',true,0,0xe1ddc5);
   fluorescent(13.16,3.2,-7.60,28,[12.85,0,-7.24],'CHAMBER_LOCK',false,Math.PI/2);
-  fluorescent(-2.65,3.30,-8.88,34,[.15,.42,-8.0],'CHAMBER_LOCK',true);
+  fluorescent(-2.65,3.30,-8.88,32,[.15,.42,-8.0],'CHAMBER_LOCK',true,0,0xc1d6e0);
   function refreshShadows(room: RoomId) {
     for (const {lamp} of fixtures)
       if (lamp.castShadow && getRoomAt(lamp.position.x,lamp.position.z)===room) lamp.shadow.needsUpdate=true;
@@ -861,8 +1438,9 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
   bulkhead(-2.66,2.21,-10.60,0,true);
   bulkhead(7.18,2.23,-8.85,0,false);
   bulkhead(6.22,2.15,-9.145,Math.PI,false);
-  const taskLight=new THREE.PointLight(0xffdeae,0,2.1,2);
-  taskLight.position.set(-.07,.49,.17);lamp.add(taskLight);
+  const taskLight=new THREE.SpotLight(0xffc186,0,2.45,.51,.64,2);
+  taskLight.position.y=-.136; shade.add(taskLight);
+  taskLight.target.position.copy(reelFocus); root.add(taskLight.target);
 
   const dustCoords = new Float32Array(680*3);
   for(let i=0;i<dustCoords.length;i+=3) {
@@ -882,7 +1460,8 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
     color:0xbdc7b5,size:.015,transparent:true,opacity:.28,depthWrite:false}));
   dust.name='Suspended concrete dust';root.add(dust);
 
-  batchHardware(root);
+  root.updateWorldMatrix(true,true);
+  batchHardware(root,fixedFrames);
   // Some consumers climb to the root of a pick, others read the first mesh.
   for(const object of [...interactables, ...items.values()]) {
     const def = object.userData.interactable as InteractableDef;
@@ -896,24 +1475,41 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
     const y=position.y+t*forward.y;
     return Math.abs(position.x+t*forward.x)<=3.2 && y>=.95 && y<=2.55;
   }
-  let time=0, slide=0, deadTube=false, flicker=1, terminalOn=true;
+  let time=0, slide=0, deadTube=false, flicker=1, terminalOn=true, exitLightStage=0;
   let lastScopeTime=-Infinity, scopeOn=true;
   const lastScope={frequencyHz:NaN,phaseDeg:NaN,harmonicRatio:NaN,mode:'',residualPercent:NaN};
   const scopeContext=(scopeTex.image as HTMLCanvasElement).getContext('2d')!;
   const terminalContext=(terminalTex.image as HTMLCanvasElement).getContext('2d')!;
-  let previousFeeds:Circuits=Object.fromEntries(CIRCUIT_LIST.map(s=>[s.id,s.defaultOn])) as Record<CircuitId,boolean>;
-  function lightFixtures(circuits:Circuits) {
+  const initialFeeds=Object.fromEntries(CIRCUIT_LIST.map(s=>[s.id,s.defaultOn])) as Record<CircuitId,boolean>;
+  function strike(t:number) {
+    if(t<.06) return .04;
+    if(t<.12) return .67;
+    if(t<.20) return .07;
+    if(t<.29) return .91;
+    if(t<.35) return .37;
+    return .70+.30*THREE.MathUtils.smoothstep(t,.35,.75);
+  }
+  function lightFixtures() {
     for(const f of fixtures) {
-      let value = !f.feed || circuits[f.feed] ? 1 : 0;
+      let value = f.output;
       if(f.feed==='CORRIDOR_LIGHT') value *= deadTube && f===fixtures[1] ? 0 : flicker;
       f.lamp.intensity=f.intensity*value;
       f.diffuser.emissiveIntensity=value*2.4;
     }
   }
+  let pressureTime=0;
   function updatePowerVisuals(circuits:Circuits,totalKw:number,dt:number) {
     const step=Math.max(0,dt);
-    previousFeeds=circuits;
-    lightFixtures(circuits);
+    for(const f of fixtures) {
+      const on=!f.feed || circuits[f.feed];
+      if(f.feed==='CORRIDOR_LIGHT' && f.energized!==on) puddleProbe.invalidate(time+.8);
+      f.age=on && !f.energized ? step : Math.min(1,f.age+step);
+      f.energized=on;
+      f.output=on ? strike(f.age-f.delay) : 0;
+    }
+    lightFixtures();
+    if(circuits.CTRL_CORE) fan.rotation.y=(fan.rotation.y+step*1.05)%tau;
+    cctvGlass.emissiveIntensity=circuits.CTRL_CORE ? .98 : 0;
     switches.forEach(({id,toggle,led})=>{
       const on=circuits[id];
       toggle.rotation.x=THREE.MathUtils.damp(toggle.rotation.x,on?-.61:.69,13,step);
@@ -921,6 +1517,12 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
     });
     const needleAngle=(.5-THREE.MathUtils.clamp(totalKw/36,0,1))*Math.PI*1.42;
     loadNeedle.rotation.z=THREE.MathUtils.damp(loadNeedle.rotation.z,needleAngle,11,step);
+    pressureTime+=step;
+    pressureNeedles.forEach((needle,i)=>{
+      const bar=2.1+i*.85+Math.min(8,totalKw*.22);
+      const vibration=totalKw>16 ? .042*Math.sin(pressureTime*38+i)+.019*Math.sin(pressureTime*61+i*2) : 0;
+      needle.rotation.z=(.5-bar/12)*Math.PI*1.42+vibration;
+    });
     const target=circuits.CHAMBER_LOCK?1:0;
     const oldSlide=slide;
     slide=THREE.MathUtils.damp(slide,target,4.3,step);
@@ -935,8 +1537,9 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
     }
     const archive=circuits.ARCHIVE_DECK;
     if(archive) for(const reel of reels) reel.rotation.z=(reel.rotation.z-step*2.7)%tau;
-    taskLight.intensity=archive?2.3:0;lampBulb.emissiveIntensity=archive?1.6:0;
+    taskLight.intensity=archive?5.8:0;lampBulb.emissiveIntensity=archive?2.1:0;
     ampLed.emissiveIntensity=circuits.CHAMBER_AMP?1.6:0;
+    guideLens.emissiveIntensity=circuits.CHAMBER_AMP ? .91 : .34;
     hydroLed.emissiveIntensity=circuits.AIRLOCK_HYDRO?1.3:.015;
     if(terminalOn!==circuits.CTRL_CORE) {
       terminalOn=circuits.CTRL_CORE;
@@ -945,7 +1548,7 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
       terminalScreen.emissiveIntensity=terminalOn?.95:0;
     }
   }
-  updatePowerVisuals(previousFeeds,CIRCUIT_LIST.reduce((n,s)=>n+(s.defaultOn?s.kw:0),0),2);
+  updatePowerVisuals(initialFeeds,CIRCUIT_LIST.reduce((n,s)=>n+(s.defaultOn?s.kw:0),0),2);
   let disposed=false;
   return {
     colliders,interactables,getRoomAt,updatePowerVisuals,
@@ -972,23 +1575,24 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
       if (Math.floor(oldAngle*20)!==Math.floor(swivel.rotation.y*20)) refreshShadows('CR-01');
       // The actual two-sided aperture masks the figure at glancing angles.
       // Restrict it to control-room observers so it cannot appear inside the lab.
-      figure.visible=threat.silhouetteAlpha>.01 && getRoomAt(position.x,position.z)==='CR-01';
+      const room=getRoomAt(position.x,position.z), inControlRoom=room==='CR-01';
+      figure.visible=threat.silhouetteAlpha>.01 && inControlRoom;
       shadowSkin.opacity=THREE.MathUtils.clamp(threat.silhouetteAlpha,0,1)*.64;
       film.visible=threat.glassCondensationVisible;
       breathFilm.opacity=.50+.10*Math.sin(time*.52);
       glazing.position.z=-4+(threat.level>=75?.0018*Math.sin(time*41):0);
+      if(deadTube!==threat.corridorLightDead) puddleProbe.invalidate();
       deadTube=threat.corridorLightDead;
       flicker=threat.level>=25 && Math.sin(time*23)*Math.cos(time*3.71)>.84?.25:1;
-      lightFixtures(previousFeeds);
+      lightFixtures();
       const alarm=threat.level>=75?1+.65*Math.sin(time*4.8):1;
       emergencyLens.emissiveIntensity=.93*alarm;
       for(const glow of emergencyLights) glow.intensity=3.6*alarm;
-      const fall=(time*.71)%1;
-      drip.position.y=Math.max(.013,2.38-4.9*(fall*.89)**2);
-      drip.visible=fall<.79;
-      ripple.visible=fall>=.78;
-      ripple.scale.setScalar(.1+Math.max(0,fall-.78)*7);
+      updateLeak(time);
+      driftMist(threat.level,time);
       dust.position.set(.078*Math.sin(time*.23),.073*Math.sin(time*.39),.10*Math.cos(time*.28));
+      security.update(time,threat,inControlRoom);
+      puddleProbe.update(time,room==='COR-02');
     },
     setEvidenceBoxOpened(opened) {
       if (evidenceOpen===opened) return;
@@ -998,6 +1602,8 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
     },
     setExitDoorOpenProgress(progress) {
       const t=THREE.MathUtils.clamp(progress,0,1);
+      const stage=Math.floor(t*2);
+      if(stage!==exitLightStage) { exitLightStage=stage; puddleProbe.invalidate(); }
       const angle=t*Math.PI*.50;
       exitHinge.rotation.y=angle;exitWheel.rotation.z=-t*tau*1.5;
       exitStop.minX=17-.17;exitStop.maxX=17+2.4*Math.sin(angle)+.17;
@@ -1019,6 +1625,8 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
     dispose() {
       if(disposed)return;
       disposed=true;root.removeFromParent();
+      security.dispose();
+      puddleProbe.dispose();
       for(const f of fixtures) f.lamp.shadow.dispose();
       disposeMeshResources(root);root.clear();interactables.length=colliders.length=0;items.clear();
     },

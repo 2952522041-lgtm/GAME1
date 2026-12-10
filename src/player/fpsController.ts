@@ -29,11 +29,45 @@ const RADIUS = 0.35;
 const EYE = 1.65;
 const CROUCHED_EYE = 1.05;
 const TAU = 2 * Math.PI;
+const WALK_SPEED = 2.45;
+const SPRINT_SPEED = 4.25;
+const CROUCH_SPEED = 1.12;
+const MAX_ROLL = 0.012;
+const MAX_FRAME_TIME = 0.25;
+const WHITE_ANGLE = 0.32;
+const UV_ANGLE = 0.22;
+const { clamp, damp, lerp, smoothstep } = THREE.MathUtils;
 const KEYS = new Set(['KeyW', 'KeyS', 'KeyA', 'KeyD', 'ArrowUp', 'ArrowDown',
   'ArrowLeft', 'ArrowRight', 'ShiftLeft', 'ShiftRight', 'ControlLeft', 'ControlRight', 'KeyC']);
 const CENTER = new THREE.Vector2();
 const WHITE = new THREE.Color(0xfff4e3);
-const UV = new THREE.Color(0x6433ff);
+const UV = new THREE.Color(0x6131ff);
+// The emitter sits in the right hand and crosses the sightline at inspection range.
+const BEAM_DIRECTION = new THREE.Vector3(-0.19, 0.18, -2.52).normalize();
+
+// Exact critically damped response to a constant target over dt. For a velocity
+// spring the integral is the distance traveled, including the first frame of input.
+class DampedAxis {
+  value = 0;
+  rate = 0;
+
+  reset(value = 0): void {
+    this.value = value;
+    this.rate = 0;
+  }
+
+  advance(target: number, omega: number, dt: number): number {
+    const error = this.value - target;
+    const slope = this.rate + omega * error;
+    const decay = Math.exp(-omega * dt);
+    const value = target + (error + slope * dt) * decay;
+    const rate = (this.rate - omega * slope * dt) * decay;
+    const integral = target * dt + (2 * (this.value - value) + (this.rate - rate) / omega) / omega;
+    this.value = value;
+    this.rate = rate;
+    return integral;
+  }
+}
 
 function floorSurface(x: number, z: number): MovementTelemetry['surface'] {
   const chamber = x >= -5 && x <= 5 && z >= -11 && z < -4;
@@ -43,24 +77,40 @@ function floorSurface(x: number, z: number): MovementTelemetry['surface'] {
 
 function makeCone() {
   const length = 6;
-  const geometry = new THREE.ConeGeometry(Math.tan(0.31) * length, length, 32, 1, true);
+  const geometry = new THREE.ConeGeometry(Math.tan(WHITE_ANGLE) * length, length, 32, 1, true);
   geometry.translate(0, -length / 2, 0);
   geometry.rotateX(Math.PI / 2);
   const material = new THREE.ShaderMaterial({
-    uniforms: { tint: { value: WHITE.clone() }, opacity: { value: 0 } },
+    uniforms: { tint: { value: WHITE.clone() }, opacity: { value: 0 }, time: { value: 0 } },
     vertexShader: `
       varying float along;
+      varying vec3 airPosition;
+      varying vec3 viewNormal;
+      varying vec3 toEye;
       void main() {
-        along = uv.y;
-        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
+        along = 1.0 - uv.y;
+        airPosition = (modelMatrix * vec4(position, 1.0)).xyz;
+        vec4 mv = modelViewMatrix * vec4(position, 1.0);
+        viewNormal = normalMatrix * normal;
+        toEye = -mv.xyz;
+        gl_Position = projectionMatrix * mv;
       }`,
     fragmentShader: `
       uniform vec3 tint;
       uniform float opacity;
+      uniform float time;
       varying float along;
+      varying vec3 airPosition;
+      varying vec3 viewNormal;
+      varying vec3 toEye;
       void main() {
-        float dust = smoothstep(0., .65, along) * (1. - smoothstep(.88, 1., along));
-        gl_FragColor = vec4(tint, opacity * dust);
+        float depthFade = smoothstep(0.01, 0.12, along) * (1.0 - smoothstep(0.28, 1.0, along));
+        float facing = abs(dot(normalize(viewNormal), normalize(toEye)));
+        vec3 air = airPosition * 18.0 + vec3(0.11, -0.24, 0.08) * time;
+        float motes = smoothstep(0.68, 0.98, sin(air.x + sin(air.z)) * sin(air.y + air.z * 0.37));
+        float scatter = depthFade * smoothstep(0.0, 0.16, facing) * (0.76 + 0.24 * motes);
+        gl_FragColor = vec4(tint, opacity * scatter);
+        #include <tonemapping_fragment>
         #include <colorspace_fragment>
       }`,
     side: THREE.DoubleSide, blending: THREE.AdditiveBlending, transparent: true, depthWrite: false
@@ -75,21 +125,36 @@ export class FpsController {
   battery = 100;
 
   private readonly keys = new Set<string>();
+  private dragPoint?: { x: number; y: number };
   private enabled = true;
   private disposed = false;
   private yaw = 0;
   private pitch = 0;
   private aimYaw = 0;
   private aimPitch = 0;
+  private x = 0;
+  private z = 0;
   private eye = EYE;
+  private readonly velocityX = new DampedAxis();
+  private readonly velocityZ = new DampedAxis();
+  private readonly contactNormal = new THREE.Vector2();
   private stride = 0;
-  private clock = 0;
   private bobAmount = 0;
+  private roll = 0;
+  private breathPhase = 0;
+  private breathHz = 0.24;
+  private readonly wristYaw = new DampedAxis();
+  private readonly wristPitch = new DampedAxis();
+  private readonly wristOffset = new THREE.Euler(0, 0, 0, 'YXZ');
+  private whitePower = 0;
+  private uvPower = 0;
+  private readonly leak?: THREE.Vector3;
+  private moisture = 0;
   private flickerIn = 0;
-  private flickerLeft = 0;
+  private flickerDrop = 0;
   private readonly lamp = new THREE.Group();
-  private readonly spot = new THREE.SpotLight(WHITE, 0, 23, 0.34, 0.78, 2);
-  private readonly fill = new THREE.PointLight(WHITE, 0, 3, 2);
+  private readonly spot = new THREE.SpotLight(WHITE, 0, 23, WHITE_ANGLE, 0.30, 2);
+  private readonly fill = new THREE.SpotLight(WHITE, 0, 8, 0.68, 0.96, 2);
   private readonly cone = makeCone();
   private readonly offset = new THREE.Vector3();
   private readonly orientation = new THREE.Quaternion();
@@ -102,26 +167,47 @@ export class FpsController {
 
   constructor(private readonly camera: THREE.PerspectiveCamera, private readonly element: HTMLElement,
     scene: THREE.Scene, private readonly colliders: readonly ColliderBoxLike[]) {
+    this.leak = scene.getObjectByName('Falling condensation')?.getWorldPosition(new THREE.Vector3());
     this.spot.castShadow = true;
     this.spot.shadow.mapSize.set(1024, 1024);
     this.spot.shadow.bias = -0.00018;
     this.spot.shadow.normalBias = 0.018;
     this.spot.shadow.camera.near = 0.12;
-    this.spot.target.position.z = -1;
-    this.fill.position.set(0, 0.03, 0.1);
+    this.spot.position.set(0, 0, 0);
+    this.fill.position.set(0, 0, 0);
+    this.spot.target.position.copy(BEAM_DIRECTION);
+    this.fill.target = this.spot.target;
+    this.cone.quaternion.setFromUnitVectors(new THREE.Vector3(0, 0, -1), BEAM_DIRECTION);
     this.lamp.add(this.spot, this.spot.target, this.fill, this.cone);
     scene.add(this.lamp);
     this.setPose([0, EYE, 2.2], 0, 0);
 
     const doc = element.ownerDocument;
     const options = { signal: this.listeners.signal };
+    element.addEventListener('mousedown', e => {
+      if (this.enabled && e.button === 0 && !this.isLocked()) {
+        this.dragPoint = { x: e.clientX, y: e.clientY };
+      }
+    }, options);
+    doc.addEventListener('mouseup', e => {
+      if (e.button === 0) this.dragPoint = undefined;
+    }, options);
     doc.addEventListener('mousemove', e => {
-      if (!this.enabled || !this.isLocked()) return;
-      this.aimYaw -= e.movementX * this.sensitivity;
-      this.aimPitch = THREE.MathUtils.clamp(this.aimPitch - e.movementY * this.sensitivity, -1.38, 1.38);
+      if (!this.enabled) return;
+      let dx = e.movementX, dy = e.movementY;
+      if (!this.isLocked()) {
+        if (!(e.buttons & 1)) this.dragPoint = undefined;
+        if (!this.dragPoint) return;
+        dx = e.clientX - this.dragPoint.x;
+        dy = e.clientY - this.dragPoint.y;
+        this.dragPoint.x = e.clientX;
+        this.dragPoint.y = e.clientY;
+      }
+      this.aimYaw -= dx * this.sensitivity;
+      this.aimPitch = clamp(this.aimPitch - dy * this.sensitivity, -1.38, 1.38);
     }, options);
     doc.addEventListener('keydown', e => {
-      if (!this.enabled || !this.isLocked() || e.defaultPrevented) return;
+      if (!this.enabled || e.defaultPrevented) return;
       if (e.code === 'KeyF' || e.code === 'KeyU') {
         e.preventDefault();
         if (!e.repeat) {
@@ -137,6 +223,7 @@ export class FpsController {
     doc.addEventListener('keyup', e => this.keys.delete(e.code), options);
     doc.addEventListener('pointerlockchange', () => {
       if (!this.isLocked()) this.clearInput();
+      else this.dragPoint = undefined;
     }, options);
     doc.defaultView?.addEventListener('blur', () => this.clearInput(), options);
   }
@@ -154,7 +241,10 @@ export class FpsController {
   isLocked(): boolean { return this.element.ownerDocument.pointerLockElement === this.element; }
 
   private clearInput(): void {
+    this.dragPoint = undefined;
     this.keys.clear();
+    this.velocityX.reset();
+    this.velocityZ.reset();
     this.aimYaw = this.yaw;
     this.aimPitch = this.pitch;
   }
@@ -173,104 +263,302 @@ export class FpsController {
   }
 
   setPose(pos: [number, number, number], yaw: number, pitch: number): void {
-    this.eye = THREE.MathUtils.clamp(pos[1], CROUCHED_EYE, EYE);
-    this.camera.position.set(pos[0], this.eye, pos[2]);
-    this.yaw = this.aimYaw = yaw;
-    this.pitch = this.aimPitch = THREE.MathUtils.clamp(pitch, -1.38, 1.38);
+    this.x = pos[0];
+    this.z = pos[2];
+    this.eye = clamp(pos[1], CROUCHED_EYE, EYE);
+    this.camera.position.set(this.x, this.eye, this.z);
+    this.yaw = yaw;
+    this.pitch = clamp(pitch, -1.38, 1.38);
     this.camera.rotation.set(this.pitch, yaw, 0, 'YXZ');
-    this.stride = this.bobAmount = 0;
-    this.keys.clear();
-    this.updateLight(0, 0, true);
+    this.clearInput();
+    this.wristYaw.reset(this.yaw);
+    this.wristPitch.reset(this.pitch);
+    this.stride = this.bobAmount = this.roll = this.breathPhase = 0;
+    this.breathHz = 0.24;
+    this.moisture = this.roomDampness();
+    this.updateLight(0, 0);
   }
 
   getPose(): { pos: [number, number, number]; yaw: number; pitch: number } {
-    return { pos: [this.camera.position.x, this.eye, this.camera.position.z], yaw: this.yaw, pitch: this.pitch };
+    return { pos: [this.x, this.eye, this.z], yaw: this.yaw, pitch: this.pitch };
   }
 
-  // The circular cross-section at the fixed transverse coordinate gives the
-  // exact stopping point on either a flat face or a rounded Minkowski corner.
-  private slide(start: number, across: number, delta: number, alongX: boolean): number {
-    let end = start + delta;
-    for (const box of this.colliders) {
-      if (!box.active) continue;
-      const gap = Math.max(0, (alongX ? box.minZ : box.minX) - across,
-        across - (alongX ? box.maxZ : box.maxX));
-      if (gap >= RADIUS) continue;
-      const margin = Math.sqrt(RADIUS * RADIUS - gap * gap);
-      const low = (alongX ? box.minX : box.minZ) - margin;
-      const high = (alongX ? box.maxX : box.maxZ) + margin;
-      if (delta > 0 && start <= low + 1e-8) end = Math.min(end, low);
-      if (delta < 0 && start >= high - 1e-8) end = Math.max(end, high);
+  private clipVelocity(nx: number, nz: number): void {
+    const vx = this.velocityX, vz = this.velocityZ;
+    const inward = Math.min(0, vx.value * nx + vz.value * nz);
+    const loading = Math.min(0, vx.rate * nx + vz.rate * nz);
+    vx.value -= inward * nx;
+    vz.value -= inward * nz;
+    vx.rate -= loading * nx;
+    vz.rate -= loading * nz;
+  }
+
+  // A closing leaf can squeeze the body between two opposing faces. Walk the
+  // union of their circular cross-sections to find a clear exit on this axis.
+  private clearanceAlong(start: number, across: number, alongX: boolean): number {
+    let low = start, high = start;
+    for (let pass = 0; pass <= this.colliders.length; pass++) {
+      const previousLow = low, previousHigh = high;
+      for (const box of this.colliders) {
+        if (!box.active) continue;
+        const gap = Math.max(0, (alongX ? box.minZ : box.minX) - across,
+          across - (alongX ? box.maxZ : box.maxX));
+        if (gap >= RADIUS) continue;
+        const margin = Math.sqrt(RADIUS * RADIUS - gap * gap);
+        const lo = (alongX ? box.minX : box.minZ) - margin;
+        const hi = (alongX ? box.maxX : box.maxZ) + margin;
+        if (lo < low && low < hi) low = lo;
+        if (lo < high && high < hi) high = hi;
+      }
+      if (low === previousLow && high === previousHigh) break;
     }
-    return end;
+    return start - low < high - start ? low - start : high - start;
+  }
+
+  private depenetrate(): void {
+    const startX = this.x, startZ = this.z;
+    for (let pass = 0; pass <= 8; pass++) {
+      let clear = true;
+      for (const box of this.colliders) {
+        if (!box.active) continue;
+        let nx = this.x - clamp(this.x, box.minX, box.maxX);
+        let nz = this.z - clamp(this.z, box.minZ, box.maxZ);
+        const squared = nx * nx + nz * nz;
+        if (squared >= (RADIUS - 1e-9) ** 2) continue;
+        clear = false;
+        if (pass === 8) {
+          const dx = this.clearanceAlong(startX, startZ, true);
+          const dz = this.clearanceAlong(startZ, startX, false);
+          const alongX = Math.abs(dx) < Math.abs(dz);
+          this.x = startX + (alongX ? dx : 0);
+          this.z = startZ + (alongX ? 0 : dz);
+          this.velocityX.reset();
+          this.velocityZ.reset();
+          return;
+        }
+        let depth: number;
+        if (squared > 0) {
+          const distance = Math.sqrt(squared);
+          nx /= distance;
+          nz /= distance;
+          depth = RADIUS - distance;
+        } else {
+          // A restored pose or moving door may put the center inside the AABB.
+          const left = this.x - box.minX, right = box.maxX - this.x;
+          const front = this.z - box.minZ, back = box.maxZ - this.z;
+          const nearest = Math.min(left, right, front, back);
+          if (nearest === left || nearest === right) nx = nearest === left ? -1 : 1;
+          else nz = nearest === front ? -1 : 1;
+          depth = RADIUS + nearest;
+        }
+        this.x += nx * depth;
+        this.z += nz * depth;
+        this.clipVelocity(nx, nz);
+      }
+      if (clear) return;
+    }
+  }
+
+  // Sweep against the radius-expanded box. Entry in a corner square needs the
+  // ray/circle time of impact so the boot can slide around the actual jamb.
+  private sweep(dx: number, dz: number): number {
+    const x = this.x, z = this.z;
+    const minX = Math.min(x, x + dx) - RADIUS, maxX = Math.max(x, x + dx) + RADIUS;
+    const minZ = Math.min(z, z + dz) - RADIUS, maxZ = Math.max(z, z + dz) + RADIUS;
+    const lengthSq = dx * dx + dz * dz;
+    let first = 1;
+    for (const box of this.colliders) {
+      if (!box.active || box.minX > maxX || box.maxX < minX || box.minZ > maxZ || box.maxZ < minZ) continue;
+      const tx = dx === 0 ? -Infinity : ((dx > 0 ? box.minX - RADIUS : box.maxX + RADIUS) - x) / dx;
+      const tz = dz === 0 ? -Infinity : ((dz > 0 ? box.minZ - RADIUS : box.maxZ + RADIUS) - z) / dz;
+      let t = Math.max(0, tx, tz);
+      if (t >= first) continue;
+      const ex = x + dx * t, ez = z + dz * t;
+      const cx = clamp(ex, box.minX, box.maxX), cz = clamp(ez, box.minZ, box.maxZ);
+      let nx = ex - cx, nz = ez - cz;
+      if (nx !== 0 && nz !== 0) {
+        const ox = x - cx, oz = z - cz;
+        const dot = ox * dx + oz * dz;
+        const c = ox * ox + oz * oz - RADIUS * RADIUS;
+        const discriminant = dot * dot - lengthSq * c;
+        if (dot >= 0 || discriminant <= 0) continue;
+        t = Math.max(0, c / (-dot + Math.sqrt(discriminant)));
+        if (t >= first) continue;
+        nx = ox + dx * t;
+        nz = oz + dz * t;
+      }
+      if (nx * dx + nz * dz >= -1e-12) continue;
+      first = t;
+      this.contactNormal.set(nx, nz).normalize();
+    }
+    return first;
+  }
+
+  private move(dx: number, dz: number): number {
+    let distance = 0;
+    for (let pass = 0; pass < 4 && dx * dx + dz * dz > 1e-18; pass++) {
+      const time = this.sweep(dx, dz);
+      this.x += dx * time;
+      this.z += dz * time;
+      distance += Math.hypot(dx, dz) * time;
+      if (time === 1) break;
+      const { x: nx, y: nz } = this.contactNormal;
+      const inward = dx * nx + dz * nz;
+      dx = (dx - nx * inward) * (1 - time);
+      dz = (dz - nz * inward) * (1 - time);
+      this.clipVelocity(nx, nz);
+    }
+    return distance;
+  }
+
+  private advanceMotion(forward: number, right: number, crouch: boolean, dt: number): number {
+    this.yaw = damp(this.yaw, this.aimYaw, 32, dt);
+    this.pitch = damp(this.pitch, this.aimPitch, 32, dt);
+    this.wristYaw.advance(this.yaw, 76, dt);
+    this.wristPitch.advance(this.pitch, 76, dt);
+    const cos = Math.cos(this.yaw), sin = Math.sin(this.yaw);
+    const driving = forward !== 0 || right !== 0;
+    const speed = Math.hypot(this.velocityX.value, this.velocityZ.value);
+    const braking = lerp(44, 28, smoothstep(speed, WALK_SPEED, SPRINT_SPEED));
+    const omega = driving ? (crouch ? 19 : 30) : braking;
+    const dx = this.velocityX.advance(cos * right - sin * forward, omega, dt);
+    const dz = this.velocityZ.advance(-sin * right - cos * forward, omega, dt);
+    if (!driving && Math.hypot(this.velocityX.value, this.velocityZ.value) < 0.012) {
+      this.velocityX.reset();
+      this.velocityZ.reset();
+    }
+    return this.move(dx, dz);
+  }
+
+  private updateCamera(dt: number, threat: number, crouch: boolean, distance: number, sideSpeed: number): boolean {
+    const speed = dt > 0 ? distance / dt : 0;
+    this.eye = damp(this.eye, crouch ? CROUCHED_EYE : EYE, 10, dt);
+    const standing = (this.eye - CROUCHED_EYE) / (EYE - CROUCHED_EYE);
+    const running = smoothstep(speed, WALK_SPEED, SPRINT_SPEED);
+    const stepLength = lerp(0.68, 1.16, standing) + 0.29 * running;
+    const phase = this.stride + Math.PI * distance / stepLength;
+    // Two vertical troughs per figure eight, at 3π/4 and 7π/4.
+    const stepped = Math.floor(phase / Math.PI + 0.25) > Math.floor(this.stride / Math.PI + 0.25);
+    this.stride = phase % TAU;
+    const weight = smoothstep(speed, 0.025, lerp(CROUCH_SPEED, WALK_SPEED, standing));
+    const amplitude = lerp(0.009, 0.021, standing) + 0.013 * running;
+    this.bobAmount = damp(this.bobAmount, amplitude * weight, 16, dt);
+    this.roll = damp(this.roll, -MAX_ROLL * clamp(sideSpeed / WALK_SPEED, -1, 1), 12, dt);
+
+    this.breathHz = damp(this.breathHz, 0.24 + 0.12 * smoothstep(threat, 55, 100), 2, dt);
+    this.breathPhase = (this.breathPhase + TAU * this.breathHz * dt) % TAU;
+    const breath = Math.sin(this.breathPhase) * (1 - smoothstep(this.bobAmount, 0.001, 0.009));
+    const side = Math.sin(this.stride) * this.bobAmount * 0.52 + breath * 0.0013;
+    const lift = Math.sin(2 * this.stride) * this.bobAmount + breath * 0.003;
+    const dx = Math.cos(this.yaw) * side, dz = -Math.sin(this.yaw) * side;
+    // Keep the eye inside the same clearance when a step leans into a jamb.
+    const clearance = this.sweep(dx, dz);
+    this.camera.position.set(this.x + dx * clearance, this.eye + lift, this.z + dz * clearance);
+    this.camera.rotation.set(this.pitch + breath * 0.0012, this.yaw, this.roll, 'YXZ');
+    return stepped;
   }
 
   /** Advances input, camera and light. Telemetry vectors are reused until the next update. */
   update(dt: number, threatLevel = 0): MovementTelemetry {
     const elapsed = this.enabled && Number.isFinite(dt) ? Math.max(0, dt) : 0;
-    const step = Math.min(elapsed, 0.1);
-    const smooth = 1 - Math.exp(-32 * step);
-    this.yaw += (this.aimYaw - this.yaw) * smooth;
-    this.pitch += (this.aimPitch - this.pitch) * smooth;
-
+    const step = Math.min(elapsed, MAX_FRAME_TIME);
+    const threat = Number.isFinite(threatLevel) ? clamp(threatLevel, 0, 100) : 0;
     const keys = this.keys;
     const crouch = keys.has('KeyC') || keys.has('ControlLeft') || keys.has('ControlRight');
     const sprint = !crouch && (keys.has('ShiftLeft') || keys.has('ShiftRight'));
     const ahead = Number(keys.has('KeyW') || keys.has('ArrowUp')) - Number(keys.has('KeyS') || keys.has('ArrowDown'));
     const side = Number(keys.has('KeyD') || keys.has('ArrowRight')) - Number(keys.has('KeyA') || keys.has('ArrowLeft'));
-    const travel = (crouch ? 1.12 : sprint ? 4.25 : 2.45) * step / Math.max(1, Math.hypot(ahead, side));
-    const cos = Math.cos(this.yaw), sin = Math.sin(this.yaw);
-    const p = this.camera.position;
-    const x = this.slide(p.x, p.z, (cos * side - sin * ahead) * travel, true);
-    const z = this.slide(p.z, x, (-sin * side - cos * ahead) * travel, false);
-    const distance = Math.hypot(x - p.x, z - p.z);
-    const moving = distance > 1e-5;
-    const previous = this.stride;
-    this.stride += TAU * distance / (crouch ? 0.68 : sprint ? 1.45 : 1.16);
-    // sin(stride) bottoms out at 3π/2, once per footfall.
-    const stepped = Math.floor((this.stride + Math.PI / 2) / TAU) > Math.floor((previous + Math.PI / 2) / TAU);
-    this.clock += step;
-    this.eye = THREE.MathUtils.damp(this.eye, crouch ? CROUCHED_EYE : EYE, 10, step);
-    this.bobAmount = THREE.MathUtils.damp(this.bobAmount, moving ? (crouch ? 0.012 : sprint ? 0.049 : 0.031) : 0, 14, step);
-    const bob = Math.sin(this.stride) * this.bobAmount;
-    p.set(x, this.eye + bob + 0.002 * Math.sin(this.clock * 1.6), z);
-    const roll = Math.cos(this.stride / 2) * this.bobAmount * 0.22 + 0.0018 * Math.sin(this.clock * 1.07);
-    this.camera.rotation.set(this.pitch, this.yaw, roll, 'YXZ');
-    this.updateLight(elapsed, threatLevel);
+    const pace = (crouch ? CROUCH_SPEED : sprint ? SPRINT_SPEED : WALK_SPEED) / Math.max(1, Math.hypot(ahead, side));
+    if (this.enabled) this.depenetrate();
+    const startX = this.x, startZ = this.z;
+    let distance = 0;
+    const ticks = Math.ceil(step * 60);
+    for (let i = 0; i < ticks; i++) distance += this.advanceMotion(ahead * pace, side * pace, crouch, step / ticks);
+    const moving = distance > 0.01 * step;
+    const lateral = (this.x - startX) * Math.cos(this.yaw) - (this.z - startZ) * Math.sin(this.yaw);
+    const stepped = this.updateCamera(step, threat, crouch, distance, step > 0 ? lateral / step : 0);
+    this.updateLight(elapsed, threat);
     const state = this.telemetry;
     state.isMoving = moving;
     state.isCrouching = crouch;
     state.isSprinting = moving && sprint;
     state.stepped = stepped;
-    state.surface = floorSurface(x, z);
+    state.surface = floorSurface(this.x, this.z);
     this.camera.getWorldPosition(state.position);
     this.camera.getWorldDirection(state.forward);
     return state;
   }
 
-  private updateLight(dt: number, threat: number, snap = false): void {
+  private ballastGain(dt: number, threat: number): number {
+    const stress = Math.max(clamp((15 - this.battery) / 15, 0, 1), clamp((threat - 70) / 30, 0, 1));
+    this.flickerDrop *= Math.exp(-38 * dt);
+    if (stress === 0) {
+      this.flickerIn = 0;
+    } else if (dt > 0 && (this.flickerIn -= dt) <= 0) {
+      this.flickerDrop = (0.08 + 0.51 * stress) * (0.55 + 0.45 * Math.random());
+      // Occasionally the contact bounces a second time before it settles.
+      this.flickerIn = Math.random() < 0.16 ? 0.06 + Math.random() * 0.06
+        : (0.65 + Math.random() * 2.5) * (1 - 0.55 * stress);
+    }
+    return 1 - this.flickerDrop;
+  }
+
+  private roomDampness(): number {
+    const leak = this.leak ? 1 - smoothstep(Math.hypot(this.x - this.leak.x, this.z - this.leak.z), 0.7, 4.2) : 0;
+    const coolingBay = this.x >= 5 && this.x <= 13 && this.z >= 2.2 && this.z <= 9.2;
+    return Math.max(leak, coolingBay ? 0.65 : 0.12);
+  }
+
+  private updateLight(elapsed: number, threat: number): void {
+    const dt = Math.min(elapsed, MAX_FRAME_TIME);
     this.camera.getWorldQuaternion(this.orientation);
     this.camera.getWorldPosition(this.lamp.position);
     this.offset.set(0.19, -0.18, -0.13).applyQuaternion(this.orientation);
     this.lamp.position.add(this.offset);
-    this.lamp.quaternion.slerp(this.orientation, snap ? 1 : 1 - Math.exp(-9 * dt));
+    const yawLag = clamp(this.wristYaw.value - this.yaw, -0.09, 0.09) * Math.cos(this.pitch);
+    const pitchLag = clamp(this.wristPitch.value - this.pitch, -0.07, 0.07);
+    this.wristOffset.set(pitchLag, yawLag, 0);
+    this.lamp.quaternion.copy(this.orientation);
+    this.lamp.quaternion.multiply(this.orientation.setFromEuler(this.wristOffset));
+
     const mode = this.flashlightMode;
-    this.battery = THREE.MathUtils.clamp(this.battery + dt * (mode === 'off' ? 0.14 : mode === 'uv' ? -0.48 : -0.29), 0, 100);
-    this.lamp.visible = mode !== 'off' && this.battery > 0;
-    if (!this.lamp.visible) return;
-    this.flickerLeft = Math.max(0, this.flickerLeft - dt);
-    if (threat > 68 && (this.flickerIn -= dt) <= 0) {
-      this.flickerLeft = 0.025 + Math.random() * 0.06;
-      this.flickerIn = (0.6 + Math.random() * 2.8) * (1 - (threat - 68) / 65);
+    this.battery = clamp(this.battery + elapsed * (mode === 'off' ? 0.14 : mode === 'uv' ? -0.48 : -0.29), 0, 100);
+    const white = Number(mode === 'white' && this.battery > 0);
+    const uv = Number(mode === 'uv' && this.battery > 0);
+    // Disabled controllers can hand off to a cutscene with no further updates.
+    if (!this.enabled || this.battery === 0) {
+      this.whitePower = white;
+      this.uvPower = uv;
+    } else {
+      this.whitePower = damp(this.whitePower, white, white ? 26 : 50, dt);
+      this.uvPower = damp(this.uvPower, uv, uv ? 19 : 50, dt);
     }
-    const intensity = (threat > 68 && this.flickerLeft > 0 ? 0.32 : 1) * Math.min(1, this.battery / 6);
-    const color = mode === 'uv' ? UV : WHITE;
-    this.spot.color.copy(color);
-    this.fill.color.copy(color);
-    this.spot.intensity = (mode === 'uv' ? 26 : 56) * intensity;
-    this.fill.intensity = (mode === 'uv' ? 0.27 : 0.6) * intensity;
-    this.cone.material.uniforms.tint.value.copy(color);
-    this.cone.material.uniforms.opacity.value = 0.026 * intensity;
+    const power = this.whitePower + this.uvPower;
+    this.lamp.visible = power > 0.001;
+    const uniforms = this.cone.material.uniforms;
+    if (!this.lamp.visible) {
+      this.spot.intensity = this.fill.intensity = uniforms.opacity.value = 0;
+      this.flickerIn = this.flickerDrop = 0;
+      return;
+    }
+    const mix = this.uvPower / power;
+    const gain = this.ballastGain(dt, threat) * Math.min(1, this.battery / 6);
+    this.spot.color.lerpColors(WHITE, UV, mix);
+    this.fill.color.copy(this.spot.color);
+    this.spot.angle = lerp(WHITE_ANGLE, UV_ANGLE, mix);
+    this.spot.distance = lerp(23, 15, mix);
+    this.fill.angle = lerp(0.68, 0.49, mix);
+    this.spot.intensity = gain * (56 * this.whitePower + 26 * this.uvPower);
+    this.fill.intensity = gain * (5.0 * this.whitePower + 1.2 * this.uvPower);
+
+    this.moisture = damp(this.moisture, this.roomDampness(), 3, dt);
+    const level = 1 - Math.abs(this.offset.copy(BEAM_DIRECTION).applyQuaternion(this.lamp.quaternion).y);
+    const width = Math.tan(this.spot.angle) / Math.tan(WHITE_ANGLE);
+    this.cone.scale.set(width, width, 1);
+    uniforms.tint.value.copy(this.spot.color);
+    uniforms.time.value += dt;
+    uniforms.opacity.value = gain * (this.whitePower + 0.7 * this.uvPower)
+      * (0.014 + 0.018 * this.moisture) * (0.65 + 0.35 * level);
   }
 
   getTargetedInteractable(interactables: THREE.Object3D[], maxDist = 2.65): TargetedInteractable | null {
