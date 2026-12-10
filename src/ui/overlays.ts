@@ -1305,6 +1305,29 @@ export class OverlayManager {
 
       const left = el('div', 'case-pane');
       left.append(el('div', 'case-pane-title', `已收集物证 (${state.discoveredEvidence.length}/${TOTAL_EVIDENCE})`));
+
+      // Room-by-room completion tracker for full-collection clarity (zero spoilers)
+      const roomOrder: RoomId[] = ['CR-01', 'COR-02', 'PWR-03', 'DOR-04', 'ARC-05', 'ISO-06', 'DUCT-07'];
+      const roomGrid = el('div', 'room-progress-grid');
+      const allCards = Object.values(EVIDENCE_CATALOG);
+      for (const rId of roomOrder) {
+        const roomCards = allCards.filter((c) => c.roomId === rId);
+        const foundCount = roomCards.filter((c) => state.discoveredEvidence.includes(c.id)).length;
+        const done = foundCount >= roomCards.length;
+        const chip = el('span', `room-chip${done ? ' is-complete' : ' is-missing'}`, `${done ? '✓ ' : ''}${rId} ${foundCount}/${roomCards.length}`);
+        chip.title = `${ROOM_TITLES[rId]}：已收集 ${foundCount}/${roomCards.length} 条物证`;
+        roomGrid.append(chip);
+      }
+      left.append(roomGrid);
+
+      const usedInSolved = new Set<EvidenceId>();
+      for (const c of CONTRADICTIONS) {
+        if (!state.solvedContradictions.includes(c.id)) continue;
+        usedInSolved.add(c.evidenceA);
+        usedInSolved.add(c.evidenceB);
+        if (c.alternateEvidenceB) usedInSolved.add(c.alternateEvidenceB);
+      }
+
       if (state.discoveredEvidence.length === 0) {
         left.append(el('p', 'hud-meta', '尚未收集物证。先环顾总控室桌面与走廊地面，按 E 检视可疑物品。'));
       }
@@ -1315,7 +1338,15 @@ export class OverlayManager {
         const isB = this.pickB === id;
         const card = el('div', `evidence-card${isA ? ' is-picked-a' : isB ? ' is-picked-b' : ''}`);
         const head = el('div', 'evidence-card-head');
-        head.append(el('span', '', entry.title), el('span', 'evidence-tag', entry.category));
+        const tags = el('div');
+        tags.style.display = 'flex';
+        tags.style.gap = '4px';
+        tags.style.flexShrink = '0';
+        if (usedInSolved.has(id)) {
+          tags.append(el('span', 'evidence-tag is-used', '已印证'));
+        }
+        tags.append(el('span', 'evidence-tag', `${entry.roomId} · ${entry.category}`));
+        head.append(el('span', '', entry.title), tags);
         card.append(head, el('div', 'evidence-card-desc', entry.detail));
 
         const row = el('div');
@@ -1397,10 +1428,49 @@ export class OverlayManager {
       center.append(linker, linkActions);
 
       for (const c of CONTRADICTIONS) {
-        if (!state.solvedContradictions.includes(c.id)) continue;
-        const box = el('div', 'contradiction-solved');
-        box.append(el('h4', '', `✓ ${c.title}`), el('p', '', c.conclusion));
-        center.append(box);
+        const solved = state.solvedContradictions.includes(c.id);
+        const hasA = state.discoveredEvidence.includes(c.evidenceA);
+        const bCandidates: EvidenceId[] = [c.evidenceB, ...(c.alternateEvidenceB ? [c.alternateEvidenceB] : [])];
+        const ownedB = bCandidates.find((id) => state.discoveredEvidence.includes(id));
+        if (solved) {
+          const box = el('div', 'contradiction-solved');
+          const proofB = ownedB ?? c.evidenceB;
+          box.append(
+            el('h4', '', `✓ ${c.title}`),
+            el('p', '', c.conclusion),
+            el('div', 'contradiction-proof', `关联佐证：${EVIDENCE_CATALOG[c.evidenceA].title} × ${EVIDENCE_CATALOG[proofB].title}`),
+          );
+          center.append(box);
+        } else {
+          const box = el('div', 'contradiction-pending');
+          const ownedCount = Number(hasA) + Number(Boolean(ownedB));
+          const missingRooms = new Set<RoomId>();
+          if (!hasA) missingRooms.add(EVIDENCE_CATALOG[c.evidenceA].roomId);
+          if (!ownedB) {
+            for (const bid of bCandidates) missingRooms.add(EVIDENCE_CATALOG[bid].roomId);
+          }
+          const ownedTitle = hasA
+            ? EVIDENCE_CATALOG[c.evidenceA].title
+            : ownedB
+              ? EVIDENCE_CATALOG[ownedB].title
+              : null;
+          box.append(el('h4', '', `? 未查明疑点：${c.title}`));
+          if (ownedCount === 2) {
+            box.append(el('p', '', '两条关联物证均已收齐，点击左侧卡片选入槽位即可戳穿。'));
+          } else {
+            box.append(
+              el(
+                'p',
+                '',
+                ownedTitle
+                  ? `已掌握 1/2 条线索：已持有「${ownedTitle}」，还缺另 1 条对照物证。`
+                  : '已掌握 0/2 条线索：尚未收齐这对相互矛盾的物证。',
+              ),
+              el('div', 'contradiction-missing', `缺失线索所在区域：${[...missingRooms].join(' / ')}`),
+            );
+          }
+          center.append(box);
+        }
       }
 
       const right = el('div', 'case-pane');

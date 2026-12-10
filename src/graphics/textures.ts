@@ -744,12 +744,21 @@ function layout(kind: EvidencePrintOptions['kind']) {
   if (kind==='strip_chart'||kind==='blueprint') return [1024,716];
   return [768,1024];
 }
+const NO_LINE_START = /^[。，！？；：、”’）】》]/u;
 function wrap(g: Ink, lines: string[], width: number) {
   const rows: string[]=[];
   for (const line of lines) for (const paragraph of line.split(/\r?\n/)) {
     let row='';
     for (const token of paragraph.match(/[\x21-\x7e]+|\s+|[^\x00-\x7f]/gu) ?? []) {
-      if (row && g.measureText(row+token).width > width) { rows.push(row.trimEnd()); row=''; }
+      if (row && g.measureText(row+token).width > width) {
+        if (NO_LINE_START.test(token) && row.length > 1) {
+          const carry = row.slice(-1);
+          rows.push(row.slice(0, -1).trimEnd());
+          row = carry + token;
+          continue;
+        }
+        rows.push(row.trimEnd()); row='';
+      }
       if (!row && !token.trim()) continue;
       if (token.length>1 && g.measureText(token).width>width) {
         for (const glyph of token) {
@@ -832,6 +841,18 @@ function paperStock(g: Ink, w: number, h: number, blue: boolean, back: boolean, 
     softSpot(g,sx+dx,sy+2,6,4,'#92512676',-.15);
     ellipse(g,sx+dx,sy,2.2,1.05,'#554b38',-.3);
     stroke(g,[[sx+dx-1,sy+1.6],[sx+dx+1.5,sy+.9]],'#f4e4bb91',.85);
+  }
+  // Damp underground bunker aging along all four paper borders (eliminates flat digital rectangle edges)
+  if (!blue) {
+    const edgeVig=g.createRadialGradient(w*.5,h*.48,Math.min(w,h)*.32,w*.5,h*.5,Math.hypot(w,h)*.58);
+    edgeVig.addColorStop(0,'rgba(82,63,36,0)');
+    edgeVig.addColorStop(.72,'rgba(78,59,34,.08)');
+    edgeVig.addColorStop(1,'rgba(56,41,24,.30)');
+    g.fillStyle=edgeVig; g.fillRect(0,0,w,h);
+    for (let i=0; i<14; i++) {
+      const horiz=r()>.5, px=horiz?r()*w:(r()>.5?r()*36:w-r()*36), py=horiz?(r()>.5?r()*36:h-r()*36):r()*h;
+      softSpot(g,px,py,22+r()*58,14+r()*36,'rgba(76,56,32,.14)');
+    }
   }
   g.restore();
 }
@@ -1281,7 +1302,7 @@ export function disposeMeshResources(root:THREE.Object3D) {
 }
 
 type ArtifactSide = 'front' | 'back';
-const scriptFont = '"KaiTi", "STKaiti", "AR PL UKai CN", "Noto Serif CJK SC", serif';
+const scriptFont = '"STXingkai", "FZShuti", "Kaiti SC", "KaiTi", "STKaiti", "AR PL UKai CN", "Noto Serif CJK SC", serif';
 const songFont = '"SimSun", "Songti SC", "Noto Serif CJK SC", serif';
 
 // Partial friction ridges register where a finger pad carried pressure. The gaps and
@@ -1589,19 +1610,48 @@ export function createCctvFeedTexture(camCode: string, roomName: string, hasFigu
 
 function handwriting(g: Ink, lines: string[], x: number, y: number, w: number, h: number,
                      maxSize: number, color: string, r: Random, hurried=false) {
-  const {rows,size,leading}=fitText(g,lines,w-6,h,maxSize,scriptFont);
+  const {rows,size,leading}=fitText(g,lines,w-14,h,maxSize,scriptFont);
+  g.save();
   g.fillStyle=color;
+  g.shadowColor=color;
+  g.shadowBlur=hurried ? 1.4 : .85;
   rows.forEach((row,i)=>{
-    let pen=x+2;
-    const slope=(r()-.5)*(hurried?.045:.012);
+    // Real handwritten lines never align to an identical pixel left-margin or uniform slope
+    let pen=x+2+(r()-.35)*(hurried ? 26 : 11);
+    const slope=(r()-.5)*(hurried?.058:.016);
+    const lineStart=pen;
+    const baseY=y+size+i*leading+(r()-.5)*(hurried?8:3);
     for (const glyph of row) {
       const advance=g.measureText(glyph).width;
-      g.save(); g.translate(pen,y+size+i*leading+(pen-x-w/2)*slope+(r()-.5)*size*(hurried?.12:.042));
-      g.rotate((r()-.5)*(hurried?.17:.051)); g.globalAlpha*=.84+r()*.16;
-      g.fillText(glyph,0,0); g.restore();
-      pen+=advance;
+      const sx=.92+r()*(hurried?.18:.10), sy=.90+r()*(hurried?.20:.11);
+      const skew=hurried ? -.17+(r()-.5)*.09 : -.09+(r()-.5)*.04;
+      const gy=baseY+(pen-x-w/2)*slope+(r()-.5)*size*(hurried?.15:.05);
+      g.save();
+      g.translate(pen,gy);
+      g.rotate((r()-.5)*(hurried?.20:.065));
+      g.transform(sx, (r()-.5)*(hurried?.06:.02), skew, sy, 0, 0);
+      g.globalAlpha=.72+r()*.26;
+      g.fillText(glyph,0,0);
+      // Subtle ballpoint/graphite double-pressure overstrike on hurried writing
+      if (hurried && r()<.32) {
+        g.globalAlpha=.28;
+        g.fillText(glyph,.7,-.5);
+      }
+      g.restore();
+      pen+=advance*(sx*(hurried?.94+r()*.11:.97+r()*.05));
+    }
+    // Frantic hand-scratched underline on key warnings in hurried notes
+    if (hurried && (i===0 || i===rows.length-1) && pen-lineStart>size*2) {
+      const uy=baseY+size*.22+(pen-x-w/2)*slope*.5;
+      const segs: [number, number][]=[];
+      for (let t=0; t<=8; t++) {
+        const u=t/8;
+        segs.push([lineStart+u*(pen-lineStart), uy+Math.sin(u*5+i)*2.4+(r()-.5)*2.6]);
+      }
+      stroke(g,segs,color,.9+r()*1.1);
     }
   });
+  g.restore();
 }
 
 // The case reader also contains the observer's description. On inscribed objects,
@@ -1662,22 +1712,51 @@ function paperRecord(g: Ink, spec: DocumentSpec, side: ArtifactSide, r: Random) 
   const hasUv=!!(back?spec.uvBackText:spec.uvFrontText)?.length;
   const bottom=hasUv?h*.61:h*.89;
   if (spec.kind==='blood_note') {
-    softSpot(g,96,200,239,202,'#80623842',.51);
-    softSpot(g,w*.81,h*.75,130,98,'#78552e57',-.32);
+    // Raw 2001 hospital kraft medicine-bag inner lining tint
+    const kraft=g.createLinearGradient(0,0,w,h);
+    kraft.addColorStop(0,'rgba(148,116,74,.30)');
+    kraft.addColorStop(.5,'rgba(162,130,86,.18)');
+    kraft.addColorStop(1,'rgba(116,87,52,.34)');
+    g.fillStyle=kraft; g.fillRect(0,0,w,h);
+    // Faint reversed pharmacy bag print bleeding through from the outer side of the paper
+    g.save();
+    g.translate(w,0); g.scale(-1,1); g.globalAlpha=.11;
+    border(g,56,64,w-112,h-128,'#4f3622',2.5);
+    g.textAlign='center';
+    print(g,'七号站职工医务室 · 处方发药袋',w*.5,132,30,'#4c301c',songFont,'700');
+    stroke(g,[[86,158],[w-86,158]],'#533622',1.6);
+    print(g,'药名：__________________    规格：________',w*.5,230,22,'#553925',songFont);
+    print(g,'用法：每日 ____ 次    每次 ____ 片 / 支',w*.5,296,22,'#553925',songFont);
+    print(g,'遵医嘱服用 · 切勿交与他人',w*.5,h-104,22,'#533622',songFont);
+    g.restore();
+
+    softSpot(g,96,200,239,202,'#6e502c48',.51);
+    softSpot(g,w*.81,h*.75,130,98,'#60412257',-.32);
+    // Realistic 4-fold cross creases ("折了四折") with shadow valley + lit ridge
+    const vFold=g.createLinearGradient(w*.49-12,0,w*.49+12,0);
+    vFold.addColorStop(0,'transparent'); vFold.addColorStop(.44,'rgba(44,31,18,.26)');
+    vFold.addColorStop(.55,'rgba(245,230,196,.34)'); vFold.addColorStop(1,'transparent');
+    g.fillStyle=vFold; g.fillRect(w*.49-12,0,24,h);
+    const hFold=g.createLinearGradient(0,h*.48-12,0,h*.48+12);
+    hFold.addColorStop(0,'transparent'); hFold.addColorStop(.45,'rgba(44,31,18,.28)');
+    hFold.addColorStop(.56,'rgba(245,230,196,.32)'); hFold.addColorStop(1,'transparent');
+    g.fillStyle=hFold; g.fillRect(0,h*.48-12,w,24);
     for (const [x,y,ang,len] of [[72,248,-.57,630],[192,820,-1.03,620],[55,647,-.25,470],[421,313,.78,511]]) {
       g.save(); g.translate(x,y); g.rotate(ang);
-      stroke(g,[[0,0],[len*.41,-3],[len,0]],'#78654436',5);
-      stroke(g,[[0,2],[len*.41,-1],[len,2]],'#fff3d681',2); g.restore();
+      stroke(g,[[0,0],[len*.41,-3],[len,0]],'#5e4b303a',4.2);
+      stroke(g,[[0,2],[len*.41,-1],[len,2]],'#f7e6bf68',1.6); g.restore();
     }
-    const bx=back?113:w-115,by=h*.74;
+    // Oxidized dried blood thumbprint & fiber-soaked stain (dark rust-maroon, never bright pink)
+    const bx=back?122:w-122,by=h*.74;
     g.save(); g.translate(bx,by); g.rotate(-.40);
+    softSpot(g,2,8,64,82,'rgba(82,25,18,.34)',.12);
     for (let i=0; i<66; i++) {
-      const x=(r()+r()-1)*40, y=r()*57;
-      stroke(g,[[x,y],[x-4,y+22],[x-12,y+31+r()*64]],'#662e203c',.8+r()*2);
+      const x=(r()+r()-1)*42, y=r()*58;
+      stroke(g,[[x,y],[x-4,y+22],[x-12,y+31+r()*64]],'rgba(72,24,18,.26)',.8+r()*1.9);
     }
-    fingerPad(g,0,0,37,54,.07,'#66291cdd',r); g.restore();
-    g.save(); g.translate(75,back?120:92); g.rotate(back?.025:-.045);
-    handwriting(g,lines,0,0,w-155,bottom-140,51,'#36352b',r,true); g.restore();
+    fingerPad(g,0,0,36,52,.07,'#471611d4',r); g.restore();
+    g.save(); g.translate(78,back?148:118); g.rotate(back?.028:-.038);
+    handwriting(g,lines,0,0,w-162,bottom-180,46,'#24231e',r,true); g.restore();
   } else if (spec.kind==='diary') {
     ruled(g,39,116,w-77,h-163,40,'#718b8d77');
     stroke(g,[[77,51],[77,h-33]],'#ae645b83',1.6);
@@ -1711,7 +1790,12 @@ function paperRecord(g: Ink, spec: DocumentSpec, side: ArtifactSide, r: Random) 
     prose(g,lines,66,282,w-128,bottom-283,31,'#353c3a');
     archiveStamp(g,w-251,h-117,r);
   }
-  printGrain(g,w,h,.46);
+  // Micro paper-fiber texture overlaid over ink so typography looks physically absorbed into paper stock
+  g.save();
+  g.fillStyle='rgba(218,205,176,.22)';
+  for (let i=0; i<900; i++) g.fillRect(r()*w,r()*h,.7+r()*1.8,.6+r()*1.3);
+  g.restore();
+  printGrain(g,w,h,.56);
 }
 
 export const photoArea = { x:42, y:47, w:684, h:684, width:768, height:936 } as const;

@@ -757,9 +757,9 @@ export function buildEvidenceModel(spec: Evidence): EvidenceModel {
 }
 
 const beamAngle = .50;
-const warmKey = new THREE.Color(0xffe6c5), uvKey = new THREE.Color(0x6c3bff);
-const coldRim = new THREE.Color(0xaacddd), uvRim = new THREE.Color(0x9278ff);
-const sky = new THREE.Color(0xc0ceca), uvSky = new THREE.Color(0x3a1d99);
+const warmKey = new THREE.Color(0xffe6c5), uvKey = new THREE.Color(0x3f24cc);
+const coldRim = new THREE.Color(0xaacddd), uvRim = new THREE.Color(0x573ad4);
+const sky = new THREE.Color(0xc0ceca), uvSky = new THREE.Color(0x1f1159);
 
 function beamDust() {
   const positions = [], phases = [], random = seededRandom(36507);
@@ -1035,12 +1035,12 @@ export class InspectViewer {
     this.glow = damp(this.glow, this.uv ? 1 : 0, 7.5, dt);
     const g = this.glow;
     this.key.color.copy(warmKey).lerp(uvKey, g);
-    this.key.intensity = this.span ** 2 * lerp(7.5, 6.8, g);
+    this.key.intensity = this.span ** 2 * lerp(7.5, 4.1, g);
     this.rim.color.copy(coldRim).lerp(uvRim, g);
-    this.rim.intensity = lerp(1.18, .68, g);
+    this.rim.intensity = lerp(1.18, .42, g);
     this.fill.color.copy(sky).lerp(uvSky, g);
-    this.fill.intensity = lerp(.46, .17, g);
-    this.scene.environmentIntensity = lerp(.32, .044, g);
+    this.fill.intensity = lerp(.46, .11, g);
+    this.scene.environmentIntensity = lerp(.32, .035, g);
     this.dust.material.uniforms.uvMix.value = g;
     this.dust.material.uniforms.time.value += dt;
 
@@ -1052,7 +1052,7 @@ export class InspectViewer {
       const sign = side === 'front' ? 1 : -1;
       const facing = this.normal.z * sign, incidence = this.normal.dot(this.toLamp) * sign;
       const light = this.uv ? g * smoothstep(facing, .04, .56) * smoothstep(incidence, .02, .62) : 0;
-      ink.emissiveIntensity = 2.35 * light;
+      ink.emissiveIntensity = 2.65 * light;
       if (this.uv && light > .42 && this.onUvRevealed && !this.revealed.has(side)) {
         this.revealed.add(side);
         this.onUvRevealed(side);
