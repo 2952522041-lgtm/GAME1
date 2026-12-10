@@ -2,6 +2,7 @@ import { createCanvas, Path2D, type Canvas } from '@napi-rs/canvas';
 import * as THREE from 'three';
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { DOCUMENTS } from '../src/data/storyData';
+import { BODYCAM_EXPOSURE } from '../src/graphics/bodycamPost';
 import { createArtifactTexture } from '../src/graphics/textures';
 import { buildBunkerWorld, type BunkerWorld } from '../src/graphics/worldBuilder';
 import { createInitialGameState, HORROR_TIMING } from '../src/systems/storyEngine';
@@ -45,6 +46,15 @@ function reaches(light: THREE.SpotLight, point: THREE.Vector3) {
   const source = position(light), toPoint = point.clone().sub(source);
   const direction = position(light.target).sub(source).normalize();
   return toPoint.length() < light.distance && toPoint.normalize().dot(direction) > Math.cos(light.angle);
+}
+
+// Three's spotlight falloff at a real surface, including grazing incidence and the penumbra.
+function incident(light: THREE.SpotLight, point: THREE.Vector3, normal: THREE.Vector3) {
+  const from=position(light), toPoint=point.clone().sub(from), distance=toPoint.length();
+  const cosine=toPoint.normalize().dot(position(light.target).sub(from).normalize());
+  const cone=THREE.MathUtils.smoothstep(cosine,Math.cos(light.angle),Math.cos(light.angle*(1-light.penumbra)));
+  const falloff=Math.max(0,1-(distance/light.distance)**4)**2 / Math.max(.01,distance**light.decay);
+  return light.intensity*cone*falloff*Math.max(0,-normal.dot(toPoint));
 }
 
 describe('the occupied DUCT-07 grille', () => {
@@ -131,12 +141,16 @@ describe('practical fixtures and their props', () => {
     expect(task.intensity).toBeGreaterThan(0);
     expect(task.intensity).toBeLessThan(5);
     expect(task.castShadow).toBe(true);
+    expect(task.color.r).toBeGreaterThan(task.color.g); expect(task.color.g).toBeGreaterThan(task.color.b);
     expect(bulb.emissiveIntensity).toBeGreaterThan(0);
     expect(reaches(task,position(named('DOC-EXP-LOG')))).toBe(true);
+    expect(incident(task,position(named('DOC-EXP-LOG')),new THREE.Vector3(0,1,0))).toBeGreaterThan(.3);
     expect(reels).toHaveLength(2);
     for (const reel of reels) {
       const flange = named('Perforated reel flange',reel) as THREE.Mesh<THREE.ExtrudeGeometry>;
       expect(reaches(task,position(flange))).toBe(true);
+      const faceNormal=new THREE.Vector3(0,0,1).transformDirection(flange.matrixWorld);
+      expect(incident(task,position(flange),faceNormal)).toBeGreaterThan(.045);
       expect(flange.geometry).toBeInstanceOf(THREE.ExtrudeGeometry);
       expect((flange.geometry.parameters.shapes as THREE.Shape).holes).toHaveLength(3);
       expect(flange.geometry.parameters.options.depth).toBeGreaterThan(.005);
@@ -144,9 +158,23 @@ describe('practical fixtures and their props', () => {
     }
     const fascia = named('Transport fascia',transport);
     const led = fascia.children.filter(o=>o instanceof THREE.Mesh).map(finish).find(m=>m.name==='Transport power LED')!;
+    const lens=fascia.children.find(o=>o instanceof THREE.Mesh && o.material===led)!;
+    const halo=named('Transport indicator halo',fascia) as THREE.Mesh<THREE.TorusGeometry,THREE.MeshStandardMaterial>;
+    const camera=new THREE.PerspectiveCamera(68,1280/720,.06,65);
+    camera.position.set(8.5,1.65,-3.5); camera.rotation.set(-.08,.1,0,'YXZ'); camera.updateMatrixWorld();
+    const lensEdge=(x:number)=>lens.localToWorld(new THREE.Vector3(x,0,0)).project(camera).x;
+    expect((lensEdge(1)-lensEdge(-1))*640).toBeGreaterThan(4);
+    expect(halo.geometry.parameters.radius).toBeGreaterThan(lens.scale.x);
+    expect(halo.material.emissive.equals(led.emissive)).toBe(true);
+    expect(halo.material.emissiveIntensity).toBeGreaterThan(.2);
     expect(led.emissive.r).toBeGreaterThan(led.emissive.g);
     world.updatePowerVisuals({...state.zones,ZONE_DORM_ARC:true},false,false,.2);
     expect(led.emissive.g).toBeGreaterThan(led.emissive.r);
+    expect(halo.material.emissive.equals(led.emissive)).toBe(true);
+    expect(halo.material.emissiveIntensity).toBeGreaterThan(.45);
+    expect(halo.material.emissiveIntensity).toBeLessThan(led.emissiveIntensity);
+    world.updatePowerVisuals({...state.zones,ZONE_DORM_ARC:true},true,false,.2);
+    expect([halo.material.emissiveIntensity,led.emissiveIntensity,task.intensity]).toEqual([0,0,0]);
     world.updatePowerVisuals(state.zones,true,false,.2);
     expect([task.intensity,bulb.emissiveIntensity,led.emissiveIntensity]).toEqual([0,0,0]);
   });
@@ -191,6 +219,89 @@ describe('practical fixtures and their props', () => {
     world.setPumpGrateOpened(false,true); expect(grate.rotation.x).toBe(0);
   });
 
+  it('joins the gauge run tangentially to a quarter bend and seats its flange on the back wall', () => {
+    const manifold=named('Sump discharge manifold');
+    const run=named('Horizontal discharge pipe',manifold), nipple=named('Discharge wall nipple',manifold);
+    const elbow=named('Discharge wall elbow',manifold) as THREE.Mesh<THREE.TorusGeometry>;
+    const flange=named('Discharge mounting flange',manifold);
+    const {radius,tube,arc}=elbow.geometry.parameters;
+    const end=(rod:THREE.Object3D,y:number)=>rod.localToWorld(new THREE.Vector3(0,y,0));
+    const hose=named('Sump return hose') as THREE.Mesh<THREE.TubeGeometry>;
+    const hoseTip=hose.localToWorld(hose.geometry.parameters.path.getPoint(0));
+    expect(hoseTip.distanceTo(end(named('Sump discharge riser',manifold),-.5))).toBeLessThan(.001);
+    const inlet=elbow.localToWorld(new THREE.Vector3(0,radius,0)), outlet=elbow.localToWorld(new THREE.Vector3(radius,0,0));
+    expect(arc).toBeCloseTo(Math.PI/2);
+    expect(inlet.distanceTo(end(run,.5))).toBeLessThan(.001);
+    expect(outlet.distanceTo(end(nipple,.5))).toBeLessThan(.001);
+    expect(tube).toBeCloseTo(run.scale.x); expect(tube).toBeCloseTo(nipple.scale.x);
+    const along=end(run,.5).sub(end(run,-.5)).normalize();
+    const intoWall=end(nipple,-.5).sub(outlet).normalize();
+    expect(along.dot(new THREE.Vector3(1,0,0).transformDirection(elbow.matrixWorld))).toBeCloseTo(1);
+    expect(intoWall.dot(new THREE.Vector3(0,-1,0).transformDirection(elbow.matrixWorld))).toBeCloseTo(1);
+    expect(flange.scale.x).toBeGreaterThan(1.8*tube);
+    const concrete=named('Cast concrete shell'); concrete.updateWorldMatrix(true,true);
+    const hit=new THREE.Raycaster(outlet,intoWall,0,.3).intersectObject(concrete)[0];
+    expect(hit).toBeDefined();
+    expect(end(flange,-.5).distanceTo(hit.point)).toBeLessThan(.001);
+    expect(end(nipple,-.5).distanceTo(hit.point)).toBeLessThan(.001);
+  });
+
+  it('rakes both window flanks, the side returns, and the scored release jamb on mains and battery', () => {
+    const washers=scene.getObjectsByProperty('name','Window flank grazing light') as THREE.SpotLight[];
+    expect(washers).toHaveLength(2);
+    const foam=finish(named('Stained acoustic wedges'));
+    expect(foam.color.g).toBeGreaterThan(.45); expect(foam.color.b).toBeGreaterThan(foam.color.r);
+    expect(foam.roughness).toBeGreaterThan(.75); expect(foam.roughness).toBeLessThan(.95);
+    expect(foam.normalMap).toBeTruthy(); expect(foam.roughnessMap).toBeTruthy();
+    const bounce=foam.lightMap!.image as Canvas;
+    const reflected=(u:number,v:number)=>{
+      const [r,g,b]=bounce.getContext('2d').getImageData(Math.floor(u*bounce.width),Math.floor(v*bounce.height),1,1).data;
+      return new THREE.Color().setRGB(r/255,g/255,b/255,THREE.SRGBColorSpace).g;
+    };
+    const upperTip=reflected(.375,.10), underside=reflected(.875,.10), valley=reflected(.375,.95);
+    expect(upperTip).toBeGreaterThan(underside*2); expect(upperTip).toBeGreaterThan(valley*3);
+    const strokes=named('Incised tally strokes'), cut=finish(strokes);
+    const canvas=cut.map!.image as Canvas;
+    const data=canvas.getContext('2d').getImageData(0,0,canvas.width,canvas.height).data;
+    // Each set of five cuts has both an exposed edge and a darker groove after printing.
+    for(let set=0;set<3;set++) {
+      let bright=0,dark=0;
+      for(let y=0;y<canvas.height;y++) for(let x=10+99*set;x<103+99*set;x++) {
+        const i=4*(y*canvas.width+x);
+        if(data[i+3]<170) continue;
+        if(data[i]>180) bright++; else if(data[i]<80) dark++;
+      }
+      expect(bright).toBeGreaterThan(350); expect(dark).toBeGreaterThan(350);
+    }
+    const graze=named('Inside release grazing light') as THREE.SpotLight;
+    const release=named('Inside emergency release',named('door_iso')), lever=named('Throw lever',release);
+    const glow=named('Release indicator spill',release) as THREE.SpotLight;
+    const lens=release.children.find(o=>o instanceof THREE.Mesh && o.material.name==='Battery release indicator')!;
+    const enamel=named('Enamel back shell');
+    for(const blackout of [false,true]) {
+      world.updatePowerVisuals(state.zones,blackout,false,.1);
+      expect(foam.lightMapIntensity*upperTip).toBeGreaterThan(2);
+      for(const lamp of washers) {
+        const side=Math.sign(position(lamp).x);
+        expect(incident(lamp,new THREE.Vector3(side*4.14,1.65,-4.2),new THREE.Vector3(0,0,-1))).toBeGreaterThan(.06);
+        expect(incident(lamp,new THREE.Vector3(side*4.8,1.65,-5.78),new THREE.Vector3(-side,0,0))).toBeGreaterThan(.12);
+        expect(reaches(lamp,position(enamel))).toBe(false);
+      }
+      const inward=new THREE.Vector3(-1,0,0);
+      expect(incident(graze,position(strokes),inward)).toBeGreaterThan(.6);
+      for(const x of [-.36,.36])
+        expect(incident(graze,strokes.localToWorld(new THREE.Vector3(x,0,0)),inward)).toBeGreaterThan(.4);
+      expect(incident(graze,position(lever),inward)).toBeGreaterThan(.12);
+      expect(position(lens).distanceTo(position(lever))).toBeLessThan(.15);
+      expect(finish(lens).emissive.g).toBeGreaterThan(finish(lens).emissive.r);
+      expect(finish(lens).emissiveIntensity).toBeGreaterThan(.6);
+      expect(reaches(glow,position(lever))).toBe(true); expect(glow.intensity).toBeGreaterThan(0);
+      expect(glow.distance).toBeLessThan(.5);
+      const band=finish(named('Release grip band',lever));
+      expect(band.emissive.g*band.emissiveIntensity).toBeGreaterThan(.02);
+    }
+  });
+
   it('keeps the ISO glazing clear of projected shadows and bounds the enamel highlights', () => {
     const glazing = named('Double-glazed observation window');
     const panes = glazing.children.filter(o=>o instanceof THREE.Mesh && o.material.name==='Observation glass');
@@ -203,6 +314,20 @@ describe('practical fixtures and their props', () => {
     expect(enamel.color.getHex()).toBe(0x98948b);
     expect(enamel.roughness).toBeGreaterThanOrEqual(.76);
     expect(enamel.map).toBeTruthy();
+    const backFinishes=new Set([enamel]);
+    named('Restraining backrest',chair).traverse(o=>{
+      if (o instanceof THREE.Mesh && finish(o).metalness>.3) backFinishes.add(finish(o));
+    });
+    for(const material of backFinishes) {
+      const shader={uniforms:{},fragmentShader:THREE.ShaderLib.standard.fragmentShader} as Parameters<typeof material.onBeforeCompile>[0];
+      material.onBeforeCompile(shader,{} as THREE.WebGLRenderer);
+      expect(shader.fragmentShader).toContain('outgoingLight /=');
+      // Under increasing white irradiance the highlight approaches this shoulder.
+      // Apply the renderer's neutral-axis ACES fit, then its sRGB output transfer.
+      const v=shader.uniforms.highlightShoulder.value*BODYCAM_EXPOSURE/.6;
+      const mapped=(v*(v+.0245786)-.000090537)/(v*(.983729*v+.432951)+.238081);
+      expect(new THREE.Color().setScalar(mapped).getHex() & 255).toBeLessThanOrEqual(215);
+    }
     expect(chair.getObjectsByProperty('name','Chest restraint strap')).toHaveLength(2);
     expect(chair.getObjectsByProperty('name','Wrist buckle')).toHaveLength(4);
     expect(chair.getObjectsByProperty('name','Riveted armrest').map(finish)).toEqual([enamel,enamel]);

@@ -941,7 +941,7 @@ export function buildEvidenceModel(spec: Evidence): EvidenceModel {
 const beamAngle = .56, uvAngle = .34;
 const warmKey = new THREE.Color(0xffead0), uvKey = new THREE.Color(0x8760df);
 const coldRim = new THREE.Color(0xaacddd), uvRim = new THREE.Color(0xb1a3ef);
-const binderRim = new THREE.Color(0xb698fa);
+const binderEdge = new THREE.Color(0xbfa7fa), binderSpine = new THREE.Color(0xb698fa);
 const slate = new THREE.Color(0xb3c7dd), indigo = new THREE.Color(0x6466ab);
 const sky = new THREE.Color(0xc0ceca), uvSky = new THREE.Color(0x9985cb);
 
@@ -1319,10 +1319,10 @@ export class InspectViewer {
     const binderUv = binder ? g : 0;
     // Skim the rounded vinyl and nickel from opposing sides. Keep the softer
     // upper-left backlight below its white inspection level.
-    this.rim.color.copy(coldRim).lerp(binder ? binderRim : uvRim, g);
-    this.rim.intensity = lerp(1.18, binder ? 1.55 : 1.12, g);
-    this.rim.position.set(.7, .48-.20*binderUv, -.62+.79*binderUv);
-    this.leftRim.color.copy(slate).lerp(binder ? binderRim : indigo, g);
+    this.rim.color.copy(coldRim).lerp(binder ? binderEdge : uvRim, g);
+    this.rim.intensity = lerp(1.18, binder ? 1.88 : 1.12, g);
+    this.rim.position.set(.7, .48-.26*binderUv, -.62+.75*binderUv);
+    this.leftRim.color.copy(slate).lerp(binder ? binderSpine : indigo, g);
     this.leftRim.intensity = lerp(.46, binder ? .44 : .41, g);
     this.leftRim.position.set(-.88, .90-.36*binderUv, -.42+.37*binderUv);
     this.fill.color.copy(sky).lerp(uvSky, g);

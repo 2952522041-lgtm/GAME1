@@ -330,6 +330,13 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
   controlTile.color.setHex(0x98a2a1);
   const steel = createRustedSteelPBR(), alloy = createBrushedMetalPBR(0xc6c7bb);
   const olive = createBrushedMetalPBR(0x858c72), brass = createBrushedMetalPBR(0xc3a16c);
+  const cabinetPaint = olive.clone(), cabinetSteel = steel.clone(), cabinetTrim = alloy.clone();
+  cabinetPaint.color.setHex(0x9ca48e); cabinetPaint.metalness = .51; cabinetPaint.roughness = .89;
+  cabinetSteel.metalness = .59; cabinetSteel.roughness = .87;
+  cabinetTrim.color.setHex(0xcbd0c3); cabinetTrim.metalness = .69; cabinetTrim.roughness = .77;
+  for (const finish of [cabinetPaint,cabinetSteel,cabinetTrim]) {
+    finish.envMap = environment; finish.envMapIntensity = .88;
+  }
   const wood = createWoodDeskPBR(), grate = createGratePBR();
   const rubber = matte(0x272c2b), enamel = matte(0x873e2e, .46, .34);
   const ivory = matte(0xc9c6ac, .41), black = matte(0x151a1b), fabric = matte(0x626152, 1);
@@ -415,8 +422,7 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
     yaw = 0, w = 1, accent = '#ac925b') {
     const plate = group(p, code + ' enamel plate', x, y, z, yaw);
     box(plate, steel, 0, 0, 0, w + .016, w * .313 + .016, .023);
-    print(plate, createSignageTexture(code, zh, en, accent), 0, 0, .013, w, w * .313);
-    return plate;
+    return print(plate, createSignageTexture(code, zh, en, accent), 0, 0, .013, w, w * .313).material;
   }
   function collider(x: number, z: number, w: number, d: number, id: string): ColliderBox {
     const bounds = { minX: x-w/2, maxX: x+w/2, minZ: z-d/2, maxZ: z+d/2, active: true, id };
@@ -720,13 +726,14 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
     return hand;
   }
   function pipe(p: Parent, a: XYZ, b: XYZ, r: number, material: Finish = steel) {
-    rod(p,material,a,b,r);
+    const run=rod(p,material,a,b,r);
     const v = new THREE.Vector3(...a), direction = new THREE.Vector3(...b).sub(v);
     const length=direction.length(); direction.normalize();
     for (let s=.22;s<length-.08;s+=1.15) {
       const start=v.clone().addScaledVector(direction,s), end=start.clone().addScaledVector(direction,.035);
       rod(p,alloy,start.toArray(),end.toArray(),r+.012);
     }
+    return run;
   }
   function toggle(p: Parent, x: number, y: number, z: number, size: number, grip: Finish) {
     const mount = group(p,'Lever bearing',x,y,z);
@@ -748,23 +755,25 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
     x: number, z: number, yaw: number, w: number, h: number, d: number) {
     const casing=grounded(p,label,x,z,yaw,w,d);
     box(casing,rubber,0,.034,-.026,w-.085,.068,d-.096);
-    cushion(casing,olive,0,h+.005,0,w,.043,d,.012);
-    box(casing,olive,0,h/2,-d/2,w,h,.045);
-    for (const side of [-1,1]) box(casing,olive,side*(w/2-.017),h/2,0,.034,h,d);
+    cushion(casing,cabinetPaint,0,h+.005,0,w,.043,d,.012);
+    box(casing,cabinetPaint,0,h/2,-d/2,w,h,.045);
+    for (const side of [-1,1]) box(casing,cabinetPaint,side*(w/2-.017),h/2,0,.034,h,d);
     for (const shelf of [.055,.89,1.36,h-.025]) box(casing,alloy,0,shelf,0,w,.040,d);
     const halfW=w/2-.018;
     const leftDoor=register(group(casing,'Hinged left front',-w/2+.018,0,d/2),{id,kind:id,roomId,label});
     const rightDoor=register(group(casing,'Hinged right front',w/2-.018,0,d/2),{id,kind:id,roomId,label});
     const buildLeaf=(hinge: Parent, dir: 1|-1, tag: boolean) => {
       const leaf=group(hinge,'Rolled steel skin',dir*halfW/2,h/2,0);
-      box(leaf,olive,0,0,0,halfW-.012,h-.035,.036);
-      box(leaf,steel,dir*(halfW/2-.028),0,.022,.020,h-.08,.012);
+      cushion(leaf,cabinetPaint,0,0,0,halfW-.012,h-.035,.036,.009);
+      box(leaf,cabinetTrim,dir*(halfW/2-.028),0,.022,.020,h-.08,.012);
       for (const side of [-1,1]) {
         rod(leaf,alloy,[-dir*(halfW/2-.007),side*h*.34-.075,0],[-dir*(halfW/2-.007),side*h*.34+.075,0],.020);
       }
       for (let i=0;i<5;i++) box(leaf,rubber,0,h*.31-i*.045,.021,halfW*.58,.012,.009);
-      box(leaf,steel,dir*(halfW*.36),.01,.031,.062,.21,.022);
-      rod(leaf,brass,[dir*(halfW*.36),-.055,.068],[dir*(halfW*.36),.085,.068],.016);
+      const pullX=dir*halfW*.36;
+      cushion(leaf,cabinetSteel,pullX,.01,.031,.068,.21,.022,.006);
+      for (const y of [-.055,.085]) rod(leaf,cabinetTrim,[pullX,y,.040],[pullX,y,.068],.012);
+      rod(leaf,brass,[pullX,-.055,.068],[pullX,.085,.068],.016);
       if (tag) {
         sign(leaf,id==='dorm_locker'?'D / 03':'E / 19',id==='dorm_locker'?'周　海':'封存物证',
           id==='dorm_locker'?'PERSONAL':'EVIDENCE',0,h*.14,.024,0,halfW*.82);
@@ -890,7 +899,8 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
     glazing.traverse(part => {
       if (part instanceof THREE.Mesh && part.material.transparent) part.receiveShadow = false;
     });
-    sign(root,'OBS / 01','隔离观察窗','OBSERVATION • LAMINATED',3.99,1.93,-3.901,0,1.22);
+    const legend=sign(root,'OBS / 01','隔离观察窗','OBSERVATION • LAMINATED',3.99,1.93,-3.901,0,1.22);
+    legend.emissiveMap=legend.map; legend.emissive.setHex(0xffffff); legend.emissiveIntensity=.018;
     return glazing;
   }
 
@@ -1437,12 +1447,28 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
       cable(work,steel,[[-.106,y,.038],[-.075,y,.106],[0,y,.126],[.075,y,.106],[.106,y,.038]],.0055);
     const workLight=new THREE.PointLight(0xffb768,4.2,5.6,2);
     workLight.name='Sump worklight spill'; workLight.position.z=.19; work.add(workLight);
-    const manifold=group(room,'Sump discharge manifold',9.49,1.70,9.045,Math.PI);
-    pipe(manifold,[-1.28,.29,0],[.98,.29,0],.043);
-    pipe(manifold,[-1.28,-1.50,0],[-1.28,.29,0],.039);
-    rod(manifold,brass,[.67,.29,.015],[.67,.49,.036],.020);
-    gauge(manifold,.67,.56,.077,.105,'MPa');
-    sign(manifold,'P-03','检修先卸压','PUMP DISCHARGE',-.40,-.004,.009,0,.82,'#ba7645');
+    // Local Z measures the stand-off from the interior face of the concrete.
+    const manifold=group(room,'Sump discharge manifold',9.49,1.70,9.2-.08,Math.PI);
+    const pipeRadius=.043, bend=.11, standOff=.17, endX=.98, socketX=endX+bend;
+    const quarterTurn=new THREE.TorusGeometry(bend,pipeRadius,16,20,halfPi);
+    const riser=pipe(manifold,[-1.28,-1.50,standOff],[-1.28,.29-bend,standOff],pipeRadius);
+    riser.name='Sump discharge riser';
+    rod(manifold,alloy,[-1.28,-1.528,standOff],[-1.28,-1.473,standOff],.052);
+    mesh(manifold,quarterTurn,steel,-1.28+bend,.29-bend,standOff).rotation.y=Math.PI;
+    pipe(manifold,[-1.28+bend,.29,standOff],[endX,.29,standOff],pipeRadius).name='Horizontal discharge pipe';
+    const elbow=mesh(manifold,quarterTurn,steel,endX,.29,standOff-bend);
+    elbow.name='Discharge wall elbow'; elbow.rotation.x=halfPi;
+    rod(manifold,alloy,[endX-.032,.29,standOff],[endX,.29,standOff],.053);
+    rod(manifold,steel,[socketX,.29,0],[socketX,.29,standOff-bend],pipeRadius).name='Discharge wall nipple';
+    rod(manifold,steel,[socketX,.29,0],[socketX,.29,.023],.095).name='Discharge mounting flange';
+    const bolt=new THREE.CylinderGeometry(.012,.012,.013,6).rotateX(halfPi);
+    for(let i=0;i<4;i++) {
+      const a=(i+.5)*halfPi;
+      mesh(manifold,bolt,alloy,socketX+.073*Math.cos(a),.29+.073*Math.sin(a),.0295);
+    }
+    rod(manifold,brass,[.67,.29,standOff],[.67,.49,standOff+.051],.020);
+    gauge(manifold,.67,.56,standOff+.077,.105,'MPa');
+    sign(manifold,'P-03','检修先卸压','PUMP DISCHARGE',-.40,-.004,.012,0,.82,'#ba7645');
     const skid=grounded(room,'Diesel generator skid',6.62,6.66,halfPi,2.83,1.24);
     box(skid,steel,0,.155,0,2.83,.25,1.24);
     for(const x of [-1.23,1.23]) for(const z of [-.45,.45])
@@ -1520,7 +1546,8 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
     for(const x of [-1.007,1.007]) box(sump,steel,x,.010,0,.035,.032,1.72);
     for(const z of [-.845,.845]) box(sump,steel,0,.010,z,1.98,.032,.035);
     // The discharge enters through a fixed sidewall gland, below the moving bars.
-    cable(sump,rubber,[[1.27,.20,1.52],[1.27,.116,1.43],[1.25,.055,.85],[1.25,.048,.49],
+    const hoseStart=sump.worldToLocal(riser.localToWorld(new THREE.Vector3(0,-.5,0)));
+    cable(sump,rubber,[hoseStart.toArray(),[hoseStart.x,.136,hoseStart.z],[1.25,.055,.85],[1.25,.048,.49],
       [1.25,.048,-.35],[1.25,.029,-.46],[1.25,-.12,-.46],[1.14,-.29,-.46],[.95,-.29,-.46]],.037).name='Sump return hose';
     rod(sump,steel,[1.25,.005,-.46],[1.25,.021,-.46],.075);
     rod(sump,steel,[.995,-.29,-.46],[1.025,-.29,-.46],.063);
@@ -1721,19 +1748,21 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
 
   function buildArchive() {
     const room=group(root,'ARC-05 · 监控与磁带档案室');
+    const drawerFront=new RoundedBoxGeometry(.566,.35,.024,1,.007);
     function filing(x:number,z:number,yaw:number,count:number) {
       const row=group(room,'Olive file drawers',x,0,z,yaw);
       for(let i=0;i<count;i++) {
         const cx=(i-(count-1)/2)*.64;
         floorContact(row,.88,.86,cx);
         box(row,rubber,cx,.045,-.028,.55,.09,.49);
-        box(row,olive,cx,.844,0,.62,1.50,.59);
-        cushion(row,olive,cx,1.61,0,.636,.049,.611,.013);
+        box(row,cabinetPaint,cx,.844,0,.62,1.50,.59);
+        cushion(row,cabinetPaint,cx,1.61,0,.636,.049,.611,.013);
         for(let j=0;j<4;j++) {
           const y=.22+j*.389;
-          box(row,steel,cx,y,.301,.566,.35,.024);
+          mesh(row,drawerFront,cabinetSteel,cx,y,.301);
           box(row,ivory,cx,y+.059,.316,.118,.048,.007);
-          rod(row,alloy,[cx-.079,y-.047,.351],[cx+.079,y-.047,.351],.012);
+          for (const dx of [-.079,.079]) rod(row,cabinetTrim,[cx+dx,y-.047,.312],[cx+dx,y-.047,.351],.010);
+          rod(row,cabinetTrim,[cx-.079,y-.047,.351],[cx+.079,y-.047,.351],.012);
         }
       }
       collider(x,z,.62,count*.64,'Filing cabinets');
@@ -1847,8 +1876,10 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
       box(hub,black,0,0,.061,.026,.003,.002).rotation.z=.39;
     }
     gauge(fascia,.327,.092,.032,.075,'VU');
-    const deckPower=indicator(fascia,.328,-.064,.030,0x87c176,.012);
+    const deckPower=indicator(fascia,.328,-.064,.033,0x536455,.020);
     deckPower.name='Transport power LED';
+    const deckHalo=matte(0x3c453d,.55);
+    ring(fascia,deckHalo,.328,-.064,.026,.026,.0038).name='Transport indicator halo';
     for(let i=0;i<6;i++) box(fascia,i===1?enamel:rubber,-.39+i*.133,-.167,.058,.099,.047,.056);
     const lamp=group(desk,'Archive desk lamp',.66,.88,.35);
     rod(lamp,olive,[0,0,0],[0,.037,0],.124);
@@ -1865,8 +1896,8 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
     for(const x of [-.177,.177]) oval(shade,brass,x,.033,0,.011,.015,.015);
     const bulb=matte(0xcaaf84,.70); bulb.emissive.setHex(0xffcc87);
     oval(shade,bulb,0,.009,0,.093,.021,.021).name='Archive lamp bulb';
-    const taskLight=spot(lamp,'Archive task light',new THREE.SpotLight(0xffc180,2.6,2.75,1.24,.82,2),
-      [-.11,.431,.17],[-.33,.035,-.01]);
+    const taskLight=spot(lamp,'Archive task light',new THREE.SpotLight(0xffc180,0,2.75,1.24,.76,2),
+      [-.11,.431,.17],[-.36,.035,-.01]);
     taskLight.castShadow=true;
     taskLight.shadow.mapSize.set(256,256); taskLight.shadow.camera.near=.045;
     taskLight.shadow.bias=-.00028; taskLight.shadow.normalBias=.005;
@@ -1875,10 +1906,11 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
     box(cabinet.casing,leather,.11,.928,.096,.12,.068,.042);
     return {cabinet,power(benchOn:boolean, deckOn:boolean) {
       // The task lamp shares the watch circuit. The transport has its own breaker.
-      taskLight.intensity=benchOn?2.6:0; bulb.emissiveIntensity=benchOn?1.76:0;
+      taskLight.intensity=benchOn?3.2:0; bulb.emissiveIntensity=benchOn?1.84:0;
       greenGlass.emissiveIntensity=benchOn ? .32 : 0;
-      deckPower.emissive.setHex(deckOn?0x87c176:0xc78341);
-      deckPower.emissiveIntensity=deckOn ? 1.65 : benchOn ? .56 : 0;
+      deckPower.emissive.setHex(deckOn?0x66d79a:0xe1a05a);
+      deckPower.emissiveIntensity=deckOn ? 2.05 : benchOn ? .96 : 0;
+      deckHalo.emissive.copy(deckPower.emissive); deckHalo.emissiveIntensity=.28*deckPower.emissiveIntensity;
     }};
   }
 
@@ -1910,7 +1942,11 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
     shen.actor.position.set(.012,-1.51,-.415);
     for(const arm of shen.arms) arm.hand.visible=false;
     const reachBar=armReach(shen,1), reachSlot=armReach(shen,0);
-    const skin=new THREE.MeshPhysicalMaterial({color:0x51473f,map:hideMap,roughness:.95,specularIntensity:.06});
+    const palmGrain=painted(256,256,g=>{
+      g.fillStyle='#948070'; g.fillRect(0,0,256,256);
+      g.globalAlpha=.66; g.drawImage(hideMap.image,0,0,256,256);
+    });
+    const skin=new THREE.MeshPhysicalMaterial({color:0x51473f,map:palmGrain,roughness:.95,specularIntensity:.06});
     const nails=matte(0x50443e,.94);
     softenTorchHighlight(skin,.26);
     softenTorchHighlight(nails,.21);
@@ -1934,7 +1970,9 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
       oval(tip,nails,endX+.001,-.003,endZ+.0035,r*.98,r*.59,.0013).rotation.y=.48;
       fingerJoints.push(knuckle,tip);
     }
-    cable(hand,skin,[[-.051,-.040,-.068],[-.053,-.013,-.039],[-.037,.008,.009],[-.032,.021,.021]],.0103);
+    const thumbTip:XYZ=[-.032,.021,.021];
+    cable(hand,skin,[[-.051,-.040,-.068],[-.049,-.013,-.047],[-.037,.008,.006],thumbTip],.0103);
+    oval(hand,skin,...thumbTip,.0103,.0103,.0103);
     const cuff=group(hand,'Mended work-jacket cuff',-.049,-.031,-.110);
     const sleeve=cushion(cuff,shen.finishes[0],0,0,0,.096,.082,.086,.020);sleeve.rotation.z=-.22;
     const horn=new THREE.MeshPhysicalMaterial({color:0x282722,roughness:.98,specularIntensity:0});
@@ -2095,8 +2133,17 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
       for(const y of [.29,.87,1.56,2.06]) box(skin,steel,0,y,.075,1.47,.060,.028);
       sign(skin,'ISO-06','感官剥夺隔离室','ISOLATION',0,1.74,.09,0,.94);
       if (side === -1) {
-        toggle(skin, .35, 1.09, .08, .86, brass);
-        sign(skin,'EXIT','室内机械解锁','EMERGENCY RELEASE',.08,1.35,.09,0,.57);
+        const release=group(skin,'Inside emergency release',.35,1.09,.08);
+        const lever=toggle(release,0,0,0,.86,brass);
+        const gripBand=matte(0xa4ae96,.74,.12);
+        gripBand.emissive.setHex(0x92ad91); gripBand.emissiveIntensity=.085;
+        rod(lever,gripBand,[-.055,.045,.17],[.055,.045,.17],.0297).name='Release grip band';
+        const pilot=indicator(release,0,.104,.022,0x84c995,.018);
+        pilot.name='Battery release indicator'; pilot.emissiveIntensity=1.15;
+        spot(release,'Release indicator spill',new THREE.SpotLight(0x94cca0,.036,.38,1.04,.77,2),
+          [0,.104,.052],[.012,-.039,0]);
+        const legend=sign(skin,'EXIT','室内机械解锁','EMERGENCY RELEASE',.08,1.35,.09,0,.57);
+        legend.emissiveMap=legend.map; legend.emissive.setHex(0xafc7a5); legend.emissiveIntensity=.075;
       }
     }
     // The motor housing can still be targeted after the plate enters its pocket.
@@ -2135,7 +2182,17 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
 
   function buildIsolation() {
     const room=group(root,'ISO-06 · 感官剥夺隔离室');
-    const foam=createAcousticFoamPBR(); foam.color.setHex(0x9e9c92);
+    const foam=createAcousticFoamPBR(); foam.color.setHex(0xb5c0c4); foam.roughness=.86;
+    // Diffuse ceiling bounce on the four wedge faces. The bases share a dark,
+    // occluded seam while the upward-facing facet (second UV quarter) sees the lintel.
+    foam.flatShading=true;
+    foam.lightMap=painted(32,16,g=>{
+      for (const [i,tip] of ['#acbcc2','#dee5e6','#9baab0','#75828a'].entries()) {
+        const bounce=g.createLinearGradient(0,0,0,16);
+        bounce.addColorStop(0,tip); bounce.addColorStop(1,'#657379');
+        g.fillStyle=bounce; g.fillRect(i*8,0,8,16);
+      }
+    });
     // Each panel field is a single draw. Local +Y is the tip of a worn four-sided wedge.
     const wedge=new THREE.ConeGeometry(1,1,4,1,false,Math.PI/4);
     const stamp=new THREE.Object3D(), shade=new THREE.Color();
@@ -2162,6 +2219,15 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
     foamField(0,.43,-4.086,9.82,.84,Math.PI);
     foamField(0,3.07,-4.086,9.82,.95,Math.PI);
     for(const x of [-4.14,4.14]) foamField(x,1.75,-4.086,1.53,1.60,Math.PI);
+    // Skim the window cheeks and adjoining side walls from the ceiling returns.
+    const slot=matte(0x8e9b9c,.83); slot.emissive.setHex(0xb2c3c7);
+    const wallLights=[-1,1].map(side=>{
+      const unit=group(room,'Recessed wall washer',side*3.28,3.55,-5.06);
+      box(unit,steel,0,0,0,.31,.10,.15);
+      box(unit,slot,0,-.052,0,.21,.012,.047);
+      return spot(unit,'Window flank grazing light',new THREE.SpotLight(0xb6c8ce,0,4.9,.94,.67,2),
+        [0,-.067,0],[side*1.36,-1.69,.32]);
+    });
     for(const x of [-2.115,2.115]) {
       const end=x<0?-10.79:-8.94;
       box(room,alloy,x,-.04,-7.49,.079,.09,6.94);
@@ -2181,29 +2247,30 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
       box(cheek,steel,0,0,0,w,1.94,.031);
       plane(cheek,scratches,0,0,.018,w*.97,1.89);
     }
-    const tally=group(room,'Tally scratches beside release',4.744,1.38,-8.73,-halfPi);
-    box(tally,steel,0,0,-.072,.44,.26,.165);
+    const tally=group(room,'Tally scratches beside release',4.744,1.38,-8.67,-halfPi);
+    const scuffed=steel.clone(); scuffed.color.setHex(0x8b9189); scuffed.metalness=.38;
+    box(tally,scuffed,0,0,-.072,.56,.31,.165);
     const cuts=painted(320,176,g=>{
       const r=seededRandom(601);
       for(let set=0;set<3;set++) for(let mark=0;mark<5;mark++) {
         const x=16+set*99+mark%4*17+r()*6,y=32+r()*23;
         const dx=mark===4?61:3-r()*9,dy=mark===4?-30:52+r()*34;
         const startY=mark===4?y+57:y;
-        for (const [offset,color] of [[0,'#2c251f'],[1.7,'#b6aa8b']] as const) {
+        for (const [offset,color,width] of [[0,'#312d29',4.0],[2.1,'#cfc4a8',2.8]] as const) {
           g.beginPath();g.moveTo(x+offset,startY);
           g.lineTo(x+offset+dx*.43-2,startY+dy*.42);g.lineTo(x+offset+dx,startY+dy);
-          g.strokeStyle=color;g.lineWidth=mark===4?2.1:1.6;g.stroke();
+          g.strokeStyle=color;g.lineWidth=width*(mark===4?1.14:1);g.stroke();
         }
       }
     });
-    plane(tally,new THREE.MeshStandardMaterial({map:cuts,transparent:true,depthWrite:false,roughness:.93}),
-      0,0,.012,.426,.246);
-    const pilot=group(room,'Inside release pilot',4.72,1.95,-8.57,-halfPi);
+    plane(tally,new THREE.MeshStandardMaterial({map:cuts,transparent:true,depthWrite:false,roughness:.72}),
+      0,0,.012,.548,.30).name='Incised tally strokes';
+    const pilot=group(room,'Inside release pilot',4.72,1.95,-8.41,-halfPi);
     box(pilot,steel,0,0,-.066,.21,.10,.213);
     const frosted=matte(0xa4ada1,.90);frosted.emissive.setHex(0xb8c9b0);
     box(pilot,frosted,0,-.035,.050,.151,.036,.026);
-    const grazing=spot(pilot,'Inside release grazing light',new THREE.SpotLight(0xb5c8b0,2.1,2.85,.83,.76,2),
-      [-.02,-.064,.15],[-.95,-.85,-.13]);
+    const grazing=spot(pilot,'Inside release grazing light',new THREE.SpotLight(0xb8cab6,0,3.1,.92,.62,2),
+      [-.02,-.064,.15],[-.70,-.88,-.15]);
     const chair=grounded(room,'Bolted restraint chair',.02,-7.51,.19,1.18,1.29);
     const putty=steel.clone();
     putty.name='Chipped putty enamel'; putty.color.setHex(0x98948b);
@@ -2228,15 +2295,15 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
     cable(chair,leather,[[-.306,.717,-.20],[-.316,.713,.22],[-.289,.710,.313],
       [0,.709,.332],[.29,.71,.313],[.316,.714,.22],[.306,.717,-.20]],.006);
     const back=group(chair,'Restraining backrest',0,.66,-.278); back.rotation.x=-.105;
-    for(const x of [-.295,.295]) rod(back,alloy,[x,-.16,0],[x,1.01,0],.033);
+    for(const x of [-.295,.295]) rod(back,buckleSteel,[x,-.16,0],[x,1.01,0],.033);
     cushion(back,putty,0,.53,0,.63,.96,.093,.014).name='Enamel back shell';
     cushion(back,padHide,0,.52,.068,.614,.915,.107,.042);
     for (const side of [-1,1]) for (const y of [.10,.95])
       rod(back,buckleSteel,[side*.273,y,-.047],[side*.273,y,-.053],.013);
     for(const side of [-1,1]) {
-      cable(back,leather,[[side*.277,.102,.108],[side*.290,.19,.115],
+      cable(back,padHide,[[side*.277,.102,.108],[side*.290,.19,.115],
         [side*.290,.826,.115],[side*.270,.94,.105]],.0055);
-      rod(back,alloy,[side*.086,.91,.032],[side*.086,1.067,.032],.015);
+      rod(back,buckleSteel,[side*.086,.91,.032],[side*.086,1.067,.032],.015);
     }
     cushion(back,padHide,0,1.062,.052,.354,.196,.125,.056);
     for(const y of [.32,.72]) {
@@ -2250,7 +2317,7 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
         rod(strap,buckleSteel,[.174,side*.043,.155],[.269,side*.043,.155],.006);
         rod(strap,buckleSteel,[.221+side*.047,-.042,.155],[.221+side*.047,.042,.155],.006);
       }
-      rod(back,alloy,[.210,y,.161],[.266,y,.161],.004);
+      rod(back,buckleSteel,[.210,y,.161],[.266,y,.161],.004);
       for(const x of [-.25,-.20,-.15]) oval(back,black,x,y,.147,.006,.004,.002);
     }
     for(const side of [-1,1]) {
@@ -2279,7 +2346,10 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
     item(chair,'ITEM-WHEEL-MAIN',.228,.101,-.516,-halfPi,.15);
     collider(.02,-7.51,1.21,1.32,'Restraint chair base');
     return {releaseLight(blackout:boolean) {
-      grazing.intensity=blackout ? .52 : 2.1; frosted.emissiveIntensity=blackout ? .24 : .80;
+      grazing.intensity=blackout ? 1.6 : 3.65; frosted.emissiveIntensity=blackout ? .39 : .88;
+      for (const light of wallLights) light.intensity=blackout ? 2.3 : 7.2;
+      slot.emissiveIntensity=blackout ? .16 : .42;
+      foam.lightMapIntensity=blackout ? 6.8 : 10;
     }};
   }
 
@@ -2313,7 +2383,7 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
     });
     const skin=new THREE.MeshPhysicalMaterial({color:0x786b60,map:pores,bumpMap:pores,bumpScale:.00012,
       roughness:.92,specularIntensity:.16});
-    const lip=matte(0x54413a,.93), crease=matte(0x392e29,.96);
+    const lip=matte(0x54413a,.93), crease=matte(recessed?0x493c34:0x392e29,.96);
     const hair=new THREE.MeshPhysicalMaterial({name:'Shen hair',color:0x111214,roughness:.98,metalness:0,specularIntensity:0});
     softenTorchHighlight(hair,.024);
     const strands=painted(192,192,g=>{
@@ -2327,7 +2397,14 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
     });
     hair.map=hair.bumpMap=strands;hair.bumpScale=.00026;
     const eyeMap=painted(128,48,g=>{
-      g.fillStyle='#938779';g.fillRect(0,0,128,48);
+      g.fillStyle='#938779';
+      if (recessed) {
+        const sclera=g.createLinearGradient(0,0,128,0);
+        sclera.addColorStop(0,'#6c5e55'); sclera.addColorStop(.27,'#877e73');
+        sclera.addColorStop(.73,'#877e73'); sclera.addColorStop(1,'#716258');
+        g.fillStyle=sclera;
+      }
+      g.fillRect(0,0,128,48);
       const iris=g.createRadialGradient(64,23,0,64,23,20);
       iris.addColorStop(0,'#171614');iris.addColorStop(.39,'#201d19');
       iris.addColorStop(.47,'#544639');iris.addColorStop(.83,'#483b30');iris.addColorStop(1,'#302e27');
@@ -2336,8 +2413,8 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
       lid.addColorStop(0,'#271d16af');lid.addColorStop(.48,'#32292118');lid.addColorStop(1,'#614d411a');
       g.fillStyle=lid;g.fillRect(0,0,128,48);
     });
-    const cornea=new THREE.MeshPhysicalMaterial({map:eyeMap,color:0xb1a9a0,roughness:.49,
-      specularIntensity:.28,clearcoat:.11,clearcoatRoughness:.42});
+    const cornea=new THREE.MeshPhysicalMaterial({map:eyeMap,color:0xb1a9a0,roughness:recessed ? .55 : .49,
+      specularIntensity:recessed ? .22 : .28,clearcoat:.11,clearcoatRoughness:.42});
     const gauss=(u:number,v:number)=>Math.exp(-u*u-v*v);
     const widthAt=(y:number)=>.063+.029*smoothstep(y,-.082,.013)+.007*smoothstep(y,.093,.17);
     const mouthY=(x:number)=>-.028-.0032*(x/.024)**2-.0011*gauss(x/.006,0)+.0011*Math.sin(x*88);
@@ -2369,7 +2446,7 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
       const lips=Math.exp(-((x/.023)**4)-((y-mouthY(x))/.0067)**2)*front;
       const noseSide=gauss((ax-.015)/.009,(y-.036)/.028), cheekHollow=gauss((ax-.061)/.020,(y+.002)/.019);
       const side=recessed ? .48+.54*smoothstep(-x+.22*(y-.04),-.046,.052) : .67+.24*smoothstep(-x,-.07,.07);
-      const recess=(recessed ? .64 : .53)*orbit + (recessed ? .28 : .13)*cheekHollow;
+      const recess=(recessed ? .56 : .53)*orbit + (recessed ? .28 : .13)*cheekHollow;
       const stain=side*(1-front*(recess+.63*brow+.50*ala+.10*noseSide));
       colors.push(stain*(1-.12*lips),stain*(.99-.38*lips),stain*(.97-.32*lips));
     }
@@ -2393,7 +2470,7 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
         if(v===1) upper.push([x,y,z]); else if(v===0) lower.push([x,y,z]);
       }
       sclera.computeVertexNormals();mesh(eye,sclera,cornea);
-      cable(eye,crease,upper,.00085);cable(eye,lip,lower,.00065);
+      cable(eye,crease,upper,recessed ? .00074 : .00085);cable(eye,lip,lower,.00065);
     }
     const vermilion=new THREE.PlaneGeometry(1,1,32,10), mouth=vermilion.attributes.position;
     const lipTone:number[]=[];
@@ -3513,7 +3590,8 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
       if (scene.environment===environment) {
         scene.environment=priorEnvironment; scene.environmentIntensity=priorIntensity;
       }
-      environment.dispose(); hidingSpots.clear();
+      // The cabinet finishes own the shared environment texture in disposeMeshResources below.
+      hidingSpots.clear();
       control.dispose();corridor.dispose();consoleTarget?.dispose();
       if(recordings) root.add(recordings.reel);
       root.traverse(o=>{if(o instanceof THREE.SpotLight || o instanceof THREE.PointLight || o instanceof THREE.DirectionalLight) o.dispose();});
