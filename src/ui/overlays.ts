@@ -185,6 +185,7 @@ export class OverlayManager {
   private hintsExpanded = false;
 
   private renderedDialogueKey = '';
+  private renderedModalKey = '';
   private actBannerTimer = 0;
 
   constructor(container: HTMLElement, cb: OverlayCallbacks) {
@@ -592,9 +593,21 @@ export class OverlayManager {
   }
 
   private renderModal(state: GameState): void {
-    this.modalLayer.innerHTML = '';
     const open = this.activeOverlay !== 'none';
+    const nextKey = open
+      ? this.activeOverlay === 'case_board'
+        ? `case_board:${this.caseTab}`
+        : this.activeOverlay
+      : '';
+    const sameView = open && nextKey === this.renderedModalKey;
+    const prevBodyScroll = sameView ? (this.modalLayer.querySelector<HTMLElement>('.modal-body')?.scrollTop ?? 0) : 0;
+    const prevPaneScrolls = sameView
+      ? Array.from(this.modalLayer.querySelectorAll<HTMLElement>('.case-pane')).map((n) => n.scrollTop)
+      : [];
+
+    this.modalLayer.innerHTML = '';
     this.modalLayer.classList.toggle('is-open', open);
+    this.renderedModalKey = nextKey;
     if (!open) return;
 
     switch (this.activeOverlay) {
@@ -626,6 +639,15 @@ export class OverlayManager {
       case 'ending':
         this.renderEndingScreen(state);
         break;
+    }
+
+    if (sameView) {
+      const nextBody = this.modalLayer.querySelector<HTMLElement>('.modal-body');
+      if (nextBody && prevBodyScroll > 0) nextBody.scrollTop = prevBodyScroll;
+      const nextPanes = this.modalLayer.querySelectorAll<HTMLElement>('.case-pane');
+      prevPaneScrolls.forEach((top, i) => {
+        if (nextPanes[i] && top > 0) nextPanes[i].scrollTop = top;
+      });
     }
   }
 
@@ -1070,7 +1092,9 @@ export class OverlayManager {
       'hud-meta',
       isDorm
         ? '四位机械拨轮挂锁。宿舍医务角或留班记录里或许留着后勤换锁的便签。'
-        : '铁皮物证柜，支持钥匙直开或四位机械密码。',
+        : hasKey
+          ? '可点击上方按钮用钥匙直接开锁，或在下方输入正确的四位机械密码。'
+          : '铁皮物证柜，支持钥匙直开或四位机械密码。',
     );
     hint.style.marginTop = '0';
 
@@ -1299,11 +1323,7 @@ export class OverlayManager {
         row.style.gap = '6px';
         row.style.marginTop = '8px';
 
-        const selBtn = el('button', 'btn btn-ghost', isA ? '已选入槽位 A' : isB ? '已选入槽位 B' : '选入比对');
-        selBtn.type = 'button';
-        selBtn.style.padding = '4px 9px';
-        selBtn.style.fontSize = '11.5px';
-        selBtn.addEventListener('click', () => {
+        const togglePick = () => {
           if (this.pickA === id) this.pickA = null;
           else if (this.pickB === id) this.pickB = null;
           else if (!this.pickA) this.pickA = id;
@@ -1312,8 +1332,19 @@ export class OverlayManager {
             this.pickA = this.pickB;
             this.pickB = id;
           }
-          this.renderModal(state);
+          this.renderModal(this.lastState ?? state);
+        };
+
+        card.addEventListener('click', (e) => {
+          if ((e.target as HTMLElement | null)?.closest('button')) return;
+          togglePick();
         });
+
+        const selBtn = el('button', 'btn btn-ghost', isA ? '已选入槽位 A' : isB ? '已选入槽位 B' : '选入比对');
+        selBtn.type = 'button';
+        selBtn.style.padding = '4px 9px';
+        selBtn.style.fontSize = '11.5px';
+        selBtn.addEventListener('click', togglePick);
         row.append(selBtn);
 
         if (id in DOCUMENTS || id in TAPES) {

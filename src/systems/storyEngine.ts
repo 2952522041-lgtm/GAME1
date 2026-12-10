@@ -156,8 +156,10 @@ export function tryUnlockDormLocker(state: GameState, code: string): GameState {
 }
 export function tryUnlockArchiveCabinet(state: GameState, code?: string): GameState {
   if (state.ending !== 'none' || state.archiveCabinetUnlocked) return state;
-  return code === STORY_CONSTANTS.archiveCabinetCode || state.keyItems.includes('ITEM-ARC-KEY')
-    ? { ...state, archiveCabinetUnlocked: true } : state;
+  const ok = code !== undefined
+    ? code === STORY_CONSTANTS.archiveCabinetCode
+    : state.keyItems.includes('ITEM-ARC-KEY');
+  return ok ? { ...state, archiveCabinetUnlocked: true } : state;
 }
 export function tryOpenSecretStash(state: GameState): GameState {
   if (state.ending !== 'none' || state.secretStashOpened || !state.discoveredEvidence.includes('CLUE-SCRATCH-STASH')) return state;

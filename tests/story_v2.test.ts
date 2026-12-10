@@ -184,6 +184,8 @@ describe('physical evidence, locks and the tape deck', () => {
     expect(locker.keyItems).toEqual(['ITEM-ARC-KEY']);
     expect(tryUnlockDormLocker(locker, '1114')).toBe(locker);
     expect(discoverDocument(locker, 'DOC-LETTER').discoveredDocuments).toEqual(['DOC-LETTER']);
+    expect(tryUnlockArchiveCabinet(locker, '9999')).toBe(locker);
+    expect(tryUnlockArchiveCabinet(locker, '')).toBe(locker);
     expect(tryUnlockArchiveCabinet(locker).archiveCabinetUnlocked).toBe(true);
     expect(tryUnlockArchiveCabinet(s, '0419').archiveCabinetUnlocked).toBe(true);
     const stash = tryOpenSecretStash(discoverDocument(s, 'DOC-SCRATCH'));
