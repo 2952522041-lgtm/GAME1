@@ -2,46 +2,62 @@ export type RoomId =
   | 'CR-01'
   | 'COR-02'
   | 'PWR-03'
-  | 'ARC-04'
-  | 'ANE-ACCESS'
-  | 'ANE-05';
+  | 'DOR-04'
+  | 'ARC-05'
+  | 'ISO-06'
+  | 'DUCT-07';
 
-export type CircuitId =
-  | 'CTRL_CORE'
-  | 'CORRIDOR_LIGHT'
-  | 'ARCHIVE_DECK'
-  | 'CHAMBER_LOCK'
-  | 'CHAMBER_AMP'
-  | 'AIRLOCK_HYDRO';
+export type PowerZoneId =
+  | 'ZONE_CORRIDOR'
+  | 'ZONE_DORM_ARC'
+  | 'ZONE_ISO'
+  | 'ZONE_EXIT_VALVE';
 
-export type StaffId = 'LIN-01' | 'CHEN-02' | 'ZHOU-03' | 'SHEN-04';
+export type StoryAct = 1 | 2 | 3 | 4;
+
+export type CharacterId = 'CHEN' | 'SHEN' | 'ZHOU' | 'LIN' | 'WANG' | 'PLAYER';
 
 export type DocumentId =
-  | 'DOC-01'
-  | 'DOC-02'
-  | 'DOC-03'
-  | 'DOC-04'
-  | 'DOC-05'
-  | 'DOC-06'
-  | 'ITEM-BADGE';
+  | 'DOC-ORDER'
+  | 'DOC-SLOT-NOTE'
+  | 'DOC-PUMP-LOG'
+  | 'ITEM-ZHOU-REMAINS'
+  | 'ITEM-HARDHAT'
+  | 'DOC-MEDICAL'
+  | 'DOC-LETTER'
+  | 'DOC-EXP-LOG'
+  | 'DOC-PHOTO'
+  | 'DOC-SCRATCH'
+  | 'DOC-LEDGER';
 
-export type TapeId = 'TAPE-A' | 'TAPE-B' | 'TAPE-C';
+export type TapeId = 'TAPE-WANG' | 'TAPE-2001';
+
+export type KeyItemId =
+  | 'ITEM-ARC-KEY'
+  | 'ITEM-WHEEL-MAIN'
+  | 'ITEM-WHEEL-BACKUP';
 
 export type EvidenceId =
   | DocumentId
   | TapeId
-  | 'LOG-SWIPE-2314'
-  | 'LOG-OVERRIDE-2316'
-  | 'LOG-VOLT-2317'
-  | 'CLUE-BADGE-UV'
-  | 'CLUE-TAPE-A-FREQ'
-  | 'CLUE-TAPE-B-VOICE'
-  | 'CLUE-TAPE-C-HARMONIC'
-  | 'CLUE-PLATE-UV';
+  | 'CLUE-BLOOD-TRAIL-UV'
+  | 'CLUE-ZHOU-DEAD'
+  | 'CLUE-WANG-TAPE'
+  | 'CLUE-2001-TAPE'
+  | 'CLUE-PHOTO-REFLECTION'
+  | 'CLUE-CHEN-LEFT-HAND'
+  | 'CLUE-SCRATCH-STASH';
+
+export type BulkheadChoice = 'none' | 'SEAL_SHEN' | 'SEAL_CHEN' | 'SEAL_BOTH';
 
 export type FlashlightMode = 'off' | 'white' | 'uv';
 
-export type EndingType = 'none' | 'true_zero_phase' | 'bad_protocol_zero' | 'secret_echo_10';
+export type EndingType =
+  | 'none'
+  | 'true_dawn_escape'
+  | 'bad_freed_killer'
+  | 'secret_seal_both'
+  | 'bad_killed_underground';
 
 export type OverlayType =
   | 'none'
@@ -50,26 +66,28 @@ export type OverlayType =
   | 'inspect'
   | 'breaker'
   | 'tape_deck'
-  | 'terminal'
-  | 'oscilloscope'
-  | 'evidence_box'
-  | 'evidence_board'
-  | 'airlock_keypad'
+  | 'dorm_locker'
+  | 'archive_cabinet'
+  | 'bulkhead_control'
+  | 'case_board'
   | 'ending';
 
 export type InteractableKind =
   | 'document'
   | 'tape'
-  | 'badge'
+  | 'key_item'
+  | 'intercom_chen'
+  | 'intercom_shen'
+  | 'cctv_desk'
   | 'breaker_panel'
   | 'tape_deck'
-  | 'terminal'
-  | 'oscilloscope'
-  | 'evidence_box'
+  | 'dorm_locker'
+  | 'archive_cabinet'
+  | 'secret_stash'
+  | 'bulkhead_control'
   | 'door'
   | 'exit_door'
-  | 'transducer_ring'
-  | 'whiteboard';
+  | 'blood_trail';
 
 export interface InteractableDef {
   id: string;
@@ -78,45 +96,56 @@ export interface InteractableDef {
   sublabel?: string;
   roomId: RoomId;
   targetId?: string;
-  requiresCircuit?: CircuitId;
+  requiresZone?: PowerZoneId;
 }
 
-export interface CircuitSpec {
-  id: CircuitId;
+export interface PowerZoneSpec {
+  id: PowerZoneId;
   code: string;
   name: string;
   description: string;
-  kw: number;
   defaultOn: boolean;
 }
 
-export interface StaffProfile {
-  id: StaffId;
+export interface CharacterDossier {
+  id: CharacterId;
   name: string;
   role: string;
-  clearance: string;
-  bio: string;
+  claimedStatus: string;
+  knownTraits: string;
+  portraitHint: string;
 }
+
+export type ArtifactVisualKind =
+  | 'paper'
+  | 'blood_note'
+  | 'diary'
+  | 'medical'
+  | 'polaroid'
+  | 'remains'
+  | 'hardhat'
+  | 'scratch_plate'
+  | 'ledger';
 
 export interface DocumentSpec {
   id: DocumentId;
   title: string;
   subtitle: string;
   roomId: RoomId;
-  kind: 'paper' | 'strip_chart' | 'blueprint' | 'metal_plate' | 'badge';
+  kind: ArtifactVisualKind;
   frontText: string[];
   backText: string[];
-  uvBackText?: string[];
   uvFrontText?: string[];
+  uvBackText?: string[];
   summary: string;
+  horrorNote?: string;
   unlocksEvidence: EvidenceId[];
   uvUnlocksEvidence?: EvidenceId[];
 }
 
-export interface TapeFilterState {
+export interface TapePlaybackMode {
+  speed: 'normal' | 'slow';
   reverse: boolean;
-  halfSpeed: boolean;
-  bandpass: boolean;
 }
 
 export interface TapeSpec {
@@ -125,11 +154,10 @@ export interface TapeSpec {
   roomId: RoomId;
   durationSec: number;
   normalTranscript: string;
-  processedHint: string;
-  requiredFilter: TapeFilterState;
+  hintText: string;
+  requiredMode: TapePlaybackMode;
   decodedTranscript: string;
-  carrierHz: number;
-  harmonicRatio?: number;
+  speakerMood: 'terrified' | 'cold';
   unlocksEvidence: EvidenceId;
 }
 
@@ -139,89 +167,122 @@ export interface ContradictionSpec {
   evidenceA: EvidenceId;
   evidenceB: EvidenceId;
   conclusion: string;
+  exposesCharacter: 'CHEN' | 'SHEN' | 'SPONSOR';
+}
+
+export interface DialogueChoice {
+  id: string;
+  text: string;
+  requiresEvidence?: EvidenceId;
+  nextNodeId?: string;
+  chenTrustDelta?: number;
+  shenTrustDelta?: number;
+  triggersBlackout?: boolean;
+  angerBurst?: boolean;
+  unlocksEvidence?: EvidenceId;
+}
+
+export interface DialogueNode {
+  id: string;
+  speaker: 'CHEN' | 'SHEN' | 'SYSTEM';
+  speakerLabel: string;
+  channel: 'pa_intercom' | 'duct_handset' | 'slot_whisper' | 'narration';
+  lines: string[];
+  choices?: DialogueChoice[];
+  autoAdvanceNextId?: string;
 }
 
 export interface HintTier {
   id: string;
-  stage: 'power' | 'archive' | 'forensics' | 'oscilloscope' | 'escape';
+  act: StoryAct;
   title: string;
   tier1: string;
   tier2: string;
   tier3: string;
 }
 
-export interface OscilloscopeState {
-  frequencyHz: number;
-  phaseDeg: number;
-  harmonicRatio: number; // 1.0, 1.25, 1.5 (3:2), 2.0
-  mode: 'idle' | 'cancelled' | 'constructive';
-  residualPercent: number;
-  capacitorHoldSec: number;
+export interface StalkerState {
+  active: boolean;
+  phase: 'dormant' | 'approaching' | 'patrolling' | 'hunting' | 'banging_door' | 'retreating';
+  position: [number, number, number];
+  yaw: number;
+  patrolTimerSec: number;
+  detection: number; // 0..100
+  alertReason: string;
+  doorBangTimerSec: number;
 }
 
-export interface ForensicSubmission {
-  culprit: StaffId | '';
-  timestamp: string;
-  anchorCircuit: CircuitId | '';
-}
-
-export interface AnomalyEvent {
+export interface HorrorEvent {
   id: string;
   type:
-    | 'pipe_knock'
-    | 'chair_rotate'
-    | 'glass_silhouette'
-    | 'fluorescent_die'
-    | 'tape_click'
-    | 'footsteps_behind'
-    | 'breathing_vent'
-    | 'breaker_trip'
-    | 'sensory_breach';
+    | 'exit_slam'
+    | 'slot_note_slide'
+    | 'pipe_triple_knock'
+    | 'glass_figure_loom'
+    | 'blackout_start'
+    | 'blackout_end'
+    | 'stalker_footsteps'
+    | 'crowbar_scrape'
+    | 'door_pounding'
+    | 'stalker_grab_hit'
+    | 'cctv_figure_flash'
+    | 'intercom_cough'
+    | 'sedative_hiss';
   roomId: RoomId;
   intensity: number;
   timestampMs: number;
+  position?: [number, number, number];
 }
 
-export interface ThreatState {
-  level: number; // 0..100
+export interface HorrorState {
+  dread: number; // 0..100
   noiseDb: number; // 20..95
-  peakLevel: number;
-  breachCount: number;
+  peakDread: number;
+  blackoutActive: boolean;
+  blackoutRemainingSec: number;
   overloadTimerSec: number;
-  silhouetteAlpha: number;
+  windowFigureAlpha: number;
+  windowFigureClose: boolean;
   cmosGlitch: number; // 0..1
-  chairRotated: boolean;
-  corridorLightDead: boolean;
-  glassCondensationVisible: boolean;
-  cooldownSec: number;
+  injuries: number; // 0..2 (2 => bad_killed_underground)
+  heartbeatIntensity: number; // 0..1
+  slotNoteSlid: boolean;
+  bloodTrailDiscovered: boolean;
+  act3Triggered: boolean;
+  act3Survived: boolean;
+  stalker: StalkerState;
 }
 
 export interface GameState {
   version: number;
   started: boolean;
   elapsedSec: number;
+  act: StoryAct;
   currentRoom: RoomId;
   playerPos: [number, number, number];
   playerYaw: number;
   playerPitch: number;
   flashlightMode: FlashlightMode;
   battery: number; // 0..100
-  circuits: Record<CircuitId, boolean>;
+  zones: Record<PowerZoneId, boolean>;
   discoveredDocuments: DocumentId[];
   uvScannedDocuments: DocumentId[];
   collectedTapes: TapeId[];
   decodedTapes: TapeId[];
+  keyItems: KeyItemId[];
   discoveredEvidence: EvidenceId[];
   solvedContradictions: string[];
-  evidenceBoxUnlocked: boolean;
-  terminalAuditViewed: boolean;
-  oscilloscope: OscilloscopeState;
-  protocolSubmitted: boolean;
-  protocolVerified: boolean;
-  protocolAttempts: number;
-  protocolSubmission: ForensicSubmission;
+  dormLockerUnlocked: boolean;
+  archiveCabinetUnlocked: boolean;
+  secretStashOpened: boolean;
+  wheelMountedOnExit: boolean;
+  bulkheadChoice: BulkheadChoice;
+  chenTrust: number; // -100..100
+  shenTrust: number; // -100..100
+  seenDialogues: string[];
+  activeDialogueId: string | null;
   hintLevelsUnlocked: Record<string, number>;
-  threat: ThreatState;
+  horror: HorrorState;
   ending: EndingType;
   notes: string;
 }
