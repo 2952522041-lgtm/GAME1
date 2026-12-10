@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { SoundEngine } from '../audio/soundEngine';
-import { CONTRADICTIONS, DIALOGUES, DOCUMENTS, EVIDENCE_CATALOG, POWER_ZONES, TAPES } from '../data/storyData';
-import { EXPANSION_CALLOUTS, EXPANSION_CONTRADICTIONS, EXPANSION_DIALOGUES, EXPANSION_DOCUMENTS,
+import { BUNKER_RESUME_POINTS, CONTRADICTIONS, DIALOGUES, DOCUMENTS, EVIDENCE_CATALOG, POWER_ZONES, TAPES } from '../data/storyData';
+import { ACT5_CALL_CLUES, EXPANSION_CALLOUTS, EXPANSION_CONTRADICTIONS, EXPANSION_DIALOGUES, EXPANSION_DOCUMENTS,
   EXPANSION_TAPES, EXPANSION_WAYPOINTS as W, getExpansionDialogueChoices, getExpansionRoomAt,
   type ExpansionEvidenceId, type ExpansionPoint, type ExpansionWaypointId } from '../data/expansionData';
 import { ACT5_ENDING_DURATIONS, crossedAct5Cues, LOFT_CLIMB_SECONDS, sampleAct5Ending, sampleLoftClimb,
@@ -16,10 +16,11 @@ import { buildBunkerWorld, type BunkerWorld, type HidingSpotPose } from '../grap
 import { FpsController, type ColliderBoxLike, type TargetedInteractable } from '../player/fpsController';
 import { cctvInterruption, cctvObservation } from '../systems/cctv';
 import { acceptGuCall, answerGatePhone, atAct5Waypoint, attemptAct5Escape, callAct5Police, chooseAct5DialogueOption,
-  collectPlayerPhone, createInitialAct5State, enterAct5FromExit, getVanPatrolPose, reconnectGateLine, startShenRainDialogue,
+  collectPlayerPhone, createInitialAct5State, enterAct5FromExit, getCaseDiscoveries, getVanPatrolPose, reconnectGateLine, startShenRainDialogue,
   stepAct5Stealth, strikeFuelDrums, triggerYardDistraction, unlockGateCabinet, type Act5Route, type Act5State,
   type Act5StealthInput, type PolicePhone } from '../systems/act5Engine';
 import { stepHorrorDirector } from '../systems/horrorDirector';
+import { loadCaseArchive, recordRunOutcome, saveCaseArchive, type ArchiveEndingId } from '../systems/dossierArchive';
 import { clearGameState, hasSavedGame, loadGameState, restoreExpansion, saveGameState } from '../systems/saveSystem';
 import { collectLoftItem, collectLoftTape, createInitialLoftState, discoverLoftDocument, dropLoftBolt,
   enterLoft, exitLoft, getLoftConfrontation, getLoftDialogueContext, getLoftSurveillance, readLoftLogUnderUv,
@@ -162,6 +163,7 @@ declare global {
       getState: () => GameState;
       teleport?: (pos: [number, number, number], yaw?: number, pitch?: number) => void;
       openOverlay?: (overlay: OverlayType, target?: InspectTarget) => void;
+      openArchiveGallery?: () => void;
       startNew?: () => void;
       triggerAct3?: () => void;
       enterLoft?: () => void;
@@ -193,6 +195,7 @@ export class GameApp {
   private target: TargetedInteractable | null = null;
   private lastActBanner: StoryAct = 1;
   private lastSpokenDialogueId: string | null = null;
+  private archiveReturnTo: OverlayType = 'title';
   private endingSeq: EndingSequence | { ending: Act5EndingType; elapsedSec: number } | null = null;
   private driverStride = 0;
   private outdoorCrouched = false;
@@ -278,6 +281,7 @@ export class GameApp {
         this.startNewInvestigation();
       },
       onCloseOverlay: () => this.closeOverlay(),
+      onOpenArchiveGallery: () => this.openOverlay('archive_gallery'),
       onOpenCaseBoard: () => this.openOverlay('case_board'),
       onOpenInspect: (target, returnToBoard) => this.openInspect(target, returnToBoard),
       onInspectBack: (docId) => this.handleInspectBack(docId),
@@ -529,6 +533,7 @@ export class GameApp {
     window.__SUB07_DEBUG__ = {
       getState: () => structuredClone(this.state),
       ...(qa && {
+        openArchiveGallery: () => this.openOverlay('archive_gallery'),
         startNew: () => this.startNewInvestigation(),
         teleport: (pos: [number, number, number], yaw = 0, pitch = 0) => {
           const currentRoom=this.playableRoomAt(pos);
@@ -619,7 +624,7 @@ export class GameApp {
     this.lastSaveAt = this.state.elapsedSec;
     this.player.battery = this.state.battery;
     this.player.setFlashlightMode('off');
-    this.activateAct5(attemptExitEscape(this.state));
+    this.activateAct5(attemptExitEscape(this.state), false);
     this.placeOutside([22.96, 1.82, 0], -1.48);
     this.syncWorldFromState(true);
     this.openOverlay('none');
@@ -671,7 +676,7 @@ export class GameApp {
   private continueSavedInvestigation(): void {
     const saved = loadGameState();
     if (!saved) {
-      this.startNewInvestigation();
+      this.openOverlay('title');
       return;
     }
     void this.sound.unlock().catch(() => {});
@@ -686,19 +691,28 @@ export class GameApp {
     this.ui.setCrankProgress(null);
     this.lastSpokenDialogueId = saved.activeDialogueId;
     this.state = { ...saved, started: true, expansion: restoreExpansion(saved.expansion) };
+    this.lungs.reserve = saved.breathReserve ?? 1;
+    this.lungs.gaspSec = saved.breathGaspSec ?? 0;
     const legacyYard = !!saved.expansion?.act5?.route && saved.expansion.act5.active === undefined && !this.loft.playerInLoft;
     const legacyEscape = saved.ending === 'true_dawn_escape' || saved.ending === 'secret_seal_both';
-    if (legacyEscape || legacyYard) this.activateAct5(attemptExitEscape(this.state));
+    const resumeYardFeet = legacyYard || (legacyEscape && this.act5.active && !this.loft.playerInLoft);
+    if (legacyEscape || legacyYard) this.activateAct5(attemptExitEscape(this.state), !resumeYardFeet);
     this.lastSaveAt = saved.elapsedSec;
     this.lastActBanner = this.state.act;
     this.setWalkingSurface();
     this.player.battery=saved.battery;
     this.player.setPose(this.state.playerPos, this.state.playerYaw, this.state.playerPitch);
-    if (legacyYard) this.placeOutside(this.act5.playerPos, saved.playerYaw, saved.playerPitch);
+    if (resumeYardFeet) this.placeOutside(this.act5.playerPos, saved.playerYaw, saved.playerPitch);
     if (this.loft.playerInLoft && this.world.getRoomAt(saved.playerPos[0],saved.playerPos[2],saved.playerPos[1])!=='LOFT-08')
       this.placeAtLadderStop('up');
     this.player.setFlashlightMode(this.state.flashlightMode);
     this.syncWorldFromState(true);
+    const spot = saved.hidingSpotId && this.world.getHidingSpotPose(saved.hidingSpotId);
+    if (spot && spot.roomId === this.state.currentRoom && this.state.ending === 'none' && this.act5.ending === 'none') {
+      this.enterHidingSpot(spot, true);
+    } else {
+      this.clearObstructedSpawn();
+    }
     if (this.act5.active && this.act5.ending !== 'none') {
       this.beginAct5Ending(this.act5.ending);
       this.renderEnding(0, performance.now()/1000, true);
@@ -709,7 +723,8 @@ export class GameApp {
       if (this.guOnLine()) this.openFieldPhone();
       else this.openOverlay('none');
       this.ui.toast('已读取上次夜班存档。', 'green');
-      if (legacyEscape) this.announceYard();
+      if (legacyEscape && !resumeYardFeet) this.announceYard();
+      else if (resumeYardFeet) this.persist();
       void this.player.requestPointerLock().catch(() => {});
     }
   }
@@ -720,6 +735,11 @@ export class GameApp {
   }
 
   private openOverlay(overlay: OverlayType, phone?: PhoneView): void {
+    if (overlay === 'title') this.ui.setHasSave(hasSavedGame());
+    if (overlay === 'archive_gallery') {
+      if (this.ui.current === overlay || this.endingSeq || this.loftClimb) return;
+      this.archiveReturnTo = this.ui.current;
+    }
     const leavingCctv = this.ui.current === 'cctv_monitor' && overlay !== 'cctv_monitor';
     if (overlay === 'cctv_monitor') {
       if (this.ui.current === overlay || !this.state.started || this.state.ending !== 'none' || this.endingSeq) return;
@@ -740,7 +760,8 @@ export class GameApp {
       overlay === 'none' && !this.hidingSpot && this.state.started && !this.endingSeq && this.state.ending === 'none'
         && !this.act5.activeDialogueId && this.act5.ending === 'none',
     );
-    this.ui.show(overlay, this.state, { phone });
+    const viewState = overlay === 'archive_gallery' && this.archiveReturnTo === 'title' ? loadGameState() ?? this.state : this.state;
+    this.ui.show(overlay, viewState, { phone });
     if (overlay === 'none') {
       this.maybeTriggerDialogueAudio();
       if (leavingCctv && this.relockAfterCctv) void this.player.requestPointerLock().catch(() => {});
@@ -764,6 +785,10 @@ export class GameApp {
   }
 
   private closeOverlay(): void {
+    if (this.ui.current === 'archive_gallery') {
+      this.openOverlay(this.archiveReturnTo);
+      return;
+    }
     if (this.guOnLine()) {
       if (this.ui.current === 'feature_phone') this.handleChooseDialogue('hang_up');
       else this.openFieldPhone();
@@ -786,6 +811,18 @@ export class GameApp {
     if (this.loft.playerInLoft) this.player.setFloorY(LOFT_FLOOR_Y, 1.57);
     else this.player.setFloorY(this.act5.active ? this.outdoorFloor(pos[0],pos[2]) : 0);
     this.player.setViewmodelVisible(true);
+  }
+
+  private clearObstructedSpawn(): void {
+    const { currentRoom, playerPos } = this.state;
+    if (currentRoom === 'LOFT-08' || isOutdoorRoom(currentRoom)) return;
+    const [x,,z] = playerPos;
+    const obstructed = this.world.colliders.some(b => b.active &&
+      Math.hypot(Math.max(b.minX - x, 0, x - b.maxX), Math.max(b.minZ - z, 0, z - b.maxZ)) < .35 - 1e-9);
+    if (!obstructed) return;
+    const pos: GameState['playerPos'] = [...BUNKER_RESUME_POINTS[currentRoom]];
+    this.state = { ...this.state, playerPos: pos };
+    this.player.setPose(pos, this.state.playerYaw, this.state.playerPitch);
   }
 
   private playableRoomAt([x,y,z]: ExpansionPoint): PlayableRoomId {
@@ -811,7 +848,7 @@ export class GameApp {
     const pos: GameState['playerPos']=[up ? LOFT_STEP_OFF : end.x,end.y,end.z];
     this.setWalkingSurface();
     this.player.setPose(pos,-Math.PI/2,0);
-    this.state={...this.state,currentRoom:up?'LOFT-08':'COR-02',playerPos:pos,playerYaw:-Math.PI/2,playerPitch:0};
+    this.state={...this.state,loftVisited:true,currentRoom:up?'LOFT-08':'COR-02',playerPos:pos,playerYaw:-Math.PI/2,playerPitch:0};
     this.target=null;
     this.roomCalloutPending=true;
   }
@@ -952,7 +989,7 @@ export class GameApp {
       this.driverStride = 0;
       this.outdoorCrouched = false;
       this.act5World.setVisible(false);
-      this.world.resetTransientVisuals();
+      this.world.resetTransientVisuals(isZonePowered(this.state, 'ZONE_ISO'), this.state.playerPos);
       this.ui.resetCctvMounts();
       const escaped = this.state.ending !== 'none' && this.state.ending !== 'bad_killed_underground';
       this.world.setExteriorPlayable(this.act5.active);
@@ -987,14 +1024,14 @@ export class GameApp {
       : [pose.pos[0], pose.pos[1], pose.pos[2]];
     if (this.act5.active) {
       // Evidence reread or recovered on a trip back down still belongs to this investigation.
-      const context = getLoftDialogueContext(this.loft, this.state);
-      this.act5 = { ...this.act5, playerPos: this.feetAt(safePos),
-        evidence: [...new Set([...this.act5.evidence, ...context.evidence])],
-        solvedContradictions: [...new Set([...this.act5.solvedContradictions, ...context.solvedContradictions])] };
+      this.act5 = { ...this.act5, playerPos: this.feetAt(safePos), ...getCaseDiscoveries(this.state) };
     }
     this.state = {
       ...this.state,
       playerPos: safePos,
+      hidingSpotId: this.hidingSpot?.id ?? null,
+      breathReserve: this.lungs?.reserve ?? 1,
+      breathGaspSec: this.lungs?.gaspSec ?? 0,
       playerYaw: this.hidingSpot ? this.hidingSpot.insideYaw : pose.yaw,
       playerPitch: this.hidingSpot ? 0 : pose.pitch,
       flashlightMode: this.player.flashlightMode,
@@ -1084,10 +1121,11 @@ export class GameApp {
     }
   }
 
-  private activateAct5(exit: GameState): boolean {
+  private activateAct5(exit: GameState, fileExit = true): boolean {
     if (exit.ending !== 'true_dawn_escape' && exit.ending !== 'secret_seal_both') return false;
     const act5 = enterAct5FromExit(this.act5, exit, this.loft);
     if (!act5.active) return false;
+    if (fileExit) this.fileEnding(exit.ending, { ...exit, expansion: { ...exit.expansion, act5 } });
     this.eHeld = this.cranking = false;
     this.exitCrankProgress = 0;
     this.target = null;
@@ -1111,19 +1149,20 @@ export class GameApp {
     this.sound.updateEnvironment({ zone, dt, rainIntensity: room === 'COR-02' ? .55 : 1, vanRunning: true, vanPos: W.driver_van.position });
   }
 
-  private enterHidingSpot(pose: HidingSpotPose): void {
+  private enterHidingSpot(pose: HidingSpotPose, restoring = false): void {
     this.hideFromPos.copy(this.camera.position);
     this.hidingSpot = pose;
-    this.hideLerp = 0;
+    this.hideLerp = restoring ? 1 : 0;
     this.hidePeekYaw = 0;
     this.hidePeekPitch = 0;
     this.hideDragPoint = null;
     this.eHeld = false;
     this.player.setFlashlightMode('off');
-    this.state = { ...this.state, flashlightMode: 'off', currentRoom: pose.roomId };
+    this.state = { ...this.state, flashlightMode: 'off', currentRoom: pose.roomId, hidingSpotId: pose.id };
     this.player.setEnabled(false);
-    this.sound.playHideEnter(pose.style);
-    this.ui.setHidingOverlay(pose.style, this.state.horror.stalker.active, pose.label);
+    if (restoring) this.camera.position.set(...pose.insidePos);
+    else this.sound.playHideEnter(pose.style);
+    this.ui.setHidingOverlay(pose.style, this.state.horror.stalker.active, pose.label, this.lungs.reserve, false, this.lungs.gaspSec > 0);
   }
 
   private exitHidingSpot(silent = false): void {
@@ -1131,6 +1170,7 @@ export class GameApp {
     if (!spot) return;
     this.releaseBreath();
     this.hidingSpot = null;
+    this.state = { ...this.state, hidingSpotId: null };
     this.hideDragPoint = null;
     this.ui.setHidingOverlay(null, false);
     this.player.setPose(spot.exitPos, spot.insideYaw, 0);
@@ -1358,9 +1398,15 @@ export class GameApp {
       }
       case 'door': {
         if (def.requiresZone && !isZonePowered(this.state, def.requiresZone)) {
+          const [x,,z] = this.player.getPose().pos;
+          if (def.id === 'door_iso' && this.world.releaseIsolationDoorFromInside(x, z)) {
+            this.sound.playDoorUnlock();
+            this.ui.toast('室内机械解锁柄已拉下。穿过门槛后，铁门会重新落锁。', 'green');
+            break;
+          }
           this.sound.playDoorLocked();
-          const z = POWER_ZONES[def.requiresZone];
-          this.ui.toast(`电磁门已锁死：先去旧泵房配电柜合上【第${z.code}路 · ${z.name}】。`, 'amber');
+          const zone = POWER_ZONES[def.requiresZone];
+          this.ui.toast(`电磁门已锁死：先去旧泵房配电柜合上【第${zone.code}路 · ${zone.name}】。`, 'amber');
         } else {
           this.sound.playDoorUnlock();
           this.ui.toast('气密铁门已通电解锁，可直接通行。', 'green');
@@ -1853,6 +1899,21 @@ export class GameApp {
     if (this.endingSeq && this.endingSeq.elapsedSec >= SKIP_AFTER_SECONDS) this.renderEnding(0, performance.now() / 1000, true);
   }
 
+  private fileEnding(endingId: ArchiveEndingId, game = this.state): void {
+    const loft = game.expansion?.loft;
+    const facts = getCaseDiscoveries(game);
+    const archive = loadCaseArchive();
+    const next = recordRunOutcome(archive, {
+      endingId, elapsedSec: game.elapsedSec, contradictions: facts.solvedContradictions,
+      // V1 indexes physical evidence and deductions. Telephone events live in the playable V2 slot.
+      evidenceIds: facts.evidence.filter(id => !Object.hasOwn(ACT5_CALL_CLUES, id)),
+      loftVisited: !!(game.loftVisited || (loft && (loft.playerInLoft || loft.paSabotaged || loft.lastPatrolStartMs !== null
+        || loft.discoveredLoftDocs.length || loft.collectedLoftItems.length || loft.zhaoTape !== 'missing'))),
+      act5Reached: !!game.expansion?.act5?.active,
+    });
+    if (next !== archive && !saveCaseArchive(next)) this.ui.toast('案卷写入失败，浏览器存储受限。', 'amber');
+  }
+
   private renderEnding(dt: number, nowSec: number, skip = false): void {
     const seq = this.endingSeq!;
     if (!('entry' in seq)) {
@@ -1880,6 +1941,7 @@ export class GameApp {
         this.endingSeq = null;
         this.sound.updateEnvironment({ zone:'none', rainIntensity:0, vanRunning:false, dt:0 });
         this.sound.setCinematicMix('debrief');
+        this.fileEnding(seq.ending);
         this.openOverlay('ending');
       }
       return;
@@ -1909,6 +1971,7 @@ export class GameApp {
       this.endingSeq = null;
       this.sound.setCinematicMix('debrief');
       this.world.setEndingFrame(null);
+      this.fileEnding(seq.ending);
       this.openOverlay('ending');
     }
   }
@@ -1958,6 +2021,7 @@ export class GameApp {
     const dt = Math.min(0.1,frameSeconds);
     this.lastFrameMs = nowMs;
     const nowSec = nowMs / 1000;
+    if (this.ui.current === 'archive_gallery') return;
 
     if (!this.state.started || this.ui.current === 'title') {
       // Atmospheric slow breathing camera inside CR-01 looking toward ISO-06 glass & CCTV desk
@@ -2053,6 +2117,7 @@ export class GameApp {
       this.state = { ...this.state, currentRoom: roomId, playerPos: pose.pos, playerYaw: pose.yaw, playerPitch: pose.pitch,
         elapsedSec: this.state.elapsedSec + (play ? dt : 0), flashlightMode: this.player.flashlightMode, battery: this.player.battery };
       if (play) {
+        this.act5 = { ...this.act5, elapsedSec: (this.act5.elapsedSec ?? 0) + dt };
         const [x,,z] = pose.pos;
         inHeadlights = this.stepOutdoor({ playerPos:this.feetAt(pose.pos), playerForward:activeForward.toArray(),
           isMoving, isSprinting, isCrouching, flashlightMode:this.player.flashlightMode,
@@ -2176,6 +2241,7 @@ export class GameApp {
       this.state.horror.blackoutActive,
       isPowerOverloaded(this.state.zones),
       dt,
+      this.player.getPose().pos,
     );
     this.world.setShenViewportState(this.state);
     this.world.updateLoftState(this.loft,dt,this.loft.playerInLoft || (this.loft.hatchUnlocked && this.state.bulkheadChoice!=='SEAL_SHEN'));

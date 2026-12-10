@@ -46,11 +46,12 @@ export function getCctvArchiveClip(index: CctvIndex, evidence: readonly Evidence
     caption: clear ? clip.caption : clip.damaged };
 }
 
-export function stationClock(elapsedSec: number): string {
-  const seconds = 23 * 3600 + 2 * 60 + Math.floor(elapsedSec);
-  const day = seconds >= 86400 ? '2004-11-15' : '2004-11-14';
-  const clock = [Math.floor(seconds / 3600) % 24, Math.floor(seconds / 60) % 60, seconds % 60];
-  return day + ' ' + clock.map(n => String(n).padStart(2, '0')).join(':');
+const shiftStart = Date.UTC(2004, 10, 14, 23, 2);
+const courtyardStart = Date.UTC(2004, 10, 15, 4, 12);
+export function stationClock(elapsedSec: number, preDawn = false): string {
+  const seconds = Number.isFinite(elapsedSec) ? Math.max(0, Math.floor(elapsedSec)) : 0;
+  const ms = (preDawn ? courtyardStart : shiftStart) + seconds * 1000;
+  return new Date(Math.min(ms, 8.64e15)).toISOString().split('.')[0].replace('T', ' ');
 }
 
 export function cctvInterruption(state: GameState): 'blackout' | 'power' | 'danger' | null {

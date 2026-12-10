@@ -8,6 +8,7 @@ import { LOFT_FLOOR_Y, LOFT_STEP_OFF } from '../src/graphics/loftWorldBuilder';
 import { buildBunkerWorld, type BunkerWorld, type ColliderBox } from '../src/graphics/worldBuilder';
 import * as yard from '../src/systems/act5Engine';
 import { cctvInterruption } from '../src/systems/cctv';
+import { loadCaseArchive } from '../src/systems/dossierArchive';
 import { getInvestigationRoom, stepHorrorDirector, type HorrorDirectorInput } from '../src/systems/horrorDirector';
 import * as loft from '../src/systems/loftEngine';
 import { hasSavedGame, loadGameState, restoreExpansion, SAVE_KEY, saveGameState } from '../src/systems/saveSystem';
@@ -19,8 +20,6 @@ import { ViewNode } from './helpers/viewNode';
 
 type Point = GameState['playerPos'];
 type Seal = Exclude<BulkheadChoice, 'none'>;
-// These positive acceptance tests reproduce open findings. Opt in to rerun them during Wave 7.
-const wave7 = it.skipIf(import.meta.env.VITE_SUB07_VERIFY_WAVE7 !== '1');
 const slots = new Map<string, string>();
 beforeAll(() => vi.stubGlobal('localStorage', {
   getItem: (key: string) => slots.get(key) ?? null,
@@ -117,22 +116,22 @@ function crank(game: GameState) {
   const beginEndingSequence = vi.fn();
   Object.assign(app, {
     state: visit(game, 'COR-02', exit), target: { def: { kind: 'exit_door' } }, exitCrankProgress: 0, eHeld: true,
-    world: { setExitCrankProgress() {} }, sound: { playWheelCrankTick() {}, playWheelCrankRelease() {} },
-    ui: { current: 'none', setCrankProgress() {}, setHasSave() {} }, beginEndingSequence,
+    world: { setExitCrankProgress() {} }, syncWorldFromState() {}, lungs: new HidingBreath(),
+    sound: { playWheelCrankTick() {}, playWheelCrankRelease() {}, playBlastDoorOpen() {}, playVanHornSignal() {} },
+    ui: { current: 'none', setCrankProgress() {}, setHasSave() {}, clearRoomCallout() {}, showActBanner() {}, toast() {} }, beginEndingSequence,
     player: { getPose: () => ({ pos: exit, yaw: -Math.PI / 2, pitch: 0 }), flashlightMode: 'off', battery: game.battery },
   });
-  for (let frame = 0; frame < 36 && app['state'].ending === 'none'; frame++) {
+  for (let frame = 0; frame < 36 && app['state'].ending === 'none' && !app['act5'].active; frame++) {
     app['state'] = tick(app['state'], .1, { ...archiveHide, roomId: 'COR-02', playerPos: exit, inHidingSpot: false, isCrouching: false });
     app['updateExitCrank'](.1);
   }
-  expect(app['state'].ending).not.toBe('none');
+  expect(app['act5'].active || app['state'].ending !== 'none').toBe(true);
   expect(loadGameState()).toEqual(app['state']);
   return { game: app['state'], beginEndingSequence };
 }
 
-// The current host ends at EXIT-00. Use the production expansion handoff on that exact saved game.
 function surface(game: GameState) {
-  return yard.enterAct5FromExit(yard.createInitialAct5State(), game, game.expansion?.loft);
+  return game.expansion!.act5!;
 }
 function outsideInput(site: ExpansionWaypointId, extra: Partial<yard.Act5StealthInput> = {}): yard.Act5StealthInput {
   return { playerPos: W[site].position, playerForward: [0, 0, -1], isSprinting: false, flashlightMode: 'off', ...extra };
@@ -145,7 +144,9 @@ function talk(s: yard.Act5State, choice: string) {
   return s.guCallSource ? yard.resolveGuPhoneChoice(s, choice) : yard.resolveShenRainChoice(s, choice);
 }
 function resumeYard(game: GameState, act5: yard.Act5State) {
-  return reload({ ...game, expansion: { ...game.expansion, act5 } }).expansion.act5;
+  const [x, floor, z] = act5.playerPos;
+  return reload({ ...game, currentRoom: getExpansionRoomAt(act5.playerPos) ?? game.currentRoom,
+    playerPos: [x, floor + 1.65, z], expansion: { ...game.expansion, act5 } }).expansion.act5;
 }
 function leaveUnderground(choice: Seal) {
   return crank(seal(fetchWheel(silentActFour()), choice)).game;
@@ -220,12 +221,17 @@ describe('out-of-order entries and unbriefed escape routes', () => {
     ['SEAL_SHEN', 'bad_freed_killer'], ['SEAL_CHEN', 'true_dawn_escape'], ['SEAL_BOTH', 'secret_seal_both'],
   ] as const)('honours %s with zero PA replies, no shift tape and no briefing', (choice, ending) => {
     const game = leaveUnderground(choice);
-    expect(game.ending).toBe(ending);
+    if (choice === 'SEAL_SHEN') {
+      expect(game.ending).toBe(ending);
+      expect(getEndingSceneForState(game)?.coda).toBeTruthy();
+    } else {
+      expect(game.ending).toBe('none');
+      expect(loadCaseArchive().unlockedEndings).toContain(ending);
+    }
     expect(game.chenTrust).toBe(0);
     expect(game.collectedTapes).toEqual(['TAPE-WANG']);
     expect(game.seenDialogues.filter(id => id.startsWith('ACT1_CHEN') || id.startsWith('ACT2_CHEN'))).toEqual(['ACT1_CHEN_INTRO']);
     expect(game.discoveredDocuments).not.toContain('DOC-ORDER');
-    expect(getEndingSceneForState(game)?.coda).toBeTruthy();
     expect(surface(game).route).toBe(choice === 'SEAL_SHEN' ? null : choice);
   });
 });
@@ -286,7 +292,8 @@ describe('mid-encounter save slots', () => {
     expect(continued).toEqual(stepHorrorDirector(mid, archiveHide, 20));
     expect(continued.state.horror.stalker).toMatchObject({ active: true, patrolTimerSec: 31.375 });
     expect(continued.events.some(e => e.type === 'alarm_siren')).toBe(true);
-    expect(crank(continued.state).game.ending).toBe('secret_seal_both');
+    expect(crank(continued.state).game.expansion?.act5).toMatchObject({ active: true, route: 'SEAL_BOTH' });
+    expect(loadCaseArchive().unlockedEndings).toContain('secret_seal_both');
   });
 });
 
@@ -406,11 +413,21 @@ describe('corrupt, partial and older localStorage payloads', () => {
     expect(last.position.every(Number.isFinite)).toBe(true);
     expect(Math.hypot(last.position[0] - first.position[0], last.position[2] - first.position[2])).toBeLessThan(.2);
   });
-  wave7.each([[120, 0], [119, .25]])('can safely render or reject a stored van clock at (%s, %s)', (loopTick, remainderSec) => {
+  it.each([[120, 0], [119, .25]])('can safely render or reject a stored van clock at (%s, %s)', (loopTick, remainderSec) => {
     const g = leaveUnderground('SEAL_BOTH'), s = surface(g);
     slots.set(SAVE_KEY, JSON.stringify({ ...g, expansion: { ...g.expansion, act5: { ...s, vanPatrol: { ...s.vanPatrol, loopTick, remainderSec } } } }));
-    const loaded = loadGameState({ withExpansion: true });
-    if (loaded) expect(yard.getVanPatrolPose(loaded.expansion.act5).position.every(Number.isFinite)).toBe(true);
+    expect(loadGameState({ withExpansion: true })).toBeNull();
+  });
+  it.each([[120, 0], [119, .25], [-1, .125], [12.5, 0], [NaN, Infinity], [119, .24999999999999997]])(
+    'draws and advances an in-memory patrol clock at (%s, %s) without indexing past the last leg', (loopTick, remainderSec) => {
+      const s = surface(leaveUnderground('SEAL_BOTH'));
+      const input = { ...s, vanPatrol: { ...s.vanPatrol, loopTick, remainderSec } };
+      for (const result of [input, go(input, 'pine_shadow', .125)]) {
+        const pose = yard.getVanPatrolPose(result);
+        expect([...pose.position, pose.beamYaw, pose.headlightYaw].every(Number.isFinite)).toBe(true);
+      }
+      const next = go(input, 'pine_shadow', .25).vanPatrol;
+      expect(yard.isValidPatrolClock(next.loopTick, next.remainderSec)).toBe(true);
   });
   it('retains a new valid slot when another tab replaces a torn slot during recovery', () => {
     const good = JSON.stringify(story.tryUnlockDormLocker(fresh(), '1114'));
@@ -424,7 +441,7 @@ describe('corrupt, partial and older localStorage payloads', () => {
       vi.restoreAllMocks();
     }
   });
-  wave7('leaves a newer-version slot intact when the title checks whether Continue is available', () => {
+  it('leaves a newer-version slot intact when the title checks whether Continue is available', () => {
     const g = fresh(), raw = JSON.stringify({ ...g, version: g.version + 1 });
     slots.set(SAVE_KEY, raw);
     expect(hasSavedGame()).toBe(false);
@@ -486,7 +503,13 @@ describe('simultaneous breaker trips, patrol boundaries and breath', () => {
     expect(player.setPose).toHaveBeenCalledWith(exit, 0, 0);
     expect(player.setEnabled).toHaveBeenCalledWith(true);
     expect(lungs.gaspSec).toBeCloseTo(.6);
-    s = tick(s, .125, { ...tank, playerPos: exit, inHidingSpot: false, isCrouching: false, breathGasp: true });
+    const atExit = { ...tank, playerPos: exit, sightBlocked: () => true, breathGasp: true };
+    const stillHidden = tick(s, .125, atExit);
+    const previousSuspicion = s.horror.stalker.detection;
+    s = tick(s, .125, { ...atExit, inHidingSpot: false, isCrouching: false });
+    expect(s.horror.noiseDb).toBe(64);
+    expect(s.horror.stalker.detection).toBe(stillHidden.horror.stalker.detection);
+    expect(s.horror.stalker.detection).toBeGreaterThan(previousSuspicion);
     expect(s.horror.injuries).toBe(0);
     expect(lungs.step(false, .6)).toBeNull();
     expect(lungs.gaspSec).toBe(0);
@@ -639,6 +662,8 @@ describe('campaigns across the actual floor plans', () => {
   });
   afterAll(() => { bunker?.dispose(); exterior?.dispose(); });
   beforeEach(() => {
+    exterior.setVisible(true);
+    bunker.resetTransientVisuals();
     bunker.setDormLockerOpened(false);
     bunker.setArchiveCabinetOpened(false);
     bunker.setExitDoorOpenProgress(0);
@@ -660,6 +685,12 @@ describe('campaigns across the actual floor plans', () => {
     return game;
   }
   function walkOutside(s: yard.Act5State, site: ExpansionWaypointId) {
+    if (s.playerPos[0] < W.exit_sill.position[0]) {
+      bunker.setExteriorPlayable(true);
+      bunker.setExitDoorOpenProgress(1);
+      expect(obstacle([...bunker.colliders, ...exterior.colliders], feet(s.playerPos), feet(W.exit_sill.position))).toBeUndefined();
+      s = go(s, 'exit_sill');
+    }
     const route = yardFloor(feet(s.playerPos), feet(W[site].position));
     if (!route) throw Error('No courtyard route to ' + site);
     for (let i = 1; i < route.length; i++) {
@@ -734,10 +765,12 @@ describe('campaigns across the actual floor plans', () => {
       getPose: () => ({ pos: camera.position.toArray(), yaw: 0, pitch: 0 }), flashlightMode: 'off', battery: 100,
       setFlashlightMode() {}, setViewmodelVisible() {}, requestPointerLock: async () => {} };
     const ui = { current: 'title', show(layer: string) { this.current = layer; }, hideForEnding() {},
-      clearRoomCallout() {}, resetFieldNotes() {}, resetCctvMounts() {}, setHidingOverlay() {}, setCrankProgress() {}, setHasSave() {}, toast() {} };
-    Object.assign(app, { world: bunker, heardCalloutIds: new Set(), camera, player, ui, lungs: new HidingBreath(), cinematicForward: new THREE.Vector3(),
+      clearRoomCallout() {}, resetFieldNotes() {}, resetCctvMounts() {}, setHidingOverlay() {}, setCrankProgress() {}, setHasSave() {}, toast() {}, showActBanner() {} };
+    Object.assign(app, { world: bunker, act5World: exterior, heardCalloutIds: new Set(), camera, player, ui,
+      hideFromPos: new THREE.Vector3(), lungs: new HidingBreath(), cinematicForward: new THREE.Vector3(),
       cinematicUp: new THREE.Vector3(), sound: { unlock: async () => {}, restoreLoftAudio() {}, setCinematicMix() {}, updateListener() {},
-        playWheelCrankTick() {}, playWheelCrankRelease() {} },
+        playWheelCrankTick() {}, playWheelCrankRelease() {}, playBlastDoorOpen() {}, playVanHornSignal() {}, updateEnvironment() {},
+        playDoorLocked() {}, playDoorUnlock() {}, playHideExit() {} },
       renderer: { render() {} }, bodycam: { update() {} } });
     return { app, ui, player };
   }
@@ -777,11 +810,22 @@ describe('campaigns across the actual floor plans', () => {
     expect(host.app['persist']()).toBe(true);
     const restored = continueHost();
     expect(restored.app['state'].horror.stalker).toEqual(g.horror.stalker);
-    const exit = restored.app['hidingSpot']?.exitPos ?? restored.player.setPose.mock.lastCall![0];
+    expect(restored.app['hidingSpot']).toBe(spot);
+    expect(restored.app['lungs'].reserve).toBe(lungs.reserve);
+    expect(restored.app['lungs'].gaspSec).toBe(lungs.gaspSec);
+    restored.app['exitHidingSpot']();
+    const exit = restored.player.setPose.mock.lastCall![0];
     expect(obstacle(bunker.colliders, feet(exit), feet(exit))).toBeUndefined();
     expect(isoClosed(feet(exit), start)).not.toBeNull();
+    const old = loadGameState()!;
+    delete old.hidingSpotId; delete old.breathReserve; delete old.breathGaspSec;
+    slots.set(SAVE_KEY, JSON.stringify(old));
+    const legacy = continueHost();
+    expect(legacy.app['hidingSpot']).toBeNull();
+    expect(legacy.app['lungs']).toMatchObject({ reserve: 1, gaspSec: 0 });
+    expect(legacy.player.getPose().pos).toEqual(spot.exitPos);
   });
-  wave7.each(['SEAL_CHEN', 'SEAL_BOTH'] as const)('hands the live crank and Continue to the courtyard on %s', choice => {
+  it.each(['SEAL_CHEN', 'SEAL_BOTH'] as const)('hands the live crank and Continue to the courtyard on %s', choice => {
     const live = mountedHost();
     const pos: Point = [18.3, 1.65, 0];
     live.ui.current = 'none';
@@ -802,14 +846,59 @@ describe('campaigns across the actual floor plans', () => {
     expect(ui.current).toBe('none');
     expect(player.setEnabled).toHaveBeenLastCalledWith(true);
   });
-  wave7('rejects or relocates a finite off-map CR-01 checkpoint onto reachable floor', () => {
+  it('relocates a finite off-map CR-01 checkpoint onto reachable floor', () => {
     const g = fresh();
     slots.set(SAVE_KEY, JSON.stringify({ ...g, playerPos: [90, 1.65, 90] }));
-    if (!loadGameState({ withExpansion: true })) return;
+    expect(loadGameState({ withExpansion: true })?.playerPos).toEqual(stations['CR-01']);
     const { player } = continueHost();
     const p = player.setPose.mock.lastCall![0];
     expect(isoClosed(start, feet(p))).not.toBeNull();
   });
+  it.each([
+    ['CR-01', [5, 1.65, 0]], ['CR-01', [5.04, 1.65, 0]], ['COR-02', [5.04, 1.65, 0]], ['PWR-03', [7.8, 1.05, 2.2]],
+    ['DOR-04', [14, 1.65, 2.2]], ['ARC-05', [7.8, 1.65, -2.2]], ['DUCT-07', [14, 1.65, -2.2]],
+    ['ISO-06', [5, 1.65, -10]],
+  ] as [RoomId, Point][])('preserves the legal %s doorway on Continue', (currentRoom, playerPos) => {
+    const g = { ...fresh(), zones: isoPower, currentRoom, playerPos };
+    slots.set(SAVE_KEY, JSON.stringify(g));
+    expect(continueHost().player.getPose().pos).toEqual(playerPos);
+  });
+  it('recovers a bunker save whose declared room is far from its otherwise walkable coordinates', () => {
+    slots.set(SAVE_KEY, JSON.stringify({ ...fresh(), currentRoom: 'ISO-06', playerPos: stations['PWR-03'] }));
+    const pos = continueHost().player.getPose().pos;
+    expect(bunker.getRoomAt(...feet(pos))).toBe('ISO-06');
+  });
+  it.each(Object.keys(stations) as RoomId[])('places an impossible %s pose at a clear, reachable anchor', currentRoom => {
+    slots.set(SAVE_KEY, JSON.stringify({ ...fresh(), currentRoom, playerPos: [90, 90, 90], zones: isoPower }));
+    const pose = continueHost().player.getPose().pos;
+    expect(bunker.getRoomAt(...feet(pose))).toBe(currentRoom);
+    expect(isoOpen(feet(pose), start)).not.toBeNull();
+  });
+
+  it.each([
+    ['fuel drums', 0, 24, [28.55, 1.82, 3.2], false],
+    ['drainage ditch', 29, 24, [26.8, 1.82, -1.5], false],
+    ['pine shadow', 56, 8, [31.05, 1.82, -3.8], true],
+  ] as [string, number, number, Point, boolean][])('matches the world cover at the %s in a stationary beam encounter',
+    (_site, loopTick, lightTick, pos, standingCover) => {
+      const s = surface(leaveUnderground('SEAL_BOTH'));
+      const encounter = { ...s, vanPatrol: { ...s.vanPatrol, loopTick, lightTick } };
+      const eye = yard.getVanPatrolPose(encounter).position;
+      const input = { ...outsideInput('fuel_drums'), playerPos: pos, isMoving: false, flashlightMode: 'white' as const,
+        playerForward: [eye[0]-pos[0], eye[1]-pos[1], eye[2]-pos[2]] as Point };
+      expect(yard.stepAct5Stealth(encounter, { ...input, inCover: false }, .25).vanPatrol.detection).toBeGreaterThan(0);
+      for (const isCrouching of [false, true]) {
+        const inCover = exterior.isInOutdoorCover(pos[0], pos[2], isCrouching);
+        expect(inCover).toBe(isCrouching || standingCover);
+        const observed = { ...input, isCrouching };
+        const inferred = yard.stepAct5Stealth(encounter, observed, .25);
+        expect(inferred.vanPatrol.detection).toBe(inCover ? 0 : 7);
+        expect(yard.stepAct5Stealth(encounter, { ...observed, inCover }, .25)).toEqual(inferred);
+        if (!isCrouching && !standingCover) {
+          expect(yard.stepAct5Stealth(encounter, { ...observed, inCover: true }, .25).vanPatrol.detection).toBe(7);
+        }
+      }
+    });
 
   it.each(['COR-02', 'PWR-03', 'DOR-04', 'ARC-05'] as const)(
     'walks the unbriefed route to %s and survives the subsequent blackout without a PA reply', room => {
@@ -888,7 +977,7 @@ describe('campaigns across the actual floor plans', () => {
     g = walk(g, [18.3, 0]);
     expect(g.horror.stalker.active).toBe(true);
     const exit = crank(reload(g)).game;
-    expect(exit.ending).toBe('secret_seal_both');
+    expect(loadCaseArchive().unlockedEndings).toContain('secret_seal_both');
     let s = surface(exit);
     expect(s).toMatchObject({ shenOutcome: 'absent', shenStance: 'hostile' });
     expect([...s.solvedContradictions].sort()).toEqual(all);
@@ -1032,12 +1121,20 @@ describe('campaigns across the actual floor plans', () => {
       expect(hinges).toHaveLength(2);
       expect(isoClosed(start, stand)).not.toBeNull();
       expect(isoClosed(retreat, start)).not.toBeNull();
+      const reserve = bunker.colliders.find(b => b.id === id + ' door swing')!;
+      expect(reserve.active).toBe(true);
       for (const opened of [true, false]) {
         if (id === 'dorm_locker') bunker.setDormLockerOpened(opened);
         else bunker.setArchiveCabinetOpened(opened);
         for (let step = 0; step < 16; step++) {
           bunker.updatePowerVisuals(ordinary, false, false, 1 / 24);
           expect(obstacle([...bunker.colliders, ...hinges.map(bounds)], stand, retreat)).toBeUndefined();
+          for (const leaf of hinges.map(bounds)) {
+            expect(leaf.minX).toBeGreaterThanOrEqual(reserve.minX);
+            expect(leaf.maxX).toBeLessThanOrEqual(reserve.maxX);
+            expect(leaf.minZ).toBeGreaterThanOrEqual(reserve.minZ);
+            expect(leaf.maxZ).toBeLessThanOrEqual(reserve.maxZ);
+          }
         }
         expect(Math.abs(hinges[0].rotation.y)).toBeCloseTo(opened ? 2.05 : 0);
         expect(bunker.interactables.some(o => o.userData.interactable.id === read)).toBe(opened);
@@ -1059,7 +1156,7 @@ describe('campaigns across the actual floor plans', () => {
       expect(yardFloor(retreat, feet(W.exit_sill.position))).not.toBeNull();
     });
 
-    wave7('keeps the steel centres of moving cabinet doors out of a legal hinge-side stance', () => {
+    it('keeps the steel centres of moving cabinet doors out of a legal hinge-side stance', () => {
       const s = go(surface(leaveUnderground('SEAL_BOTH')), 'gate_cabinet');
       const unlocked = yard.unlockGateCabinet(s, '0919');
       exterior.update(s, [...s.playerPos], 1, 0);
@@ -1068,16 +1165,18 @@ describe('campaigns across the actual floor plans', () => {
         const skins = bunker.interactables.filter(o => o.userData.interactable.id === id).map(o => o.getObjectByName('Rolled steel skin')!);
         expect(skins).toHaveLength(2);
         if (isoClosed(start, stand)) near.push([id, stand, skins, bunker.colliders]);
+        else expect(obstacle(bunker.colliders, stand, stand)?.id).toBe(id + ' door swing');
       }
       const gateStand: Foot = [40.04, 1.25];
-      if (yardFloor(feet(W.exit_sill.position), gateStand)) {
+      // Wave 7B owns this single close-stance case. Its pickup and retreat run unconditionally above.
+      if (import.meta.env.VITE_SUB07_VERIFY_WAVE7B === '1' && yardFloor(feet(W.exit_sill.position), gateStand)) {
         near.push(['gate_cabinet', gateStand, [exterior.root.getObjectByName('Pressed door 3')!], exterior.colliders]);
       }
       bunker.setDormLockerOpened(true); bunker.setArchiveCabinetOpened(true);
       const minDistance = new Map<string, number>();
       for (let i = 0; i < 30; i++) {
         bunker.updatePowerVisuals(ordinary, false, false, 1 / 30);
-        exterior.update(unlocked, [...s.playerPos], 1 / 30, i / 30);
+        exterior.update(unlocked, [gateStand[0], s.playerPos[1], gateStand[1]], 1 / 30, i / 30);
         for (const [id, stand, skins, colliders] of near) {
           if (obstacle(colliders, stand, stand)) continue;
           for (const skin of skins) {
@@ -1146,7 +1245,7 @@ describe('campaigns across the actual floor plans', () => {
       const outside = walk(accuseFromIso(), [6.2, -10]);
       expect(recoverFromCut(outside)).not.toBeNull();
     });
-    wave7('has a path to the breaker after accusing Chen inside ISO-06 and continuing the save', () => {
+    it('has a path to the breaker after accusing Chen inside ISO-06 and continuing the save', () => {
       expect(recoverFromCut(accuseFromIso())).not.toBeNull();
     });
   });

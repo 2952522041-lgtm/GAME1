@@ -9,6 +9,7 @@ import {
 } from '../src/systems/horrorDirector';
 import { loadGameState, saveGameState } from '../src/systems/saveSystem';
 import { createInitialGameState, triggerAct3Blackout } from '../src/systems/storyEngine';
+import { createInitialAct5State } from '../src/systems/act5Engine';
 import { getEndingSceneForState, getTrustProfile } from '../src/systems/trustEffects';
 import type { GameState, HorrorEvent, RoomId } from '../src/types';
 import { OverlayManager } from '../src/ui/overlays';
@@ -444,6 +445,35 @@ function panel() {
 
 describe('reactive captions, field notes and debrief', () => {
   afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
+
+  it.each([[false, false], [false, true], [true, false], [true, true]])(
+    'describes the double seal with ledger=%s and signed counterfoil=%s', (ledger, stub) => {
+      const { ui, modal } = panel();
+      const s = waiting();
+      s.discoveredEvidence.push('CLUE-WANG-TAPE');
+      if (ledger) {
+        s.discoveredDocuments.push('DOC-LEDGER');
+        s.discoveredEvidence.push('DOC-LEDGER');
+      } else s.discoveredEvidence.push('CLUE-PHOTO-REFLECTION');
+      if (stub) s.expansion = { act5: { ...createInitialAct5State(), evidence: ['DOC-GU-STUB'] } };
+      ui['renderBulkheadModal'](s);
+      const card = modal.querySelector('.is-secret').text;
+      expect(card.includes('十四个月')).toBe(ledger);
+      expect(card.includes('派工底联')).toBe(stub);
+      expect(card.includes('04号')).toBe(!ledger);
+      const lines = getEndingSceneForState({ ...s, ending: 'secret_seal_both' })!.lines.join('');
+      expect(lines.includes('十四张收条')).toBe(ledger);
+      expect(lines.includes('派工底联')).toBe(stub);
+    });
+
+  it('shows when the five-second overload timer resumes, including time spent away from the panel', () => {
+    const { ui, modal } = panel();
+    const s = createInitialGameState();
+    s.zones.ZONE_ISO = s.zones.ZONE_DORM_ARC = true;
+    s.horror.overloadTimerSec = 2;
+    ui['renderBreakerModal'](s);
+    expect(modal.text).toMatch(/离开面板后继续计时.*5 秒.*剩余 3 秒/);
+  });
 
   it('redacts all eight case-board headings and reveals each title and conclusion only at its own milestone', () => {
     const { ui, modal } = panel();

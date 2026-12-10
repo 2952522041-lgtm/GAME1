@@ -11,6 +11,7 @@ export type RoomId =
   | 'DUCT-07';
 
 export type PlayableRoomId = RoomId | ExpansionRoomId;
+export type HidingSpotId = 'hide_cr_desk' | 'hide_pwr_tank' | 'hide_dorm_bunk' | 'hide_arc_cabinet';
 export type InspectDocumentId = DocumentId | ExpansionDocumentId;
 export type DeckTapeId = TapeId | 'TAPE-ZHAO';
 
@@ -80,6 +81,7 @@ export type OverlayType =
   | 'feature_phone'
   | 'bulkhead_control'
   | 'case_board'
+  | 'archive_gallery'
   | 'ending';
 
 export type InteractableKind =
@@ -294,6 +296,10 @@ export interface GameState {
   playerPos: [number, number, number];
   playerYaw: number;
   playerPitch: number;
+  hidingSpotId?: HidingSpotId | null;
+  breathReserve?: number;
+  breathGaspSec?: number;
+  loftVisited?: boolean;
   flashlightMode: FlashlightMode;
   battery: number; // 0..100
   zones: Record<PowerZoneId, boolean>;

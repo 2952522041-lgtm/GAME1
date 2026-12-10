@@ -15,7 +15,9 @@ import { InspectViewer, isExpansionInspectId, type ExpansionInspectId } from '..
 import { canEnterLoft, createInitialLoftState, getLoftConfrontation, getLoftDialogueContext, getLoftSurveillance } from '../systems/loftEngine';
 import { createExpansionHudController, renderFeaturePhonePanel, renderGateCabinetPanel,
   type FeaturePhonePanelProps, type ExpansionHudController } from './expansionOverlays';
-import { getAct5DialogueChoices, getAct5EndingScene, type PolicePhone } from '../systems/act5Engine';
+import { getAct5DialogueChoices, getAct5EndingScene, getCaseDiscoveries, isInsideGuardhouse, type PolicePhone } from '../systems/act5Engine';
+import { ALL_ENDINGS_CATALOG, clearCaseArchive, loadCaseArchive } from '../systems/dossierArchive';
+import { renderArchiveGalleryPanel } from './archiveGallery';
 import { CctvScreen, type CctvSource, type MonitorState } from '../graphics/cctvScreen';
 import { CCTV_CHANNELS, CCTV_INPUTS, clampCctvPan, getCctvArchiveClip, stationClock, type CctvIndex } from '../systems/cctv';
 import { HELD_BREATH_DB } from '../systems/horrorDirector';
@@ -27,6 +29,7 @@ import {
   isDocumentBackKnown,
   isPowerOverloaded,
   isZonePowered,
+  OVERLOAD_TRIP_SEC,
 } from '../systems/storyEngine';
 import type {
   ArtifactSide,
@@ -46,6 +49,11 @@ export type InspectTarget = InspectDocumentId | DeckTapeId | ExpansionInspectId 
 export type PhoneMode = FeaturePhonePanelProps['mode'];
 export interface PhoneView { mode: PhoneMode; source: PolicePhone }
 const inspectDocs = { ...DOCUMENTS, ...EXPANSION_DOCUMENTS };
+function hasInspectInk(target: InspectTarget | null): boolean {
+  if (!target || !Object.hasOwn(inspectDocs, target)) return false;
+  const doc = inspectDocs[target as InspectDocumentId];
+  return Boolean(doc.uvFrontText?.length || doc.uvBackText?.length);
+}
 export const DECK_TAPES = { ...TAPES, ...EXPANSION_TAPES };
 const untouchedLoft = createInitialLoftState();
 export function loftHatchStatus(state: GameState): string {
@@ -129,6 +137,7 @@ export interface OverlayCallbacks {
   onReset: () => void;
   onCloseOverlay: () => void;
   onOpenCaseBoard: () => void;
+  onOpenArchiveGallery: () => void;
   onOpenInspect: (target: InspectTarget, returnToBoard?: boolean) => void;
   onInspectBack: (docId: InspectDocumentId) => GameState;
   onInspectUvReveal: (docId: InspectDocumentId, side: ArtifactSide) => GameState;
@@ -664,6 +673,7 @@ export class OverlayManager {
     state: GameState,
     opts?: { inspectTarget?: InspectTarget; returnToBoard?: boolean; liftingGrate?: boolean; phone?: PhoneView },
   ): void {
+    const returningFromArchive = this.activeOverlay === 'archive_gallery' && (overlay === 'ending' || overlay === 'title');
     this.root.hidden = false;
     this.cleanupTransientModal();
     this.activeOverlay = overlay;
@@ -673,7 +683,7 @@ export class OverlayManager {
     if (overlay === 'inspect' && opts?.inspectTarget) {
       this.inspectTarget = opts.inspectTarget;
       this.inspectReturnBoard = Boolean(opts.returnToBoard);
-      this.inspectUvOn = state.flashlightMode === 'uv';
+      this.inspectUvOn = state.flashlightMode === 'uv' && hasInspectInk(this.inspectTarget);
     }
     if (overlay === 'dorm_locker' || overlay === 'archive_cabinet') {
       this.keypadCode = '';
@@ -688,6 +698,7 @@ export class OverlayManager {
     this.renderModal(state);
     if (opts?.liftingGrate) this.modalLayer.firstElementChild?.classList.add('grate-inspection');
     this.updateHud(state, null, false);
+    if (returningFromArchive) this.modalLayer.querySelector<HTMLButtonElement>('.js-archive-gallery')?.focus?.();
   }
 
   refresh(state: GameState): void {
@@ -703,7 +714,7 @@ export class OverlayManager {
   }
 
   toggleInspectUv(): void {
-    if (this.activeOverlay !== 'inspect' || !this.inspectViewer) return;
+    if (this.activeOverlay !== 'inspect' || !this.inspectViewer || !hasInspectInk(this.inspectTarget)) return;
     this.inspectUvOn = !this.inspectUvOn;
     this.inspectViewer.setUvMode(this.inspectUvOn);
     this.cb.onInspectUvToggle(this.inspectUvOn);
@@ -756,8 +767,10 @@ export class OverlayManager {
 
     this.hudRoom.textContent = ROOM_TITLES[state.currentRoom] ?? state.currentRoom;
     const act5 = state.expansion?.act5;
-    this.expansionHud.update({ roomId:state.currentRoom, loft:state.expansion?.loft, act5, inHeadlights:opts?.inHeadlights });
-    this.hudClock.textContent = stationClock(state.elapsedSec);
+    const indoors = act5?.active && state.currentRoom === 'GATE-09' && isInsideGuardhouse(state.playerPos);
+    if (indoors) this.expansionHud.clear();
+    else this.expansionHud.update({ roomId:state.currentRoom, loft:state.expansion?.loft, act5, inHeadlights:opts?.inHeadlights });
+    this.hudClock.textContent = act5?.active ? stationClock(act5.elapsedSec ?? 0, true) : stationClock(state.elapsedSec);
     this.hudActPill.textContent = ACT_META[act5?.active ? 5 : state.act].title;
 
     const lampText =
@@ -775,6 +788,9 @@ export class OverlayManager {
     else if (pct <= 18) this.hudBatFill.classList.add('is-low');
 
     const badges: [string, string][] = [];
+    if (indoors && !act5.activeDialogueId && !act5.policeCall && act5.evidence.includes('ITEM-PLAYER-PHONE')) {
+      badges.push(['stealth', act5.gateLineConnected ? '线路已接通 · 使用亭内电话' : '信号微弱 · 检查亭外接线盒']);
+    }
     if (state.horror.escapeAlarmActive) {
       badges.push(['danger', '撤离警报 · 冲向东头 EXIT-00！']);
     }
@@ -827,7 +843,8 @@ export class OverlayManager {
         this.promptTitle.textContent = `[E] ${target.label}`;
         const sub = target.id==='loft_hatch_up' ? loftHatchStatus(state)
           : target.requiresZone && !isZonePowered(state, target.requiresZone)
-            ? '未通电 · 需先去配电井合闸'
+            ? target.id === 'door_iso' && state.playerPos[0] < 5 && state.playerPos[2] < -4
+              ? '拉下室内机械解锁柄' : '未通电 · 需先去配电井合闸'
             : target.sublabel ?? '';
         this.promptSub.textContent = sub;
         this.promptSub.style.display = sub ? 'block' : 'none';
@@ -940,6 +957,12 @@ export class OverlayManager {
       case 'title':
         this.renderTitleScreen();
         break;
+      case 'archive_gallery':
+        renderArchiveGalleryPanel(this.modalLayer, {
+          archive: loadCaseArchive(), liveEvidence: getCaseDiscoveries(state).evidence,
+          onClose: this.cb.onCloseOverlay, onClear: clearCaseArchive,
+        });
+        break;
       case 'pause':
         this.renderPauseModal();
         break;
@@ -1000,6 +1023,14 @@ export class OverlayManager {
     }
   }
 
+  private archiveButton(): HTMLButtonElement {
+    const count = loadCaseArchive().unlockedEndings.length;
+    const button = el('button', 'btn js-archive-gallery', `案卷归档 (${count} / ${ALL_ENDINGS_CATALOG.length})`);
+    button.type = 'button';
+    button.addEventListener('click', () => this.cb.onOpenArchiveGallery());
+    return button;
+  }
+
   private renderTitleScreen(): void {
     const screen = el('div', 'title-screen');
     const left = el('div', 'title-left');
@@ -1025,6 +1056,7 @@ export class OverlayManager {
       contBtn.addEventListener('click', () => this.cb.onContinue());
       actions.append(contBtn);
     }
+    actions.append(this.archiveButton());
     left.append(actions);
 
     const right = el('aside', 'title-right');
@@ -1101,15 +1133,15 @@ export class OverlayManager {
       if (side === 'back' && !isExpansionInspectId(target)) revealBack();
       this.updateInspectTranscript(this.lastState ?? state);
     });
-    const uvBtn = el(
-      'button',
-      `btn btn-uv js-uv-btn${this.inspectUvOn ? ' is-on' : ''}`,
-      this.inspectUvOn ? '紫外灯 365nm：已开启 (U)' : '切换 365nm 紫外灯 (U)',
-    );
-    uvBtn.type = 'button';
-    uvBtn.setAttribute('aria-pressed', String(this.inspectUvOn));
-    uvBtn.addEventListener('click', () => this.toggleInspectUv());
-    leftBtns.append(flipBtn, uvBtn);
+    leftBtns.append(flipBtn);
+    if (hasInspectInk(target)) {
+      const uvBtn = el('button', `btn btn-uv js-uv-btn${this.inspectUvOn ? ' is-on' : ''}`,
+        this.inspectUvOn ? '紫外灯 365nm：已开启 (U)' : '切换 365nm 紫外灯 (U)');
+      uvBtn.type = 'button';
+      uvBtn.setAttribute('aria-pressed', String(this.inspectUvOn));
+      uvBtn.addEventListener('click', () => this.toggleInspectUv());
+      leftBtns.append(uvBtn);
+    }
     bar.append(leftBtns, el('span', 'hud-meta', '拖动 360° 旋转 · 滚轮缩放'));
     stageWrap.append(bar);
 
@@ -1159,6 +1191,11 @@ export class OverlayManager {
       const item=EXPANSION_ITEMS[this.inspectTarget as keyof typeof EXPANSION_ITEMS];
       const sec=el('div','doc-section');
       sec.append(el('div','doc-section-label',item.title),el('p','',item.detail));
+      if (this.inspectTarget === 'ITEM-PLAYER-PHONE') {
+        sec.append(el('div', 'doc-section-label', '电池后盖'), el('p', '', '磨花的后盖贴着白胶布，上面写着“许明 / 灰夹克”。'),
+          el('div', 'doc-section-label', '信号与拨号'), el('p', '', '亭里信号断续。带到西北松脊的界桩旁，可以拨通 110。'),
+          el('p', '', '收起物证后，按 [P] 取出手机。'));
+      }
       host.append(sec);
       return;
     }
@@ -1245,7 +1282,7 @@ export class OverlayManager {
     const loadText = state.horror.blackoutActive
       ? '全站主断路器已被北阁强制拉断，无法操作。'
       : overloaded
-        ? '警告：柴油机转速骤降、电压表爆红，随时可能憋死跳闸！'
+        ? `过载计时在配电柜内暂停。离开面板后继续计时，累计 ${OVERLOAD_TRIP_SEC} 秒就会跳闸（剩余 ${Math.ceil(OVERLOAD_TRIP_SEC - state.horror.overloadTimerSec)} 秒）。`
         : activeCount === 0
           ? '机组空转待机，各区分路均已断开。'
           : activeCount === 1
@@ -1598,7 +1635,11 @@ export class OverlayManager {
         'div',
         'breaker-desc',
         allowBoth
-          ? '你手里同时攥着陈默害人、以及沈岚亲手按住04号并连领十四个月封口费的铁证。把这两个满手鲜血的人一起锁死在地下，独自带着全部罪证报警！'
+          ? ['陈默的话已经露了破绽。',
+            state.discoveredEvidence.includes('CLUE-PHOTO-REFLECTION') ? '相片倒影里，是沈岚在给04号扣皮带。' : '',
+            state.discoveredDocuments.includes('DOC-LEDGER') ? '总账记着她领过的十四个月封口费。' : '',
+            state.expansion?.act5?.evidence.includes('DOC-GU-STUB') ? '派工底联上还有顾承安的签名。' : '',
+            '拉下双闸，把手里的物证带出井口。'].join('')
           : '【需掌握双方罪证才可决断】你还缺能同时钉死陈默与沈岚两人的关键实证（留意档案柜里的拍立得背面与暗道松板后的总账）。',
       ),
     );
@@ -1624,9 +1665,9 @@ export class OverlayManager {
 
   private renderCaseBoardModal(state: GameState): void {
     const loft=state.expansion?.loft ?? untouchedLoft;
-    const context=getLoftDialogueContext(loft,state);
+    const context=getCaseDiscoveries(state);
     const act5=state.expansion?.act5;
-    const found=[...new Set([...context.evidence, ...(act5?.evidence ?? [])])];
+    const found=context.evidence;
     const rooms: PlayableRoomId[]=[...baseRooms];
     const expanded=!!act5?.active || loftFileOpen(state);
     if (expanded) rooms.push('LOFT-08');
@@ -2069,7 +2110,9 @@ export class OverlayManager {
     const replayBtn = el('button', 'btn btn-primary', '重新开始夜班清场');
     replayBtn.type = 'button';
     replayBtn.addEventListener('click', () => this.cb.onStartNew());
-    right.append(top, replayBtn);
+    const actions = el('div', 'title-actions');
+    actions.append(replayBtn, this.archiveButton());
+    right.append(top, actions);
 
     card.append(left, right);
     screen.append(card);

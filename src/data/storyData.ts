@@ -1,12 +1,22 @@
 import type {
   CharacterDossier, ContradictionSpec, DialogueChoice, DialogueNode, DocumentId, DocumentSpec,
-  EndingType, EvidenceId, GameState, HintTier, PowerZoneId, PowerZoneSpec, RoomId, StoryAct, TapeId, TapeSpec,
+  EndingType, EvidenceId, GameState, HidingSpotId, HintTier, PowerZoneId, PowerZoneSpec, RoomId, StoryAct, TapeId, TapeSpec,
 } from '../types';
 
 export const STORY_CONSTANTS = {
   dormLockerCode: '1114', archiveCabinetCode: '0419', maxSafeZones: 2,
   trueCulprit: 'CHEN', accompliceSurvivor: 'SHEN',
 } as const;
+
+export const BUNKER_RESUME_POINTS: Record<RoomId, [number, number, number]> = {
+  'CR-01': [0, 1.65, 2.2], 'COR-02': [12.8, 1.65, 0], 'PWR-03': [10.9, 1.65, 5.3],
+  'DOR-04': [16.5, 1.65, 7.55], 'ARC-05': [8.2, 1.65, -6.45],
+  'ISO-06': [1.2, 1.65, -8.45], 'DUCT-07': [13.2, 1.65, -7.28],
+};
+
+export const HIDING_SPOT_ROOMS = {
+  hide_cr_desk: 'CR-01', hide_pwr_tank: 'PWR-03', hide_dorm_bunk: 'DOR-04', hide_arc_cabinet: 'ARC-05',
+} as const satisfies Record<HidingSpotId, RoomId>;
 
 export const POWER_ZONES: Record<PowerZoneId, PowerZoneSpec> = {
   ZONE_CORRIDOR: { id: 'ZONE_CORRIDOR', code: '一', name: '总控与主廊', description: '值班桌上三台监视器，和一路照到出口的顶灯。', defaultOn: true },
@@ -461,6 +471,6 @@ export const HINT_TIERS: HintTier[] = [
 export const ENDING_SCENES: Record<Exclude<EndingType, 'none'>, { title: string; lines: string[] }> = {
   true_dawn_escape: { title: '破晓逃生', lines: ['手轮在最后半圈忽然轻了。EXIT-00 外面下着冷雨，第一滴落进许明嘴里，有一点泥腥气。', '他把王磊的带子塞进夹克最里面。身后，沈岚赤脚踩过水沟，穿进林子。等他回过头，树枝还在往下滴水。'] },
   bad_freed_killer: { title: '放虎归山 · 下一张白纸', lines: ['出口开了一道，恰好够一个人进夹廊。背后的门先锁住了。陈默亲自从另一边把灰夹克的领子理好，隔着门退了一步。', '白色镇静雾漫过领手机的蓝票。许明听见井口接通了电话。陈默说：“顾先生，这个月这一张可以撕了。”'] },
-  secret_seal_both: { title: '全员清算', lines: ['两道闸都落了锁。许明摇开 EXIT-00，独自跨进晨雨，这才敢按停胸前的记录仪。', '山口铁柜里，派工单的底联上印着顾承安的全名。许明把底联、站里的物证和录下两个人声音的带子摊在报案桌上。接警员拿来三个物证袋，他留在那儿，把每个名字都说完。'] },
+  secret_seal_both: { title: '全员清算', lines: ['两道闸都落了锁。许明摇开 EXIT-00，独自跨进晨雨，这才敢按停胸前的记录仪。', '井下带出来的物证都在夹克里。要是能打通电话，他还有一个名字要报：顾承安。'] },
   bad_killed_underground: { title: '第七具无名尸', lines: ['第二次，许明没能从那只手底下钻出去。记录仪从夹克上扯落，镜头正对着自己刚才藏过的那扇门。', '陈默蹲下来把镜头扶正。片尾只录到他的膝盖，还有一句平平常常的交班话：“灰夹克一件，口袋里半张蓝票。”'] },
 };

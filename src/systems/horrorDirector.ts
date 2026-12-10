@@ -417,7 +417,7 @@ function updateDetection(state: GameState, input: HorrorDirectorInput, actorRoom
     && (h.blackoutActive || !input.isMoving || !inLamp);
   const inOpen = !input.inHidingSpot && distance < 7.5 && (!input.isCrouching || inLamp);
   const visibleMovement = input.isMoving && !input.isCrouching && distance < 9;
-  const gasp = input.inHidingSpot && input.breathGasp && distance <= 5.5
+  const gasp = input.breathGasp && distance <= 5.5
     && (actorRoom === input.roomId || (actorRoom === 'COR-02' && seesThroughDoor(input.roomId, s.position, state.playerPos)));
   const held = hiddenDark && input.holdingBreath && !input.breathGasp;
   const exposed = sightline && (hiddenDark ? following && distance < 4.2
@@ -567,7 +567,7 @@ function stepPatrol(state: GameState, input: HorrorDirectorInput, dt: number, em
 function stepAtmosphere(state: GameState, input: HorrorDirectorInput, dt: number, emit: Emit) {
   const h = state.horror;
   const before = state.elapsedSec - dt;
-  const gasp = input.inHidingSpot && input.breathGasp;
+  const gasp = input.breathGasp;
   const quiet = input.inHidingSpot && input.holdingBreath;
   const noise = gasp ? 64 : quiet ? HELD_BREATH_DB : input.isSprinting ? 86 : input.isMoving ? (input.isCrouching ? 31 : 53) : 22;
   // V2 records the 20 dB floor of the mic. The live breath channel can go quieter.

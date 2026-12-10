@@ -154,6 +154,9 @@ describe('live watch', () => {
     expect(stationClock(0)).toBe('2004-11-14 23:02:00');
     expect(stationClock(58 * 60 - .01)).toBe('2004-11-14 23:59:59');
     expect(stationClock(58 * 60 + 4.8)).toBe('2004-11-15 00:00:04');
+    expect(stationClock(89880)).toBe('2004-11-16 00:00:00');
+    expect(stationClock(17 * 86400)).toBe('2004-12-01 23:02:00');
+    expect(stationClock(48 * 86400)).toBe('2005-01-01 23:02:00');
   });
 
   it('interrupts on circuit loss, blackout, pursuit, or a live approach within 5.5 metres', () => {

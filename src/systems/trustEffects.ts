@@ -177,14 +177,18 @@ export function getEndingSceneForState(state: GameState): TrustEndingScene | nul
       }
       break;
     case 'secret_seal_both':
-      if (CONTRADICTIONS.every(link => state.solvedContradictions.includes(link.id))) {
-        lines.push('帽签上的十月十九日，跟录音里的日子对上了。接警员把相片和十四张收条逐一编号，另给顾承安的底联封了一袋。');
+      if (state.discoveredDocuments.includes('DOC-LEDGER')) {
+        lines.push('暗道里取出的总账还贴在胸口。沈岚的手印，一共十四张收条，许明把页角折好。');
+      } else if (CONTRADICTIONS.every(link => state.solvedContradictions.includes(link.id))) {
+        lines.push('问到十四张收条，许明只把井下听来的顾承安的名字写进待查栏，钱数留待找到总账再核。');
       } else {
-        lines.push('底联上有顾承安的名字。问到井下还有谁见过他，许明把能认出的声音又放了一遍。笔录上留着几行空白。');
+        lines.push('问到钱是怎么付的，许明把能认出的声音又放了一遍，笔录上留着几行空白。');
       }
+      if (state.expansion?.act5?.evidence.includes('DOC-GU-STUB'))
+        lines.push('许明翻开随身那张派工底联，指给接警员看经手栏里顾承安的签字。');
       coda = shenStance === 'allied' ? '抄到沈岚，许明多说了一句：“门后敲管子的也是她。”接警员把这句写在她名字下面。'
         : chenStance === 'complacent' ? '问话的人倒回带子。“这个小许是谁？”许明把笔拿过来，签了全名。'
-          : '复写纸揭起来，底下一联也有了顾承安三个字。许明拿走了报案回执。';
+          : '接警员问是谁送他下井。许明在笔录上写下顾承安的名字。';
       break;
     case 'bad_killed_underground':
       lines[0] = state.bulkheadChoice === 'SEAL_BOTH'

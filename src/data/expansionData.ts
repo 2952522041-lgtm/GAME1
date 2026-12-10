@@ -89,6 +89,7 @@ export const EXPANSION_DOCUMENTS: Record<ExpansionDocumentId, ExpansionDocument>
       '收车单，九月十一日。赵建国写：陈师傅，我把车押在这儿，你让我打个电话。',
       '单背是他从手机备忘里抄下来的：山口三短一长，铁柜前换人。封好的袋子跟车走。'],
     backText: ['“来车按喇叭的时候，顾先生叫我把钥匙拔了。”纸角有个小豁口，跟车钥匙圈上的指甲刀一样宽。'],
+    uvFrontText: ['井口等车。'], uvBackText: ['三短一长。'],
     summary: '赵建国在山口交了车。那辆来接封袋的面包车，又把他送进了井口。', unlocksEvidence: ['DOC-ZHAO-NOTES'],
   },
   'DOC-GU-DISPATCH': {
@@ -98,6 +99,7 @@ export const EXPANSION_DOCUMENTS: Record<ExpansionDocumentId, ExpansionDocument>
       '十一月提前。十四日夜十一点顾先生亲自送人，司机守网门，等领回灰夹克的东西。',
       '铁柜第三格，前两轮拨赵师傅收车的月份，后两轮拨王师傅下井的日子。不满两位，前头添零。'],
     backText: ['钥匙另挂一把。纸签背面：赵建国 09/11，王磊 10/19。', '许明的手机、卡和电池放亭里。空壳留井下压领机票。'],
+    uvFrontText: ['山口值班亭　叁。'], uvBackText: ['纸签上显出四个数：0919。'],
     summary: '三格柜有钥匙，也有四个数轮。顾先生把十一月这趟车提早了五天。', unlocksEvidence: ['DOC-GU-DISPATCH'],
   },
   'DOC-LOFT-LOG': {
@@ -106,6 +108,7 @@ export const EXPANSION_DOCUMENTS: Record<ExpansionDocumentId, ExpansionDocument>
     frontText: ['赵师傅坐进椅子还在说车，王师傅问儿子的粉笔放哪儿了。',
       '十一月十四日，灰夹克比前两个沉得住气。胸口的 CAM-04 歪了，叫他扶过一次。'],
     backText: ['末页垫过复写纸。斜着照，看得见铅笔划过的亭子尖顶。'],
+    uvFrontText: ['紫灯下显出三个人的姓：赵　王　许。'],
     uvBackText: ['紫灯底下有行粉笔字：值班亭 6720319。方框是西门，进门左手挂电话，右手窗下是铁柜。',
       '一道线从电话穿墙出去，头上画了只小方盒。松脊的界桩旁边写着“手机在这里打”。'],
     summary: '陈默给三个人各留了一栏。平面图上，铁柜正对着山路那扇窗。', unlocksEvidence: ['DOC-LOFT-LOG'],
@@ -118,6 +121,7 @@ export const EXPANSION_DOCUMENTS: Record<ExpansionDocumentId, ExpansionDocument>
       '收袋的格子压着旧字：九月赵建国，十月王磊。两个人的返程栏都空着。',
       '右下角印着袋重，按斤填。经手人用蓝墨水签了顾承安。最后一笔扎透了复写纸。'],
     backText: ['底下那张吸墨纸也留下了“安”字。许明捏着纸边，把两张一起揭了起来。'],
+    uvFrontText: ['留存第三联。'], uvBackText: ['顾承安　／　三号柜。'],
     summary: '顾承安在山口接人和收袋用的是同一本簿子。第三个名字是许明。', unlocksEvidence: ['DOC-GU-STUB'],
   },
 };

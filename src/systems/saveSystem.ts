@@ -1,8 +1,9 @@
-import { CONTRADICTIONS, DIALOGUES, DOCUMENTS, EVIDENCE_CATALOG, HINT_TIERS, TAPES } from '../data/storyData';
+import { BUNKER_RESUME_POINTS, CONTRADICTIONS, DIALOGUES, DOCUMENTS, EVIDENCE_CATALOG, HIDING_SPOT_ROOMS, HINT_TIERS, TAPES } from '../data/storyData';
 import { ACT5_CALL_CLUES, EXPANSION_CALLOUTS, EXPANSION_CONTRADICTIONS, EXPANSION_DIALOGUES, EXPANSION_DOCUMENTS, EXPANSION_ENDINGS,
-  EXPANSION_HINTS, EXPANSION_ITEMS } from '../data/expansionData';
+  EXPANSION_HINTS, EXPANSION_ITEMS, EXPANSION_ROOM_BOUNDS, EXPANSION_WAYPOINTS } from '../data/expansionData';
+import { isOnBunkerFloor } from '../graphics/worldBuilder';
 import { createInitialLoftState, type LoftState } from './loftEngine';
-import { ACT5_PATROL, createInitialAct5State, type ExpansionProgress } from './act5Engine';
+import { ACT5_PATROL, createInitialAct5State, isValidPatrolClock, type ExpansionProgress } from './act5Engine';
 import type { EvidenceId, GameState, KeyItemId, RoomId } from '../types';
 import {
   BLACKOUT_DURATION_SEC, canSealBoth, createInitialGameState, getActiveZoneCount, isPowerOverloaded,
@@ -75,9 +76,10 @@ function validLoft(s: unknown): s is LoftState {
     && (s.lastCallout === null || member(s.lastCallout, Object.keys(EXPANSION_CALLOUTS).filter(id => id.startsWith('loft_'))));
 }
 function validAct5(s: unknown): boolean {
-  if (!shape(s, expansionTemplate.act5, ['active']) || !shape(s.vanPatrol, expansionTemplate.act5.vanPatrol)) return false;
+  if (!shape(s, expansionTemplate.act5, ['active', 'elapsedSec']) || !shape(s.vanPatrol, expansionTemplate.act5.vanPatrol)) return false;
   const p = s.vanPatrol, d = p.diversion;
   return (s.active === undefined || (typeof s.active === 'boolean' && (!s.active || s.route !== null)))
+    && (s.elapsedSec === undefined || numberIn(s.elapsedSec, 0, Number.MAX_SAFE_INTEGER / 1000))
     && (s.route === null || member(s.route, ['SEAL_CHEN','SEAL_BOTH'])) && point(s.playerPos)
     && ids(s.evidence, expansionEvidence) && ids(s.solvedContradictions, [...contradictions, ...EXPANSION_CONTRADICTIONS.map(c => c.id)])
     && member(s.shenStance, ['cautious','hostile','allied']) && member(s.shenOutcome, ['absent','waiting','distracted_driver','traded_key','fled'])
@@ -87,9 +89,9 @@ function validAct5(s: unknown): boolean {
     && (s.policeCall === null || member(s.policeCall, ['ridge_signal','gate_phone']))
     && member(s.ending, ['none', ...Object.keys(EXPANSION_ENDINGS)]) && (s.hushCause === null || member(s.hushCause, ['money','caught']))
     && (s.lastCallout === null || member(s.lastCallout, Object.keys(EXPANSION_CALLOUTS)))
-    && integer(p.loopTick,0,3*ACT5_PATROL.legTicks-1) && integer(p.lightTick,0,ACT5_PATROL.lightPeriodTicks-1)
+    && isValidPatrolClock(p.loopTick, p.remainderSec) && integer(p.lightTick,0,ACT5_PATROL.lightPeriodTicks-1)
     && integer(p.graceTicks,0,ACT5_PATROL.graceTicks)
-    && numberIn(p.remainderSec,0,ACT5_PATROL.tickSec) && p.remainderSec < ACT5_PATROL.tickSec && numberIn(p.detection,0,100) && integer(p.catches,0,2)
+    && numberIn(p.detection,0,100) && integer(p.catches,0,2)
     && (d === null || (shape(d,{source:null,ticksLeft:0,origin:[]}) && member(d.source,['yard_breaker','shen_wrench','fuel_drums'])
       && integer(d.ticksLeft,0,Number.MAX_SAFE_INTEGER) && point(d.origin)));
 }
@@ -116,7 +118,8 @@ function validHorror(h: unknown): boolean {
     && numberIn(h.cmosGlitch, 0, 1) && integer(h.injuries, 0, 2) && numberIn(h.heartbeatIntensity, 0, 1) && validStalker(h.stalker);
 }
 function validSchema(v: unknown): v is GameState {
-  if (!shape(v, template, ['expansion']) || (Object.hasOwn(v, 'expansion') && !validExpansion(v.expansion))) return false;
+  if (!shape(v, template, ['expansion', 'hidingSpotId', 'breathReserve', 'breathGaspSec', 'loftVisited'])
+    || (Object.hasOwn(v, 'expansion') && !validExpansion(v.expansion))) return false;
   const progress = v.expansion as ExpansionProgress | undefined;
   return v.version === SAVE_VERSION
     && flags(v, 'started', 'dormLockerUnlocked', 'archiveCabinetUnlocked', 'secretStashOpened', 'wheelMountedOnExit')
@@ -124,6 +127,10 @@ function validSchema(v: unknown): v is GameState {
     && (member(v.currentRoom, rooms) || (v.currentRoom === 'LOFT-08' && progress?.loft?.playerInLoft === true)
       || (member(v.currentRoom, ['SUR-08','GATE-09']) && !!progress?.act5?.route && !progress.loft?.playerInLoft))
     && point(v.playerPos) && numberIn(v.playerYaw) && numberIn(v.playerPitch) && numberIn(v.battery, 0, 100)
+    && (v.hidingSpotId == null || Object.entries(HIDING_SPOT_ROOMS).some(([id, room]) => id === v.hidingSpotId && room === v.currentRoom))
+    && (v.breathReserve === undefined || numberIn(v.breathReserve, 0, 1))
+    && (v.breathGaspSec === undefined || numberIn(v.breathGaspSec, 0, .6))
+    && (v.loftVisited === undefined || typeof v.loftVisited === 'boolean')
     && member(v.flashlightMode, ['off', 'white', 'uv']) && shape(v.zones, template.zones) && flags(v.zones, ...Object.keys(template.zones))
     && ids(v.discoveredDocuments, documents) && ids(v.viewedDocumentBacks, [...v.discoveredDocuments,
       ...(progress?.loft?.discoveredLoftDocs ?? []), ...(progress?.act5?.evidence.filter(id => id === 'DOC-GU-STUB') ?? [])])
@@ -207,6 +214,12 @@ function validState(value: unknown): value is GameState {
 
 function restoreV2(s: GameState): GameState {
   const h = s.horror, stalker = h.stalker;
+  if (member(s.currentRoom, rooms)) {
+    const room = s.currentRoom as RoomId, [x,y,z] = s.playerPos;
+    const onExitSill = room === 'COR-02' && s.expansion?.act5?.active && x >= EXPANSION_ROOM_BOUNDS['SUR-08'].minX
+      && x <= EXPANSION_WAYPOINTS.exit_sill.position[0] && Math.abs(z) <= 1.2 && y >= 0 && y < 3;
+    if (!onExitSill && !isOnBunkerFloor(s.playerPos, room)) s.playerPos = [...BUNKER_RESUME_POINTS[room]];
+  }
   h.pumpScareDone ??= s.discoveredDocuments.includes('ITEM-ZHOU-REMAINS');
   h.dormScareDone ??= s.discoveredDocuments.includes('ITEM-HARDHAT');
   h.corridorFlashDone ??= (h.corridorLanternSec ?? 0) > 0 || h.slotNoteSlid || h.act3Triggered || s.currentRoom === 'COR-02';
@@ -251,6 +264,7 @@ export function loadGameState(options?: { withExpansion: true }): GameState | nu
     if (raw === null) return null;
     let value: unknown;
     try { value = JSON.parse(raw); } catch { /* An interrupted or malformed slot is recoverable. */ }
+    if (record(value) && numberIn(value.version) && value.version > SAVE_VERSION) return null;
     // Earlier V2 slots kept only the clue, scan or dialogue associated with a flip.
     if (record(value) && !Object.hasOwn(value, 'viewedDocumentBacks')) value.viewedDocumentBacks = [];
     if (validState(value)) {

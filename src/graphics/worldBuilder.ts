@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { Reflector } from 'three/addons/objects/Reflector.js';
-import { DOCUMENTS, POWER_ZONE_LIST, TAPES } from '../data/storyData';
+import { DOCUMENTS, HIDING_SPOT_ROOMS, POWER_ZONE_LIST, TAPES } from '../data/storyData';
 import { CCTV_CHANNELS, CCTV_HEIGHT, CCTV_WIDTH, clampCctvPan, type CctvClip } from '../systems/cctv';
 import { HORROR_TIMING } from '../systems/storyEngine';
 import { getExpansionRoomAt } from '../data/expansionData';
@@ -9,7 +9,7 @@ import type { LoftState } from '../systems/loftEngine';
 import { buildLoftWorld } from './loftWorldBuilder';
 import { getInvestigationRoom, nextPatrolWaypoint, SEARCH_ROUTES, WORK_LAMP_HALF_ANGLE } from '../systems/horrorDirector';
 import type {
-  BulkheadChoice, DocumentId, FlashlightMode, HorrorState, InteractableDef, KeyItemId,
+  BulkheadChoice, DocumentId, FlashlightMode, HidingSpotId, HorrorState, InteractableDef, KeyItemId,
   PowerZoneId, RoomId, TapeId,
 } from '../types';
 import { buildArtifactModel } from './inspectViewer';
@@ -35,7 +35,7 @@ export interface ColliderBox {
 }
 
 export interface HidingSpotPose {
-  id: string;
+  id: HidingSpotId;
   roomId: RoomId;
   label: string;
   style: 'locker' | 'bunk' | 'desk';
@@ -50,7 +50,9 @@ export interface BunkerWorld {
   getCollidersAtElevation(y: number): ColliderBox[];
   updateLoftState(state: LoftState, dt: number, serviceOpen?: boolean): void;
   interactables: THREE.Object3D[];
-  updatePowerVisuals(zones: Record<PowerZoneId, boolean>, blackoutActive: boolean, overloaded: boolean, dt: number): void;
+  updatePowerVisuals(zones: Record<PowerZoneId, boolean>, blackoutActive: boolean, overloaded: boolean, dt: number,
+    player?: XYZ): void;
+  releaseIsolationDoorFromInside(x: number, z: number): boolean;
   updateHorrorVisuals(horror: HorrorState, playerPos: THREE.Vector3, playerForward: THREE.Vector3,
     flashlightMode: FlashlightMode, dt: number, nowSec: number, shiftElapsedSec?: number): void;
   renderCctvConsoleFrame(renderer: THREE.WebGLRenderer, source: CctvSource, state: MonitorState,
@@ -68,7 +70,7 @@ export interface BunkerWorld {
   setPumpGrateOpened(opened: boolean, immediate?: boolean): void;
   setItemCollected(targetId: string, collected: boolean): void;
   consumeLoftAudioCues(): ('open' | 'breach' | 'close')[];
-  resetTransientVisuals(): void;
+  resetTransientVisuals(isolationPowered?: boolean, playerPos?: XYZ): void;
   getRoomAt(x: number, z: number): RoomId;
   getRoomAt(x: number, z: number, y: number): RoomId | 'LOFT-08';
   sightBlocked(from: XYZ, to: XYZ): boolean;
@@ -94,6 +96,18 @@ const bays: Bay[] = [
   ['DUCT-07', 5, 12, -11, -9, 2.6],
   ['ISO-06', -5, 5, -11, -4, 3.6],
 ];
+
+/** The saved eye and the controller disc may be on opposite sides of a shared threshold. */
+export function isOnBunkerFloor([x, y, z]: XYZ, room: RoomId): boolean {
+  let hasFloor = false, overlapsRoom = false;
+  for (const [id, west, east, north, south, ceiling] of bays) {
+    if (y < 0 || y >= ceiling) continue;
+    const dx = Math.max(west - x, 0, x - east), dz = Math.max(north - z, 0, z - south);
+    if (dx === 0 && dz === 0) hasFloor = true;
+    if (id === room && dx * dx + dz * dz <= .35 ** 2) overlapsRoom = true;
+  }
+  return hasFloor && overlapsRoom;
+}
 const itemLabels: Record<ItemId, string> = {
   'DOC-ORDER': '夜班清场派工单', 'DOC-SLOT-NOTE': '门缝推出的染血字条',
   'DOC-PUMP-LOG': '柴油机操作牌与背面字迹', 'ITEM-ZHOU-REMAINS': '格栅下的周海遗物与遗骸痕迹',
@@ -406,8 +420,9 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
     interactables.push(obj);
     return obj;
   }
-  function hidingSpot(parent: Parent, id: string, roomId: RoomId, label: string, style: HidingSpotPose['style'],
+  function hidingSpot(parent: Parent, id: HidingSpotId, label: string, style: HidingSpotPose['style'],
     insidePos: XYZ, exitPos: XYZ) {
+    const roomId = HIDING_SPOT_ROOMS[id];
     const [x,z] = doorways[roomId];
     const insideYaw = Math.atan2(insidePos[0] - x, insidePos[2] - z); // Camera looks down local -Z.
     hidingSpots.set(id, {id, roomId, label, style, insidePos, insideYaw, exitPos});
@@ -699,10 +714,18 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
     buildLeaf(rightDoor,-1,false);
     const sideways=Math.abs(Math.sin(yaw))>.5;
     collider(x,z,sideways?d:w,sideways?w:d,id+' case');
+    // Reserve the full arc before the key turns, including the projecting handles.
+    const openAngle = 2.05;
+    const reach = Math.hypot(halfW, .09);
+    const span = w + 2 * (.09 - halfW * Math.cos(openAngle));
+    const depth = reach + .09;
+    const front = (d + reach - .09) / 2;
+    collider(x + Math.sin(yaw) * front, z + Math.cos(yaw) * front,
+      sideways ? depth : span, sideways ? span : depth, id + ' door swing');
     let travel=0, opened=false;
     const contents: ItemId[]=id==='dorm_locker'?['DOC-LETTER','ITEM-ARC-KEY']:['DOC-PHOTO'];
     function pose() {
-      const swing=2.05*smoothstep(travel,0,1);
+      const swing=openAngle*smoothstep(travel,0,1);
       leftDoor.rotation.y=-swing;
       rightDoor.rotation.y=swing;
       for (const child of contents) if (items.has(child)) expose(child,opened && travel>.35);
@@ -818,7 +841,7 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
       collider(-2.26+x,-3.15,.91,1.10,'Control desk pedestal');
     }
     collider(-2.26,-3.62,3.98,.07,'Control desk rear rail');
-    const knee=hidingSpot(desk,'hide_cr_desk','CR-01','总控台暗底','desk',[-1.69,.52,-2.87],[-1.54,1.65,-1.85]);
+    const knee=hidingSpot(desk,'hide_cr_desk','总控台暗底','desk',[-1.69,.52,-2.87],[-1.54,1.65,-1.85]);
     box(knee,olive,0,.46,-.47,2.54,.51,.034);
     cable(knee,alloy,[[.35,.75,.563],[.35,.68,.605],[.73,.68,.605],[.73,.75,.563]],.014);
     box(knee,rubber,.54,.68,.604,.19,.032,.034);
@@ -1356,7 +1379,7 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
     pipe(room,[5.40,2.84,3.15],[5.40,2.84,8.90],.116);
     collider(6.62,6.66,1.52,2.91,'Diesel skid');
     const cradle=grounded(room,'Diesel day tank',10.45,3.84,0,1.94,.94);
-    const tank=hidingSpot(cradle,'hide_pwr_tank','PWR-03','泵房油罐暗角','desk',[9.81,.60,4.79],[9.08,1.65,5.11]);
+    const tank=hidingSpot(cradle,'hide_pwr_tank','泵房油罐暗角','desk',[9.81,.60,4.79],[9.08,1.65,5.11]);
     for(const x of [-.57,.57]) {
       box(tank,steel,x,.19,0,.16,.38,.77);
       box(tank,rubber,x,.026,0,.24,.052,.83);
@@ -1464,7 +1487,7 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
     const blanket=new THREE.MeshStandardMaterial({map:textile,bumpMap:textile,bumpScale:.0018,roughness:1,side:THREE.DoubleSide});
     for(const [bedIndex,z] of [4.60,7.58].entries()) {
       const bed=grounded(room,'Steel double bunk '+(bedIndex+1),18.06,z,0,1.17,2.17);
-      const under=bedIndex===0 ? hidingSpot(bed,'hide_dorm_bunk','DOR-04','宿舍铁架床底','bunk',
+      const under=bedIndex===0 ? hidingSpot(bed,'hide_dorm_bunk','宿舍铁架床底','bunk',
         [18.04,.42,4.39],[16.83,1.65,4.48]) : bed;
       for(const x of [-.55,.55]) for(const dz of [-1.05,1.05])
         rod(bed,olive,[x,.025,dz],[x,2.03,dz],.035);
@@ -1600,7 +1623,7 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
     item(shelf,'TAPE-2001',.21,1.270,.132,-halfPi,.11);
     collider(5.43,-4.87,.50,1.34,'Accession shelf');
     const empty=grounded(room,'Empty personnel locker',5.62,-3.19,halfPi,1.25,.97);
-    const shell=hidingSpot(empty,'hide_arc_cabinet','ARC-05','档案室空铁皮柜','locker',
+    const shell=hidingSpot(empty,'hide_arc_cabinet','档案室空铁皮柜','locker',
       [5.62,1.50,-3.19],[6.78,1.65,-3.12]);
     const paint=createBrushedMetalPBR(0x58624b);
     box(shell,paint,0,1.02,-.46,1.25,2.04,.041);
@@ -1755,11 +1778,17 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
     const passingHand=group(figure,'Left hand under the cassette',-.29,-.163,-.44);
     oval(passingHand,skin,0,0,-.018,.033,.018,.052);
     for(let i=0;i<4;i++) oval(passingHand,skin,-.022+i*.014,-.005,.027,.0065,.008,.027-i*.002);
-    const complexion=new Set<THREE.MeshPhysicalMaterial>();
+    const complexion=new Set<THREE.MeshStandardMaterial>();
     shen.head.traverse(node=>{
-      if(node instanceof THREE.Mesh && node.material instanceof THREE.MeshPhysicalMaterial) complexion.add(node.material);
+      if (node instanceof THREE.Mesh && (node.material instanceof THREE.MeshPhysicalMaterial || node.material.name === 'Shen hair'))
+        complexion.add(node.material);
     });
-    for(const material of complexion) material.color.multiplyScalar(.86);
+    for (const material of complexion) {
+      material.color.multiplyScalar(.67);
+      material.roughness = .96;
+      if (material instanceof THREE.MeshPhysicalMaterial) material.specularIntensity = .08;
+      softenTorchHighlight(material, .52);
+    }
     for(const part of [shen.head,hand,passingHand]) part.traverse(node=>{node.castShadow=node.receiveShadow=false;});
     const rim=new THREE.PointLight(0x91a8ad,.24,1.12,2);
     rim.position.set(-.28,.21,-.23);port.add(rim);
@@ -1823,9 +1852,12 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
     const viewport=buildShenViewport(room);
     const phone=register(group(room,'Wall handset',15.33,1.42,-4.83,-halfPi),
       {id:'intercom_shen',kind:'intercom_shen',label:'暗道内线听筒（沈岚）',roomId:'DUCT-07'});
-    box(phone,steel,0,0,0,.41,.59,.14); bolts(phone,.33,.50,.073);
-    cable(phone,rubber,[[-.118,.135,.089],[-.072,.18,.161],[.01,.139,.183],[.09,-.064,.183],[.076,-.15,.161]],.034);
-    oval(phone,black,-.087,.153,.12,.069,.058,.057);oval(phone,black,.074,-.135,.136,.065,.060,.055);
+    const slate = alloy.clone();
+    slate.color.setHex(0x53616a); slate.roughness = .82; slate.metalness = .38;
+    const receiver = matte(0x364047, .88, .16);
+    box(phone,slate,0,0,0,.41,.59,.14); bolts(phone,.33,.50,.073);
+    cable(phone,receiver,[[-.118,.135,.089],[-.072,.18,.161],[.01,.139,.183],[.09,-.064,.183],[.076,-.15,.161]],.034);
+    oval(phone,receiver,-.087,.153,.12,.069,.058,.057);oval(phone,receiver,.074,-.135,.136,.065,.060,.055);
     const cord:XYZ[]=[];
     for(let i=0;i<=75;i++) {
       const t=i/75,a=t*tau*15;
@@ -1886,22 +1918,43 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
       box(skin,olive,0,1.16,.048,1.54,2.26,.038);
       for(const y of [.29,.87,1.56,2.06]) box(skin,steel,0,y,.075,1.47,.060,.028);
       sign(skin,'ISO-06','感官剥夺隔离室','ISOLATION',0,1.74,.09,0,.94);
+      if (side === -1) {
+        toggle(skin, .35, 1.09, .08, .86, brass);
+        sign(skin,'EXIT','室内机械解锁','EMERGENCY RELEASE',.08,1.35,.09,0,.57);
+      }
     }
     // The motor housing can still be targeted after the plate enters its pocket.
     box(door,steel,0,2.43,.079,1.47,.17,.18);
     const lamp=indicator(door,.59,2.43,.18,0xdb7444);
     const stop=collider(5,-10,.17,1.60,'door_iso');
-    let position=0;
-    function updateDoor(powered:boolean,dt:number) {
-      position=clamp(position+(powered?1:-1)*1.35*dt,0,1);
+    let position=0, released=false;
+    function releaseFromInside(x: number, z: number) {
+      if (!(x < 5 && z < -4)) return false;
+      released = true;
+      return true;
+    }
+    // An occupant straddling the sill must clear the leaf plus their 35 cm radius.
+    function inSill(x: number, z: number) {
+      return Math.abs(x - 5) < .085 + .35 && Math.abs(z + 10) <= .8;
+    }
+    function updateDoor(powered:boolean,dt:number,player?: XYZ) {
+      const atSill = player && inSill(player[0], player[2]);
+      if (powered || (player && player[0] >= 5 && !atSill)) released = false;
+      const clearingSill = position > 0 && atSill;
+      const open = powered || released || clearingSill;
+      position=clamp(position+(open?1:-1)*1.35*dt,0,1);
       const distance=1.70*smoothstep(position,0,1);
       leaf.position.x=-distance;
-      stop.minZ=Math.min(-9.2,-10.8+distance); stop.maxZ=-9.2;
-      stop.active=distance<1.60;
+      stop.minZ=open ? Math.min(-9.2,-10.8+distance) : -10.8; stop.maxZ=-9.2;
+      stop.active=!open || distance<1.60;
       leaf.visible=distance<1.67;
       lamp.emissive.setHex(powered?0x72c68e:0xc76637); lamp.emissiveIntensity=1.1;
     }
-    return {stash,locks,updateDoor,viewport};
+    function restoreDoor(powered: boolean, pos?: XYZ) {
+      released = !!pos && !powered && ((pos[0] < 5 && pos[2] < -4) || inSill(pos[0], pos[2]));
+      updateDoor(powered, 1);
+    }
+    return {stash,locks,updateDoor,releaseFromInside,restoreDoor,viewport};
   }
 
   function buildIsolation() {
@@ -2037,6 +2090,7 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
       roughness:.92,specularIntensity:.16});
     const lip=matte(0x54413a,.93), crease=matte(0x392e29,.96);
     const hair=matte(0x312c27,.92);
+    hair.name = 'Shen hair';
     const strands=painted(192,192,g=>{
       const random=seededRandom(714);
       g.fillStyle='#988f82';g.fillRect(0,0,192,192);
@@ -3092,7 +3146,8 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
       stationFog.density=THREE.MathUtils.lerp(nightDensity,.119,outside);
     }
   }
-  function updatePowerVisuals(zones: Record<PowerZoneId,boolean>, blackoutActive: boolean, overloaded: boolean, dt: number) {
+  function updatePowerVisuals(zones: Record<PowerZoneId,boolean>, blackoutActive: boolean, overloaded: boolean, dt: number,
+    player?: XYZ) {
     invalidatePick();
     const elapsed = Math.max(0, dt);
     clock += elapsed;
@@ -3114,7 +3169,7 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
     power.motor.position.y=.28+(blackoutActive?0:.0022*Math.sin(clock*57));
     power.motor.rotation.z=blackoutActive?0:.0017*Math.sin(clock*49);
     exit.pilot.emissiveIntensity = zones.ZONE_EXIT_VALVE && !blackoutActive ? 1.84 : .035;
-    duct.updateDoor(zones.ZONE_ISO && !blackoutActive,elapsed);
+    duct.updateDoor(zones.ZONE_ISO && !blackoutActive,elapsed,player);
     dorm.update(elapsed); archive.cabinet.update(elapsed); duct.stash.update(elapsed);
     moveInterlocks(elapsed);
   }
@@ -3147,8 +3202,10 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
       control.update(horror,room==='CR-01',nowSec,shiftElapsedSec);
     },
     consumeLoftAudioCues:actors.consumeLoftAudioCues,setEndingFrame,setShenViewportState:duct.viewport.set,
-    resetTransientVisuals() {
+    releaseIsolationDoorFromInside: duct.releaseFromInside,
+    resetTransientVisuals(isolationPowered = false, playerPos) {
       setEndingFrame(null);exit.reset();duct.viewport.reset();
+      duct.restoreDoor(isolationPowered, playerPos);
       for(const mount of control.mounts) mount.camera.rotation.y=mount.baseYaw;
     },
     setDormLockerOpened:dorm.set,setArchiveCabinetOpened:archive.cabinet.set,setSecretStashOpened:duct.stash.set,

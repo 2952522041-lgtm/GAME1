@@ -22,6 +22,8 @@ export interface VanPatrol {
 }
 export interface Act5State {
   active: boolean;
+  /** Active play since EXIT-00, independent of time spent underground. */
+  elapsedSec?: number;
   route: Act5Route | null;
   /** World-space feet, including the existing staircase. On a first catch, apply this position to the controller. */
   playerPos: ExpansionPoint;
@@ -43,9 +45,18 @@ export interface Act5State {
 /** Optional siblings of the existing V2 game payload in an outer save envelope. */
 export interface ExpansionProgress { loft?: LoftState; act5?: Act5State }
 
+export function getCaseDiscoveries(game: GameState) {
+  const context = getLoftDialogueContext(game.expansion?.loft ?? createInitialLoftState(), game);
+  const yard = game.expansion?.act5;
+  return {
+    evidence: [...new Set([...context.evidence, ...(yard?.evidence ?? [])])],
+    solvedContradictions: [...new Set([...context.solvedContradictions, ...(yard?.solvedContradictions ?? [])])],
+  };
+}
+
 export function createInitialAct5State(): Act5State {
   return {
-    active: false, route: null, playerPos: [...W.exit_sill.position], evidence: [], solvedContradictions: [], shenStance: 'cautious',
+    active: false, elapsedSec: 0, route: null, playerPos: [...W.exit_sill.position], evidence: [], solvedContradictions: [], shenStance: 'cautious',
     shenOutcome: 'absent', activeDialogueId: null, guCallSource: null, yardBreakerOff: false,
     gateLineConnected: false, gateCabinetUnlocked: false, policeCall: null, ending: 'none', hushCause: null, lastCallout: null,
     vanPatrol: { loopTick: 0, lightTick: 0, remainderSec: 0, detection: 0, catches: 0, graceTicks: 0, diversion: null },
@@ -129,11 +140,22 @@ export const ACT5_PATROL = {
 } as const;
 const stops = ['driver_van', 'fuel_shed', 'gate_porch'] as const;
 const loopTicks = ACT5_PATROL.legTicks * stops.length;
+export function isValidPatrolClock(loopTick: unknown, remainderSec: unknown): boolean {
+  return typeof loopTick === 'number' && Number.isInteger(loopTick) && loopTick >= 0 && loopTick < loopTicks
+    && typeof remainderSec === 'number' && Number.isFinite(remainderSec) && remainderSec >= 0 && remainderSec < ACT5_PATROL.tickSec;
+}
+function normalizedPatrol(patrol: VanPatrol): VanPatrol {
+  return isValidPatrolClock(patrol.loopTick, patrol.remainderSec) ? patrol : { ...patrol, loopTick: 0, remainderSec: 0 };
+}
 const coverRadii = { drainage_ditch: 1.45, pine_shadow: 1.6, fuel_drums: 1.15 } as const;
-export function getAct5Cover(position: ExpansionPoint): keyof typeof coverRadii | null {
+export function isInsideGuardhouse(position: ExpansionPoint): boolean {
+  // The porch is exposed up to the door jamb and the edge of the window.
+  return getExpansionRoomAt(position) === 'GATE-09' && (position[2] < -.2 || position[0] > 35.94);
+}
+export function getAct5Cover(position: ExpansionPoint, crouching = true): keyof typeof coverRadii | null {
   if (getExpansionRoomAt(position) !== 'SUR-08') return null;
   for (const site of ['drainage_ditch', 'pine_shadow', 'fuel_drums'] as const) {
-    if (distance(position, W[site].position) <= coverRadii[site]) return site;
+    if ((crouching || site === 'pine_shadow') && distance(position, W[site].position) <= coverRadii[site]) return site;
   }
   return null;
 }
@@ -145,7 +167,7 @@ function bearing(a: ExpansionPoint, b: ExpansionPoint): number {
 }
 function driverPose(patrol: VanPatrol, partialTick = 0) {
   const { legTicks, inspectTicks } = ACT5_PATROL;
-  const loopTime = patrol.loopTick + (patrol.diversion ? 0 : partialTick);
+  const loopTime = (patrol.loopTick + (patrol.diversion ? 0 : partialTick)) % loopTicks;
   const leg = Math.floor(loopTime / legTicks);
   const from = W[stops[leg]].position;
   let destination: ExpansionWaypointId = stops[(leg + 1) % stops.length];
@@ -175,7 +197,7 @@ function driverPose(patrol: VanPatrol, partialTick = 0) {
 }
 /** Yaw zero faces +Z. Between detection beats, interpolate the same walk and lamp sweep for rendering. */
 export function getVanPatrolPose(state: Act5State) {
-  const p = state.vanPatrol;
+  const p = normalizedPatrol(state.vanPatrol);
   return { ...driverPose(p, p.remainderSec / ACT5_PATROL.tickSec), headlightPosition: W.driver_van.position, porchLit: !state.yardBreakerOff };
 }
 function divertDriver(state: Act5State, source: Distraction): Act5State {
@@ -267,6 +289,8 @@ function advancePatrol(p: VanPatrol, ticks: number) {
 
 /** Hold one controller observation for dt. Conversations pause the patrol. Fixed beats survive frame splits and saves. */
 export function stepAct5Stealth(state: Act5State, input: Act5StealthInput, dtSec: number): Act5State {
+  const patrol = normalizedPatrol(state.vanPatrol);
+  if (patrol !== state.vanPatrol) state = { ...state, vanPatrol: patrol };
   if (!freeToAct(state) || !Number.isFinite(dtSec) || dtSec <= 0 || !input.playerForward.every(Number.isFinite)) return state;
   const room = getExpansionRoomAt(input.playerPos);
   if (room !== 'SUR-08' && room !== 'GATE-09') return state;
@@ -280,7 +304,8 @@ export function stepAct5Stealth(state: Act5State, input: Act5StealthInput, dtSec
   if (!Number.isSafeInteger(ticks)) return state;
   p.remainderSec = Math.max(0, seconds - ticks * ACT5_PATROL.tickSec);
   const splash = input.isSprinting && input.isMoving !== false && !input.isCrouching && distance(input.playerPos, W.yard_puddle.position) <= 2.1;
-  const sheltered = input.inCover ?? (getAct5Cover(input.playerPos) !== null || (room === 'GATE-09' && !atAct5Waypoint(next, 'gate_porch')));
+  const sheltered = input.inCover !== false && (getAct5Cover(input.playerPos, input.isCrouching === true) !== null
+    || isInsideGuardhouse(input.playerPos));
   const quietTicks = sheltered || (!splash && input.flashlightMode !== 'white') ? ticks
     : Math.min(ticks, Math.max(p.graceTicks, p.diversion?.ticksLeft ?? 0));
   p.detection = Math.max(0, p.detection - 8 * quietTicks);

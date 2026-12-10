@@ -27,6 +27,7 @@ export function createInitialGameState(): GameState {
   return {
     version: SAVE_VERSION, started: false, elapsedSec: 0, act: 1, currentRoom: 'CR-01',
     playerPos: [0, 1.65, 2.2], playerYaw: 0, playerPitch: 0, flashlightMode: 'off', battery: 100,
+    hidingSpotId: null, breathReserve: 1, breathGaspSec: 0, loftVisited: false,
     zones: {
       ZONE_CORRIDOR: POWER_ZONES.ZONE_CORRIDOR.defaultOn, ZONE_DORM_ARC: POWER_ZONES.ZONE_DORM_ARC.defaultOn,
       ZONE_ISO: POWER_ZONES.ZONE_ISO.defaultOn, ZONE_EXIT_VALVE: POWER_ZONES.ZONE_EXIT_VALVE.defaultOn,

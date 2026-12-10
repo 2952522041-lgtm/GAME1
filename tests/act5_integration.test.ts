@@ -4,6 +4,7 @@ import { GameApp } from '../src/game/GameApp';
 import { EXPANSION_DOCUMENTS, EXPANSION_HINTS, EXPANSION_WAYPOINTS as W, type ExpansionWaypointId } from '../src/data/expansionData';
 import { ACT5_ENDING_DURATIONS, crossedAct5Cues, sampleAct5Ending, type Act5EndingType } from '../src/graphics/act5Choreography';
 import { getAct5EndingScene } from '../src/systems/act5Engine';
+import { CASE_ARCHIVE_KEY, loadCaseArchive } from '../src/systems/dossierArchive';
 import { loadGameState, restoreExpansion, SAVE_KEY, saveGameState } from '../src/systems/saveSystem';
 import { attemptExitEscape, chooseBulkheadSeal, collectKeyItem, createInitialGameState, discoverDocument,
   mountExitWheel, tryOpenSecretStash } from '../src/systems/storyEngine';
@@ -162,6 +163,7 @@ describe('the EXIT-00 handoff', () => {
     expect(root.text).toContain('走出井口。');
     expect(horn).toHaveBeenCalledTimes(1);
     expect(loadGameState()).toMatchObject({ version:2, ending:'none',expansion:{act5:{active:true,route}} });
+    expect(loadCaseArchive().unlockedEndings).toEqual([route === 'SEAL_CHEN' ? 'true_dawn_escape' : 'secret_seal_both']);
   });
   it('retains both underground lenses and their original debriefs', () => {
     crank(exitSave('SEAL_SHEN'));
@@ -176,6 +178,7 @@ describe('the EXIT-00 handoff', () => {
     continueFromTitle();
     expect(underground.mock.calls.some(([f])=>f?.ending==='bad_killed_underground')).toBe(true);
     expect(app['act5World'].root.visible).toBe(false);
+    expect(loadCaseArchive().unlockedEndings).toEqual(['bad_freed_killer', 'bad_killed_underground']);
   });
   it('walks across the sill, all risers and the old landing stop, then restores a crouched tin-floor save', () => {
     crank(exitSave('SEAL_BOTH'));
@@ -224,6 +227,19 @@ describe('the EXIT-00 handoff', () => {
     expect(outside()).toMatchObject({active:true,route:'SEAL_CHEN',shenOutcome:'waiting'});
     expect(state().ending).toBe('none');
     expect(app['ui'].current).toBe('none');
+  });
+  it('resumes an active courtyard diversion when a legacy outer envelope still contains the underground ending', () => {
+    const old = attemptExitEscape(exitSave('SEAL_BOTH'));
+    const checkpoint = old.expansion!.act5!;
+    Object.assign(checkpoint, { active: true, route: 'SEAL_BOTH', playerPos: W.yard_breaker.position, yardBreakerOff: true });
+    checkpoint.vanPatrol.diversion = { source: 'yard_breaker', ticksLeft: 47, origin: W.driver_van.position };
+    expect(saveGameState(old)).toBe(true);
+    continueFromTitle();
+    expect(app['ui'].current).toBe('none');
+    expect(outside().vanPatrol).toEqual(checkpoint.vanPatrol);
+    const [x, floor, z] = W.yard_breaker.position;
+    expect(app['player'].getPose().pos).toEqual([x, floor + 1.65, z]);
+    expect(loadGameState()?.ending).toBe('none');
   });
   it('restores the feet, telephone records and lamp circuit from a route-only Wave 6A snapshot', () => {
     const game = exitSave('SEAL_BOTH');
@@ -312,6 +328,10 @@ describe('yard, evidence and phone circuits', () => {
     const ring = vi.spyOn(app['sound'],'playFeaturePhoneRing');
     pickCabinetProp('ITEM-PLAYER-PHONE');
     expect(ring).toHaveBeenCalledOnce(); expect(root.text).toContain('[P]');
+    const transcript = root.querySelector('.js-inspect-transcript').text;
+    for (const detail of ['许明 / 灰夹克', '信号', '[P]']) expect(transcript).toContain(detail);
+    expect(root.querySelectorAll('.js-uv-btn')).toHaveLength(0);
+    press('KeyU'); expect(app['ui']['inspectUvOn']).toBe(false);
     press('KeyP'); expect(root.text).toContain('来电：顾先生');
     const patrol = outside().vanPatrol;
     playFrames(8); expect(outside().vanPatrol).toEqual(patrol);
@@ -344,6 +364,8 @@ describe('yard, evidence and phone circuits', () => {
     press('Tab'); barrier(); expect(outside().ending).toBe('act5_full_reckoning');
     expect(app['endingSeq']?.ending).toBe('act5_full_reckoning');
     frame(8); expect(root.querySelector('.ending-stats').text).toContain('松脊手机');
+    expect(loadCaseArchive().runs.at(-1)).toMatchObject({ endingId: 'act5_full_reckoning', act5Reached: true,
+      evidenceIds: expect.arrayContaining(['DOC-GU-STUB', 'ITEM-PLAYER-PHONE', 'DOC-LEDGER']) });
   });
   it('repairs the landline, declines Gu and reaches the witness ending without a handset or a loft raid', () => {
     qa().enterAct5!(); qa().teleport!([24.85,3.47,-.45]); frame(); clickText('给她让路');
@@ -354,6 +376,7 @@ describe('yard, evidence and phone circuits', () => {
     expect(outside()).toMatchObject({gateLineConnected:true,guCallSource:'gate_phone',policeCall:'gate_phone'});
     barrier(); expect(outside().ending).toBe('act5_dawn_witness');
     frame(7); expect(root.querySelector('.ending-title').text).toBe('破晓证人');
+    expect(loadCaseArchive().unlockedEndings).toContain('act5_dawn_witness');
     expect(outside().evidence).not.toContain('ITEM-PLAYER-PHONE');
   });
   it('plays the van ending immediately when the player accepts the money', () => {
@@ -399,6 +422,104 @@ describe('yard, evidence and phone circuits', () => {
 });
 
 describe('QA entry points and the outdoor debrief', () => {
+  it('opens the gallery from title and debrief, previews live evidence, and clears only confirmed receipts', () => {
+    const game = exitSave('SEAL_BOTH');
+    expect(saveGameState(game)).toBe(true);
+    button('案卷归档 (0 / 7)').click();
+    expect(app['ui'].current).toBe('archive_gallery');
+    clickText('案发时间轴');
+    expect(root.querySelector('.ag-pages').text).toContain('周海的腕表停走');
+    expect(store.has(CASE_ARCHIVE_KEY)).toBe(false);
+    press('Escape'); expect(app['ui'].current).toBe('title');
+    qa().openArchiveGallery!();
+    clickText('关闭'); expect(app['ui'].current).toBe('title');
+
+    crank(game); barrier(); frame(8);
+    expect(loadCaseArchive().unlockedEndings).toEqual(['secret_seal_both', 'act5_full_reckoning']);
+    continueFromTitle();
+    expect(loadCaseArchive().totalRuns).toBe(2);
+    const checkpoint = store.get(SAVE_KEY);
+    button('案卷归档 (2 / 7)').click();
+    expect(root.querySelectorAll('.ag-filed')).toHaveLength(2);
+    button('清空档案记录').click();
+    expect(loadCaseArchive().totalRuns).toBe(2);
+    button('取消').click(); press('Escape');
+    expect(app['ui'].current).toBe('ending');
+    button('案卷归档 (2 / 7)').click();
+    button('清空档案记录').click(); button('确认清空').click();
+    expect(store.has(CASE_ARCHIVE_KEY)).toBe(false);
+    expect(store.get(SAVE_KEY)).toBe(checkpoint);
+    clickText('关闭'); expect(app['ui'].current).toBe('ending');
+    expect(button('案卷归档 (0 / 7)')).toBeDefined();
+  });
+
+  it('keeps a newer title slot byte-for-byte when checking Continue, opening the gallery or handling a stale Continue click', () => {
+    app.dispose();
+    const raw = '  ' + JSON.stringify({ version: 3, campaign: { shift: 7 } }, null, 2) + '\n';
+    store.set(SAVE_KEY, raw);
+    root = new Element();
+    app = new GameApp(root as unknown as HTMLElement);
+    expect(root.querySelectorAll('button').some(b => b.text.includes('继续'))).toBe(false);
+    button('案卷归档 (0 / 7)').click(); press('Escape');
+    app['continueSavedInvestigation']();
+    expect(app['ui'].current).toBe('title');
+    expect(store.get(SAVE_KEY)).toBe(raw);
+  });
+
+  it('starts the bodycam at 04:12 at the sill and resumes its active-play seconds inside the tin guardhouse', () => {
+    crank({ ...exitSave('SEAL_BOTH'), elapsedSec: 3500 });
+    frame();
+    const clock = () => app['ui']['hudClock'].textContent;
+    expect(clock()).toBe('2004-11-15 04:12:00');
+    qa().teleport!([30.25, 3.47, -4.7]); playFrames(30);
+    expect(clock()).toBe('2004-11-15 04:12:01');
+    expect(root.querySelector('.exp-hud').text).toContain('暴雨掩护中');
+    qa().teleport!([37.6, 3.47, -2.8]); frame();
+    expect(state().currentRoom).toBe('GATE-09');
+    expect(root.querySelector('.exp-hud').text).not.toContain('暴雨掩护中');
+    expect(app['persist']()).toBe(true);
+    const elapsed = outside().elapsedSec;
+    press('Escape'); playFrames(35);
+    expect(outside().elapsedSec).toBe(elapsed);
+    continueFromTitle(); expect(clock()).toBe('2004-11-15 04:12:01');
+    playFrames(20); expect(clock()).toBe('2004-11-15 04:12:02');
+  });
+
+  it('operates the unpowered ISO-06 release with E on its inner face, walks out, and finds the outer face locked again', () => {
+    qa().startNew!();
+    const door = app['world'].colliders.find(b => b.id === 'door_iso')!;
+    qa().teleport!([5.8, 1.65, -10], Math.PI / 2); frame();
+    expect(app['target']?.def.id).toBe('door_iso');
+    press('KeyE'); playFrames(16); expect(door.active).toBe(true);
+    qa().teleport!([4.42, 1.65, -10], -Math.PI / 2); frame();
+    expect(app['target']?.def.id).toBe('door_iso');
+    expect(root.text).toContain('机械解锁柄');
+    press('KeyE'); playFrames(16); expect(door.active).toBe(false);
+    key('KeyW'); playFrames(16); key('KeyW', false);
+    expect(app['player'].getPose().pos[0]).toBeGreaterThan(5.44);
+    expect(door.active).toBe(true);
+    key('KeyS'); playFrames(26); key('KeyS', false);
+    expect(app['player'].getPose().pos[0]).toBeGreaterThanOrEqual(5.4349);
+    expect(state().zones.ZONE_ISO).toBe(false);
+  });
+
+  it('transcribes each illuminated face of the loft binder and records the gate sketch on the reverse', () => {
+    qa().enterLoft!(); qa().setLoftState!({ discoveredLoftDocs: ['DOC-LOFT-LOG'] });
+    let callback: FrameRequestCallback, now = performance.now();
+    vi.spyOn(globalThis, 'requestAnimationFrame').mockImplementation(cb => { callback = cb; return 1; });
+    const develop = () => { for (let i = 0; i < 70; i++) callback(now += 20); };
+    qa().openInspectExpansion!('DOC-LOFT-LOG');
+    press('KeyU'); develop();
+    const transcript = () => root.querySelector('.js-inspect-transcript').text;
+    expect(transcript()).toContain('赵　王　许');
+    expect(transcript()).not.toContain('请翻至背面照射紫外灯');
+    expect(transcript()).not.toContain('6720319');
+    expect(state().expansion?.loft?.logReadUnderUv).toBe(false);
+    button('翻转背面').click(); develop();
+    expect(transcript()).toContain('6720319');
+    expect(state().expansion?.loft?.logReadUnderUv).toBe(true);
+  });
+
   it.each(['SEAL_CHEN','SEAL_BOTH'] as const)('enters %s from the title facing into the courtyard', route => {
     expect(app['ui'].current).toBe('title');
     qa().enterAct5!(route);
@@ -436,6 +557,7 @@ describe('QA entry points and the outdoor debrief', () => {
     press('Space'); expect(app['endingSeq']).not.toBeNull();
     for (const seconds of [.41,1.39,1.18,1.9,.42,2.5]) frame(seconds);
     expect(app['ui'].current).toBe('ending');
+    expect(loadCaseArchive().unlockedEndings).toContain(ending);
     const sounds = { siren_rise:siren.mock.invocationCallOrder.filter((_,i)=>siren.mock.calls[i][0]>0),
       van_headlights_kill:lamps.mock.invocationCallOrder, bodycam_off:shutdown.mock.invocationCallOrder,
       phone_110_connect:pickup.mock.invocationCallOrder, shen_vanish:step.mock.invocationCallOrder,
