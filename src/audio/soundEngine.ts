@@ -14,6 +14,8 @@ const GLASS: Point = [0, 1.65, -4];
 const HANDSET: Point = [13.8, 1.45, -8.5];
 const BULKHEAD: Point = [10.1, 1.15, -10.0];
 const DECK: Point = [8.4, 1.05, -5.9];
+const LOFT: Point = [5.85, 2.92, -0.71];
+const LOFT_FLOOR: Point = [6.41, 0.08, -1.23];
 const PA: Record<RoomId, Point> = {
   'CR-01': [-2.5, 2.93, 1.2], 'COR-02': [10.8, 2.78, 1.95],
   'PWR-03': [5.75, 2.84, 6.1], 'DOR-04': [16.3, 2.84, 2.4],
@@ -1022,6 +1024,30 @@ export class SoundEngine {
     this.burst(580, 1.58, 0.55, { at: BULKHEAD, attack: 0.17, hold: 0.75, endHz: 260 });
     this.steelHit(BULKHEAD, 1.54, 1.15, 73, 0.72);
     this.steelHit(BULKHEAD, 1.85, 0.67, 169, 0.21);
+  }
+  playLoftHatch(action: 'open' | 'breach' | 'close'): void {
+    if (!this.field || !this.isUnlocked()) return;
+    if (action === 'open') {
+      this.steelHit(LOFT, 0, 0.56, 295, 0.16);
+      this.burst(520, 0.48, 0.36, { at: LOFT, delay: 0.14, q: 2.8, attack: 0.08, endHz: 310 });
+      this.tone(168, 0.42, 0.16, { at: LOFT, delay: 0.15, shape: 'triangle', attack: 0.06, endHz: 118 });
+      this.steelHit(LOFT, 0.52, 0.52, 224, 0.22);
+      this.steelHit([LOFT[0], 1.55, LOFT[2] - 0.38], 0.84, 0.68, 178, 0.28);
+      this.steelHit([LOFT[0], 0.14, LOFT[2] - 0.38], 1.18, 0.58, 134, 0.24);
+    } else if (action === 'breach') {
+      this.steelHit(LOFT, 0, 0.95, 198, 0.32);
+      this.burst(880, 0.22, 0.55, { at: LOFT, delay: 0.02, endHz: 340 });
+      this.steelHit(LOFT_FLOOR, 0.34, 1.55, 86, 0.92);
+      this.burst(320, 0.34, 1.05, { at: LOFT_FLOOR, delay: 0.34, endHz: 96 });
+      this.steelHit(LOFT_FLOOR, 0.55, 0.72, 132, 0.38);
+      this.steelHit(LOFT_FLOOR, 0.71, 0.42, 168, 0.21);
+    } else {
+      this.steelHit([LOFT[0], 1.60, LOFT[2] - 0.38], 0, 0.48, 215, 0.22);
+      this.burst(640, 0.32, 0.28, { at: LOFT, delay: 0.08, endHz: 420 });
+      this.steelHit(LOFT, 0.44, 1.02, 92, 0.54);
+      this.burst(240, 0.24, 0.66, { at: LOFT, delay: 0.44, endHz: 88 });
+      this.steelHit(LOFT, 0.68, 0.46, 310, 0.14);
+    }
   }
   playUvHum(active: boolean): void {
     this.uvActive = active;

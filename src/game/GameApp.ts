@@ -438,6 +438,7 @@ export class GameApp {
   }
 
   private syncWorldFromState(): void {
+    this.world.resetTransientVisuals();
     this.world.setDormLockerOpened(this.state.dormLockerUnlocked);
     this.world.setArchiveCabinetOpened(this.state.archiveCabinetUnlocked);
     this.world.setSecretStashOpened(this.state.secretStashOpened);
@@ -1158,6 +1159,9 @@ export class GameApp {
       dt,
       nowSec,
     );
+    for (const cue of this.world.consumeLoftAudioCues()) {
+      if (this.state.ending === 'none') this.sound.playLoftHatch(cue);
+    }
 
     this.renderer.render(this.scene, this.camera);
     this.bodycam.update(this.state.horror, this.state.ending, nowSec);

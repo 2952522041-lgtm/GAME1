@@ -48,6 +48,8 @@ export interface BunkerWorld {
   setExitWheelMounted(mounted: boolean): void;
   setExitDoorOpenProgress(progress: number): void;
   setItemCollected(targetId: string, collected: boolean): void;
+  consumeLoftAudioCues(): ('open' | 'breach' | 'close')[];
+  resetTransientVisuals(): void;
   getRoomAt(x: number, z: number): RoomId;
   getHidingSpotPose(id: string): HidingSpotPose | null;
   isLookingAtObservationGlass(playerPos: THREE.Vector3, playerForward: THREE.Vector3): boolean;
@@ -518,9 +520,19 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
     // Sill plates are flush with the walking surface and have no vertical collider.
     box(frame, alloy, 0, -.01, 0, width, .022, .24);
   }
+  const LOFT_X = 5.85, LOFT_Z = -0.71, LOFT_W = 0.94, LOFT_D = 0.94;
   function buildShell() {
     for (const [id, w, e, n, s, h] of bays) {
-      masonry(concrete, (w+e)/2, h+.08, (n+s)/2, e-w, .16, s-n);
+      if (id === 'COR-02') {
+        const lx0 = LOFT_X - LOFT_W / 2, lx1 = LOFT_X + LOFT_W / 2;
+        const lz0 = LOFT_Z - LOFT_D / 2, lz1 = LOFT_Z + LOFT_D / 2;
+        masonry(concrete, (w + lx0) / 2, h + .08, (n + s) / 2, lx0 - w, .16, s - n);
+        masonry(concrete, (lx1 + e) / 2, h + .08, (n + s) / 2, e - lx1, .16, s - n);
+        masonry(concrete, LOFT_X, h + .08, (n + lz0) / 2, LOFT_W, .16, lz0 - n);
+        masonry(concrete, LOFT_X, h + .08, (lz1 + s) / 2, LOFT_W, .16, s - lz1);
+      } else {
+        masonry(concrete, (w+e)/2, h+.08, (n+s)/2, e-w, .16, s-n);
+      }
       if (id === 'PWR-03') {
         floor(slab, w,e,n,6.67); floor(slab,w,e,8.38,s);
         floor(slab,w,8.48,6.67,8.38); floor(slab,10.52,e,6.67,8.38);
@@ -1789,7 +1801,92 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
     };
   }
 
-  function buildActors() {
+  function buildNorthLoft() {
+    const loft = group(root, 'North loft service hatch', LOFT_X, 3.0, LOFT_Z);
+    stampDecal(floorStamps, root, LOFT_X, .0025, LOFT_Z - .14, 1.08, 1.08, -halfPi);
+    const shaftWall = matte(0x131715, .96);
+    box(loft, shaftWall, 0, 1.05, -.52, 1.14, 2.10, .10);
+    box(loft, shaftWall, 0, 1.05, .52, 1.14, 2.10, .10);
+    box(loft, shaftWall, -.52, 1.05, 0, .10, 2.10, .94);
+    box(loft, shaftWall, .52, 1.05, 0, .10, 2.10, .94);
+    box(loft, shaftWall, 0, 2.13, 0, 1.14, .10, 1.14);
+    for (const sz of [-.50, .50]) box(loft, steel, 0, -.026, sz, 1.08, .056, .068);
+    for (const sx of [-.50, .50]) box(loft, steel, sx, -.026, 0, .068, .056, .94);
+    for (const sx of [-.50, .50]) for (const sz of [-.50, .50]) {
+      rod(loft, alloy, [sx, -.058, sz], [sx, .004, sz], .014);
+    }
+    const stencil = plane(loft, new THREE.MeshStandardMaterial({
+      map: createSignageTexture('N-LOFT', '北阁检修口', 'MAINTENANCE', '#ac925b'),
+      roughness: .68, metalness: .16,
+    }), .72, -.006, 0, .80, .25);
+    stencil.rotation.set(halfPi, 0, -halfPi);
+    // Fixed upper shaft rungs bolted to the north inner shaft wall.
+    for (const sx of [-.21, .21]) rod(loft, steel, [sx, .02, -.41], [sx, 1.98, -.41], .016);
+    for (let i = 0; i < 6; i++) rod(loft, alloy, [-.21, .20 + i * .31, -.41], [.21, .20 + i * .31, -.41], .014);
+    // Two-section telescoping iron service ladder nested cleanly inside the shaft when shut.
+    const ladderUpper = group(loft, 'Upper telescoping loft ladder', 0, 1.56, -.41);
+    for (const sx of [-.215, .215]) {
+      rod(ladderUpper, steel, [sx, 0, 0], [sx, -1.52, 0], .017);
+      box(ladderUpper, alloy, sx, -1.46, 0, .056, .085, .054);
+    }
+    for (let i = 0; i < 5; i++) rod(ladderUpper, alloy, [-.215, -.18 - i * .30, 0], [.215, -.18 - i * .30, 0], .014);
+    const ladderLower = group(loft, 'Lower telescoping loft ladder', 0, 1.56, -.41);
+    for (const sx of [-.182, .182]) {
+      rod(ladderLower, steel, [sx, 0, 0], [sx, -1.52, 0], .015);
+      box(ladderLower, rubber, sx, -1.52, 0, .052, .042, .060);
+    }
+    for (let i = 0; i < 5; i++) rod(ladderLower, alloy, [-.182, -.18 - i * .30, 0], [.182, -.18 - i * .30, 0], .013);
+    // Hinged heavy steel floor trapdoor opening upward into the North Loft.
+    const trapdoor = group(loft, 'Loft trapdoor hinge', 0, .012, .45);
+    box(trapdoor, olive, 0, 0, -.45, .90, .036, .90);
+    for (const dz of [-.22, -.68]) box(trapdoor, steel, 0, -.024, dz, .82, .022, .055);
+    for (const sx of [-.34, .34]) rod(trapdoor, alloy, [sx, -.004, -.018], [sx, -.004, .018], .024);
+    ring(trapdoor, brass, 0, -.042, -.76, .042, .009).rotation.x = halfPi;
+    // Bolted underside inspection plate: stays on the trapdoor normally, drops onto the floor on SEAL_BOTH breach.
+    const buildCoverPlate = (parent: Parent, name: string, y: number, z: number) => {
+      const plate = group(parent, name, 0, y, z);
+      box(plate, steel, 0, 0, 0, .68, .024, .52);
+      for (const dz of [-.15, 0, .15]) box(plate, rubber, 0, -.013, dz, .54, .008, .026);
+      for (const sx of [-.29, .29]) for (const sz of [-.21, .21]) {
+        rod(plate, alloy, [sx, -.018, sz], [sx, .014, sz], .011);
+      }
+      return plate;
+    };
+    const intactCover = buildCoverPlate(trapdoor, 'Intact service cover plate', -.034, -.45);
+    const fallenCover = buildCoverPlate(loft, 'Fallen service cover plate', -.034, 0);
+    fallenCover.visible = false;
+    const spill = new THREE.PointLight(0xffb15c, 0, 4.8, 1.8);
+    spill.position.set(0, .72, -.06);
+    loft.add(spill);
+    return {
+      set(open: number, drop: number, glow: number, breached: boolean, breachT: number) {
+        trapdoor.rotation.x = 1.46 * clamp(open, 0, 1.08);
+        const upperP = smoothstep(drop, 0, .65), lowerP = smoothstep(drop, .20, 1);
+        ladderUpper.position.y = THREE.MathUtils.lerp(1.56, .06, upperP);
+        ladderLower.position.y = THREE.MathUtils.lerp(1.56, -1.40, lowerP);
+        spill.intensity = glow;
+        intactCover.visible = !breached;
+        fallenCover.visible = breached;
+        if (breached) {
+          const fall = clamp(breachT / .72, 0, 1);
+          const settle = clamp((breachT - .72) / .28, 0, 1);
+          const bounce = Math.sin(settle * Math.PI) * (1 - settle) * .12;
+          fallenCover.position.set(
+            .56 * smoothstep(breachT, 0, .92),
+            THREE.MathUtils.lerp(-.034, -2.976, fall * fall) + bounce,
+            -.52 * smoothstep(breachT, 0, .92),
+          );
+          fallenCover.rotation.set(
+            .52 * (1 - smoothstep(breachT, .45, 1)) + .04 * (1 - settle),
+            .46 * smoothstep(breachT, 0, .95),
+            -.68 * (1 - smoothstep(breachT, .45, 1)),
+          );
+        }
+      },
+    };
+  }
+
+  function buildActors(loft: ReturnType<typeof buildNorthLoft>) {
     const window=buildHuman('Observation window figure',false);
     window.actor.position.set(.37,0,-6.16);
     window.actor.rotation.y=-.085;
@@ -1814,7 +1911,7 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
     beam.add(spot,spot.target);
     const spill=new THREE.PointLight(0xf6b170,1.32,2.4,2);
     spill.position.set(-.04,.092,.094);beam.add(spill);
-    dustBeam(beam,spot.angle,12,.19);
+    const beamDensity = dustBeam(beam,spot.angle,12,.19);
     const destination=new THREE.Vector3(), localAim=new THREE.Vector3();
     function turn(part: Parent, peek: RoomId | null | undefined, pitch: number, yaw: number,
       height: number, limit: number, dt: number) {
@@ -1828,44 +1925,255 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
       part.rotation.y=damp(part.rotation.y,yaw,9,dt);
       part.rotation.x=damp(part.rotation.x,pitch,9,dt);
     }
-    let stride=0, walking=0;
-    return function update(h:HorrorState,dt:number,time:number) {
-      const alpha=clamp(h.windowFigureAlpha,0,1), silhouette=window.actor;
-      if(alpha>0 && !silhouette.visible) silhouette.position.z=-6.16;
-      silhouette.visible=alpha>.001;
-      if(silhouette.visible) {
-        silhouette.position.z=damp(silhouette.position.z,h.windowFigureClose?-4.38:-6.16,9,dt);
-        window.head.rotation.z=-.063+.009*Math.sin(time*1.1);
-        for(const finish of window.finishes) finish.opacity=alpha;
-      }
-      const s=h.stalker,actor=man.actor;
-      if(!s.active) {actor.visible=false;walking=0;return;}
-      destination.fromArray(s.position);
-      if(!actor.visible) {
-        actor.position.copy(destination);actor.rotation.y=s.yaw;stride=0;
-      }
-      actor.visible=true;
-      const beforeX=actor.position.x,beforeZ=actor.position.z;
-      actor.position.lerp(destination,1-Math.exp(-12*dt));
-      const da=s.yaw-actor.rotation.y;
-      actor.rotation.y+=Math.atan2(Math.sin(da),Math.cos(da))*(1-Math.exp(-10*dt));
-      const distance=Math.hypot(actor.position.x-beforeX,actor.position.z-beforeZ);
-      walking=damp(walking,clamp(distance/Math.max(.001,dt)/1.55,0,1),9,dt);
-      stride=(stride+distance*4.25)%tau;
-      const step=Math.sin(stride)*walking, sway=Math.cos(stride)*walking;
-      man.body.position.set(.049*sway,-.019+.049*Math.abs(step),.032*step);
-      man.torso.rotation.set(.141+.035*Math.abs(step),-.103*step,.074*sway);
-      man.head.rotation.z=-.043-.044*sway;
-      turn(man.head,s.peekingRoom,.14+.035*step,.16*Math.sin(time*1.3),1.37,1.16,dt);
-      man.legs.forEach(({hip,knee},i)=>{
-        const v=i?step:-step;
-        hip.rotation.x=.025-.43*v; knee.rotation.x=.07+.49*Math.max(0,v);
+    type StalkerMotion = 'hidden' | 'descending' | 'floor' | 'returning' | 'ascending' | 'closing';
+    const LADDER_Z = LOFT_Z - .14;
+    const SHAFT_TOP_Y = 2.95;
+    const DESCENT_SEC = 1.0;
+    const ASCENT_SEC = 1.05;
+    const PRE_WARN_SEC = 2.4;
+    let stride = 0, walking = 0;
+    let motion: StalkerMotion = 'hidden';
+    let climbT = 0, hatchOpen = 0, ladderDrop = 0, loftGlow = 0;
+    let breached = false, breachT = 0, preWarned = false;
+    let ascendStartX = LOFT_X, ascendStartZ = LADDER_Z;
+    const loftCues: ('open' | 'breach' | 'close')[] = [];
+    const lerpAngle = (from: number, to: number, t: number) =>
+      from + Math.atan2(Math.sin(to - from), Math.cos(to - from)) * t;
+    function poseClimb(phase: number, blend: number, dt: number) {
+      const a = Math.sin(phase) * blend, b = Math.cos(phase) * blend;
+      man.body.position.set(.024 * b, -.02 * blend, .02 * Math.abs(a));
+      man.torso.rotation.set(.09 * blend + .141 * (1 - blend), -.06 * a, .04 * b);
+      man.head.rotation.order = 'YXZ';
+      man.head.rotation.set(-.22 * blend + .14 * (1 - blend), .04 * b, -.03 * b);
+      man.legs.forEach(({ hip, knee }, i) => {
+        const v = i ? a : -a;
+        hip.rotation.x = (-0.52 - 0.34 * v) * blend;
+        knee.rotation.x = (0.72 + 0.42 * Math.max(0, v)) * blend;
       });
-      man.arms[0].upper.rotation.x=-.22+.17*step;
-      man.arms[1].upper.rotation.set(.09-.52*step,.09*sway,.055+.073*sway);
-      man.arms[1].lower.rotation.x=s.phase==='banging_door'?-.72-.53*Math.cos(time*5.8):-.15-.18*Math.max(0,step);
-      bar.rotation.z=-.10-.16*sway;
-      turn(beam,s.peekingRoom,.12+.065*Math.cos(time*2.12),.36*Math.sin(time*1.8),.91,1.50,dt);
+      man.arms[0].upper.rotation.set((-1.15 - 0.36 * a) * blend - .22 * (1 - blend), 0, 0);
+      man.arms[0].lower.rotation.x = (-0.42 - 0.25 * Math.max(0, -a)) * blend;
+      man.arms[1].upper.rotation.set((-1.10 + 0.36 * a) * blend + .09 * (1 - blend), 0, 0);
+      man.arms[1].lower.rotation.x = (-0.38 - 0.25 * Math.max(0, a)) * blend - .15 * (1 - blend);
+      bar.rotation.z = -.12;
+      turn(beam, null, .62 * blend + .12 * (1 - blend), .08 * b, .91, 1.50, dt);
+    }
+    function poseWalk(distance: number, dt: number, time: number, phaseName: HorrorState['stalker']['phase'], peek: RoomId | null | undefined) {
+      walking = damp(walking, clamp(distance / Math.max(.001, dt) / 1.55, 0, 1), 9, dt);
+      stride = (stride + distance * 4.25) % tau;
+      const step = Math.sin(stride) * walking, sway = Math.cos(stride) * walking;
+      man.body.position.set(.049 * sway, -.019 + .049 * Math.abs(step), .032 * step);
+      man.torso.rotation.set(.141 + .035 * Math.abs(step), -.103 * step, .074 * sway);
+      man.head.rotation.z = -.043 - .044 * sway;
+      turn(man.head, peek, .14 + .035 * step, .16 * Math.sin(time * 1.3), 1.37, 1.16, dt);
+      man.legs.forEach(({ hip, knee }, i) => {
+        const v = i ? step : -step;
+        hip.rotation.x = .025 - .43 * v; knee.rotation.x = .07 + .49 * Math.max(0, v);
+      });
+      man.arms[0].upper.rotation.set(-.22 + .17 * step, 0, 0);
+      man.arms[0].lower.rotation.x = 0;
+      man.arms[1].upper.rotation.set(.09 - .52 * step, .09 * sway, .055 + .073 * sway);
+      man.arms[1].lower.rotation.x = phaseName === 'banging_door' ? -.72 - .53 * Math.cos(time * 5.8) : -.15 - .18 * Math.max(0, step);
+      bar.rotation.z = -.10 - .16 * sway;
+      turn(beam, peek, .12 + .065 * Math.cos(time * 2.12), .36 * Math.sin(time * 1.8), .91, 1.50, dt);
+    }
+    function reset() {
+      motion = 'hidden';
+      climbT = hatchOpen = ladderDrop = loftGlow = breachT = stride = walking = 0;
+      breached = preWarned = false;
+      loftCues.length = 0;
+      man.actor.visible = false;
+      loft.set(0, 0, 0, false, 0);
+    }
+    return {
+      reset,
+      consumeLoftAudioCues() { return loftCues.splice(0, loftCues.length); },
+      update(h: HorrorState, dt: number, time: number) {
+        const alpha = clamp(h.windowFigureAlpha, 0, 1), silhouette = window.actor;
+        if (alpha > 0 && !silhouette.visible) silhouette.position.z = -6.16;
+        silhouette.visible = alpha > .001;
+        if (silhouette.visible) {
+          silhouette.position.z = damp(silhouette.position.z, h.windowFigureClose ? -4.38 : -6.16, 9, dt);
+          window.head.rotation.z = -.063 + .009 * Math.sin(time * 1.1);
+          for (const finish of window.finishes) finish.opacity = alpha;
+        }
+        const s = h.stalker, actor = man.actor;
+        if (breached && breachT < 1) breachT = Math.min(1, breachT + dt / .48);
+        if (h.injuries >= 2) {
+          actor.visible = false;
+          loft.set(hatchOpen, ladderDrop, 0, breached, breachT);
+          return;
+        }
+        if (s.active) {
+          preWarned = false;
+          const restoredMidPatrol = (motion === 'hidden' || motion === 'closing') && s.patrolTimerSec > 2.0 && !actor.visible;
+          if (choice === 'SEAL_BOTH' && !breached) {
+            breached = true;
+            breachT = restoredMidPatrol ? 1 : 0;
+            if (!restoredMidPatrol) loftCues.push('breach');
+          }
+          if (motion === 'hidden' || motion === 'closing') {
+            if (restoredMidPatrol) {
+              // Restored mid-patrol save: open loft immediately and place actor seamlessly.
+              motion = 'floor';
+              hatchOpen = ladderDrop = 1;
+              actor.position.fromArray(s.position);
+              actor.rotation.y = s.yaw;
+              actor.visible = true;
+              stride = walking = 0;
+            } else {
+              if (hatchOpen < .25 && !(choice === 'SEAL_BOTH' && breached)) loftCues.push('open');
+              motion = 'descending';
+              climbT = 0;
+              actor.position.set(LOFT_X, SHAFT_TOP_Y, LADDER_Z);
+              actor.rotation.y = Math.PI;
+              actor.visible = true;
+              stride = walking = 0;
+            }
+          } else if (motion === 'returning') {
+            motion = 'floor';
+          } else if (motion === 'ascending' && s.phase !== 'retreating') {
+            motion = 'descending';
+            climbT = clamp(1 - climbT, 0, 1);
+          }
+        }
+        if (motion === 'hidden') {
+          const imminent = !s.active && h.act3Survived
+            && (choice === 'none' || (choice === 'SEAL_BOTH' && h.escapeAlarmActive === true))
+            && s.nextWaveSec !== undefined && s.nextWaveSec > 0 && s.nextWaveSec <= PRE_WARN_SEC;
+          if (imminent) {
+            const pre = clamp((PRE_WARN_SEC - s.nextWaveSec!) / PRE_WARN_SEC, 0, 1);
+            if (!preWarned) { preWarned = true; loftCues.push('open'); }
+            if (pre < .34) {
+              hatchOpen = .07 + .065 * Math.abs(Math.sin(time * 36));
+              ladderDrop = damp(ladderDrop, 0, 10, dt);
+              loftGlow = .85 * (pre / .34);
+            } else {
+              const openP = smoothstep(pre, .34, .92);
+              hatchOpen = Math.max(hatchOpen, openP);
+              ladderDrop = smoothstep(pre, .44, 1);
+              loftGlow = 1.95 * openP;
+            }
+          } else {
+            preWarned = false;
+            hatchOpen = damp(hatchOpen, 0, 8, dt);
+            ladderDrop = damp(ladderDrop, 0, 8, dt);
+            loftGlow = damp(loftGlow, 0, 8, dt);
+          }
+          actor.visible = false;
+          walking = 0;
+        } else if (motion === 'descending') {
+          hatchOpen = Math.min(1, hatchOpen + dt * 5.2);
+          ladderDrop = Math.min(1, ladderDrop + dt * 3.9);
+          climbT = Math.min(1, climbT + dt / DESCENT_SEC);
+          const climbP = smoothstep(climbT, .08, .82);
+          const stepOff = smoothstep(climbT, .76, 1);
+          actor.visible = true;
+          actor.position.set(
+            THREE.MathUtils.lerp(LOFT_X, s.position[0], stepOff),
+            SHAFT_TOP_Y * (1 - climbP),
+            THREE.MathUtils.lerp(LADDER_Z, s.position[2], stepOff),
+          );
+          actor.rotation.y = lerpAngle(Math.PI, s.yaw, smoothstep(climbT, .74, 1));
+          poseClimb(climbT * 11.5, 1 - stepOff, dt);
+          loftGlow = 2.1 * (1 - climbP * .6);
+          if (!s.active) {
+            motion = 'ascending';
+            ascendStartX = actor.position.x; ascendStartZ = actor.position.z;
+            climbT = clamp(1 - climbT, 0, 1);
+          } else if (climbT >= 1) {
+            motion = 'floor';
+          }
+        } else if (motion === 'floor') {
+          hatchOpen = Math.min(1, hatchOpen + dt * 4);
+          ladderDrop = Math.min(1, ladderDrop + dt * 4);
+          loftGlow = damp(loftGlow, .42, 4, dt);
+          if (!s.active) {
+            if (Math.hypot(actor.position.x - LOFT_X, actor.position.z - LADDER_Z) > .32) {
+              motion = 'returning';
+            } else {
+              motion = 'ascending';
+              ascendStartX = actor.position.x; ascendStartZ = actor.position.z;
+              climbT = 0;
+            }
+          } else if (choice !== 'SEAL_BOTH' && s.phase === 'retreating' && s.doorBangTimerSec === 0
+            && h.blackoutRemainingSec > 0 && h.blackoutRemainingSec < .95
+            && Math.hypot(actor.position.x - LOFT_X, actor.position.z) < .52) {
+            motion = 'ascending';
+            ascendStartX = actor.position.x; ascendStartZ = actor.position.z;
+            climbT = 0;
+          } else {
+            destination.fromArray(s.position);
+            actor.visible = true;
+            const beforeX = actor.position.x, beforeZ = actor.position.z;
+            actor.position.lerp(destination, 1 - Math.exp(-12 * dt));
+            actor.position.y = damp(actor.position.y, 0, 14, dt);
+            const da = s.yaw - actor.rotation.y;
+            actor.rotation.y += Math.atan2(Math.sin(da), Math.cos(da)) * (1 - Math.exp(-10 * dt));
+            const distance = Math.hypot(actor.position.x - beforeX, actor.position.z - beforeZ);
+            poseWalk(distance, dt, time, s.phase, s.peekingRoom);
+          }
+        } else if (motion === 'returning') {
+          hatchOpen = Math.min(1, hatchOpen + dt * 4);
+          ladderDrop = Math.min(1, ladderDrop + dt * 4);
+          loftGlow = damp(loftGlow, .65, 4, dt);
+          // Stay along corridor centerline until reaching the loft longitude, then step north to the ladder.
+          const tx = LOFT_X;
+          const tz = Math.abs(actor.position.x - LOFT_X) > .24 ? 0 : LADDER_Z;
+          const dx = tx - actor.position.x, dz = tz - actor.position.z;
+          const rem = Math.hypot(dx, dz);
+          const travel = Math.min(rem, 3.85 * dt);
+          const beforeX = actor.position.x, beforeZ = actor.position.z;
+          if (rem > 1e-4) {
+            actor.position.x += (dx / rem) * travel;
+            actor.position.z += (dz / rem) * travel;
+            const goalYaw = Math.atan2(dx, dz);
+            actor.rotation.y = lerpAngle(actor.rotation.y, goalYaw, 1 - Math.exp(-12 * dt));
+          }
+          actor.position.y = damp(actor.position.y, 0, 14, dt);
+          const distance = Math.hypot(actor.position.x - beforeX, actor.position.z - beforeZ);
+          poseWalk(distance, dt, time, 'retreating', null);
+          if (Math.hypot(actor.position.x - LOFT_X, actor.position.z - LADDER_Z) <= .14) {
+            motion = 'ascending';
+            ascendStartX = actor.position.x; ascendStartZ = actor.position.z;
+            climbT = 0;
+          }
+        } else if (motion === 'ascending') {
+          hatchOpen = Math.min(1, hatchOpen + dt * 4);
+          ladderDrop = Math.min(1, ladderDrop + dt * 4);
+          climbT = Math.min(1, climbT + dt / ASCENT_SEC);
+          const stepOn = smoothstep(climbT, 0, .20);
+          const climbP = smoothstep(climbT, .16, 1);
+          actor.position.set(
+            THREE.MathUtils.lerp(ascendStartX, LOFT_X, stepOn),
+            SHAFT_TOP_Y * climbP,
+            THREE.MathUtils.lerp(ascendStartZ, LADDER_Z, stepOn),
+          );
+          actor.rotation.y = lerpAngle(actor.rotation.y, Math.PI, 1 - Math.exp(-12 * dt));
+          poseClimb(-climbT * 11.5, smoothstep(climbT, .04, .24), dt);
+          loftGlow = 1.85 * Math.sin(climbP * Math.PI);
+          actor.visible = climbP < .99;
+          if (climbT >= 1 && !s.active) {
+            actor.visible = false;
+            motion = 'closing';
+            loftCues.push('close');
+          }
+        } else if (motion === 'closing') {
+          actor.visible = false;
+          walking = 0;
+          ladderDrop = Math.max(0, ladderDrop - dt * 2.5);
+          if (ladderDrop < .25) hatchOpen = Math.max(0, hatchOpen - dt * 3.8);
+          loftGlow = damp(loftGlow, 0, 9, dt);
+          if (ladderDrop <= .001 && hatchOpen <= .001) {
+            ladderDrop = hatchOpen = loftGlow = 0;
+            motion = 'hidden';
+          }
+        }
+        const lampFade = actor.visible ? clamp(1 - smoothstep(actor.position.y, 2.25, SHAFT_TOP_Y), .12, 1) * clamp(hatchOpen * 2 + .2, 0, 1) : 0;
+        spot.intensity = 46 * lampFade;
+        spill.intensity = 1.32 * lampFade;
+        beamDensity.value = .19 * lampFade;
+        loft.set(hatchOpen, ladderDrop, loftGlow, breached, breachT);
+      },
     };
   }
 
@@ -2005,7 +2313,7 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
   const control=buildControl(), corridor=buildCorridor(), exit=buildExit();
   const power=buildPower(), dorm=buildDorm(), archive=buildArchive(), duct=buildDuct();
   buildIsolation();
-  const updateActors=buildActors(), lanternPass=buildLanternPass(), lights=buildLights(power.room);
+  const northLoft=buildNorthLoft(), actors=buildActors(northLoft), lanternPass=buildLanternPass(), lights=buildLights(power.room);
   bakeContactDecals();
   batchHardware(root);
   root.updateWorldMatrix(true,true);
@@ -2058,9 +2366,11 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
       dorm.rattle(horror.dormRattleSec ?? 0);
       lanternPass(horror.corridorLanternSec ?? 0);
       lights.horror(horror,nowSec);
-      corridor.update(horror,elapsed,nowSec);updateActors(horror,elapsed,nowSec);
+      corridor.update(horror,elapsed,nowSec);actors.update(horror,elapsed,nowSec);
       control.update(horror,room==='CR-01',nowSec);
     },
+    consumeLoftAudioCues:actors.consumeLoftAudioCues,
+    resetTransientVisuals:actors.reset,
     setDormLockerOpened:dorm.set,setArchiveCabinetOpened:archive.cabinet.set,setSecretStashOpened:duct.stash.set,
     setBulkheadChoice(value) {choice=value;},
     setExitWheelMounted(mounted) {exit.wheel.visible=mounted;},
