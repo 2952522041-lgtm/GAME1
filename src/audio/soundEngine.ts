@@ -1,5 +1,6 @@
 import type { Vector3 } from 'three';
-import type { DialogueNode, HorrorEvent, HorrorState, PowerZoneId, RoomId, TapePlaybackMode, TapeSpec } from '../types';
+import type { BulkheadChoice, DialogueNode, HorrorEvent, HorrorState, PowerZoneId, RoomId, TapePlaybackMode, TapeSpec } from '../types';
+import { isPowerOverloaded } from '../systems/storyEngine';
 
 type Point = [number, number, number];
 type IntercomChannel = Exclude<DialogueNode['channel'], 'narration'>;
@@ -14,6 +15,9 @@ const GLASS: Point = [0, 1.65, -4];
 const HANDSET: Point = [13.8, 1.45, -8.5];
 const BULKHEAD: Point = [10.1, 1.15, -10.0];
 const DECK: Point = [8.4, 1.05, -5.9];
+const MONITOR: Point = [-2.26, 1.18, -3.03];
+const PANEL: Point = [11.60, 1.43, 4.97];
+const SUMP: Point = [9.5, .08, 7.52];
 const LOFT: Point = [5.85, 2.92, -0.71];
 const LOFT_FLOOR: Point = [6.41, 0.08, -1.23];
 const PA: Record<RoomId, Point> = {
@@ -406,6 +410,9 @@ export class SoundEngine {
   private leftBoot = false;
   private uv?: GainNode;
   private uvActive = false;
+  private servo?: GainNode;
+  private overloadHum?: GainNode;
+  private overloaded = false;
   private volume = 0.8;
   private muted = false;
   private disposed = false;
@@ -519,6 +526,10 @@ export class SoundEngine {
     this.body = { level: bodyLevel, breathLevel: gain(bodyLevel, 1), heartLevel, heart: filterNode(heartLevel, 'lowpass', 98, 0.55) };
     this.uv = gain(this.field!.input, this.uvActive ? 0.009 : 0);
     this.beds.push(oscillator(this.uv, 910, 'triangle'));
+    this.servo = gain(pan(out, MONITOR), 0);
+    this.overloadHum = gain(pan(out, PANEL), 0);
+    this.beds.push(oscillator(this.servo, 149, 'triangle'), oscillator(gain(this.servo, .18), 307),
+      oscillator(this.overloadHum, 100, 'triangle'), oscillator(gain(this.overloadHum, .34), 103));
   }
 
   private buildStrings(field: RoomField, concrete: AudioBuffer) {
@@ -698,6 +709,11 @@ export class SoundEngine {
     // A momentary overload emits a trip even when the long stalker blackout is inactive.
     this.setBlackout(horror.blackoutActive || (this.ctx?.currentTime ?? 0) < this.coastUntil);
     this.updateBallasts();
+    const overload = !this.blackout && isPowerOverloaded(zones);
+    if (this.overloadHum && overload !== this.overloaded) {
+      this.overloaded = overload;
+      ramp(this.overloadHum.gain, overload ? .091 : 0, this.overloadHum.context.currentTime, .12);
+    }
     if (!this.isUnlocked()) return;
     this.updateBody(horror);
     const tense = horror.stalker?.active === true || horror.dread > 45 || horror.escapeAlarmActive === true;
@@ -956,6 +972,23 @@ export class SoundEngine {
     this.tone(ok ? 988 : 197, ok ? 0.095 : 0.23, 0.12, { shape: ok ? 'sine' : 'triangle' });
   }
   playTerminalKey(): void { this.burst(2200, 0.023, 0.19); this.tone(320, 0.031, 0.045); }
+  playCctvSwitch(): void {
+    this.burst(1960, .023, .26, { at: MONITOR });
+    this.tone(355, .046, .10, { at: MONITOR, delay: .016, endHz: 173, shape: 'triangle' });
+  }
+  playCctvServo(active: boolean): void {
+    if (this.servo) ramp(this.servo.gain, active ? .038 : 0, this.servo.context.currentTime, active ? .065 : .09);
+  }
+  playCctvStaticBurst(): void {
+    this.burst(2300, .16, .86, { at: MONITOR, endHz: 720, q: .65 });
+    this.steelHit(MONITOR, .038, .28, 140, .11);
+  }
+  playGrateLift(): void {
+    this.steelHit(SUMP, 0, .40, 208, .16);
+    this.burst(490, .68, .48, { at: SUMP, delay: .06, attack: .11, hold: .24, q: 2.3, endHz: 1040 });
+    this.tone(143, .58, .18, { at: SUMP, delay: .12, attack: .11, shape: 'triangle', endHz: 91 });
+    this.steelHit(SUMP, .79, .67, 117, .29);
+  }
   playAlarmPulse(): void { this.klaxon(0.64, 0.76); }
 
   private klaxon(weight: number, duration: number, at?: Point) {
@@ -991,6 +1024,10 @@ export class SoundEngine {
     this.burst(tooth * 5.3, travel, 0.41, { at: EXIT, attack: 0.028, hold: 0.038, endHz: tooth * 7.2 });
     this.steelHit(EXIT, travel, 0.33, tooth * 1.76, 0.16);
   }
+  playWheelCrankRelease(): void {
+    this.steelHit(EXIT, 0, .78, 114, .32);
+    this.tone(76, .24, .20, { at: EXIT, delay: .025, endHz: 41 });
+  }
 
   playHideEnter(style: 'locker' | 'bunk' | 'desk'): void {
     this.hideStyle = style;
@@ -1019,7 +1056,10 @@ export class SoundEngine {
     if (locker) this.steelHit(at, 0.052, 0.13, 286, 0.083);
     else this.burst(410, 0.14, 0.13, { at, delay: 0.12, endHz: 260 });
   }
-  playBulkheadSeal(): void {
+  playBulkheadSeal(choice: BulkheadChoice): void {
+    if (choice === 'none') return;
+    if (choice !== 'SEAL_SHEN') this.steelHit([12.36, 1.18, -6.90], .47, .91, 127, .32);
+    if (choice !== 'SEAL_CHEN') this.steelHit([12.36, 1.18, -7.66], choice === 'SEAL_BOTH' ? .64 : .47, .96, 94, .39);
     this.tone(84, 1.62, 0.43, { at: BULKHEAD, shape: 'triangle', attack: 0.21, hold: 0.71, endHz: 47 });
     this.burst(580, 1.58, 0.55, { at: BULKHEAD, attack: 0.17, hold: 0.75, endHz: 260 });
     this.steelHit(BULKHEAD, 1.54, 1.15, 73, 0.72);
@@ -1455,6 +1495,7 @@ export class SoundEngine {
     this.generator = undefined;
     this.strings = undefined;
     this.uv = undefined;
+    this.servo = this.overloadHum = undefined;
     this.noise = undefined;
     if (ctx && ctx.state !== 'closed') void ctx.close().catch(() => {});
   }

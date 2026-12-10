@@ -1,3 +1,4 @@
+import { stationClock } from '../systems/cctv';
 import * as THREE from 'three';
 import { TIFFLoader } from 'three/addons/loaders/TIFFLoader.js';
 import type { DocumentSpec, TapeSpec } from '../types';
@@ -1515,8 +1516,7 @@ export function createCalendarTexture() {
   });
 }
 
-// Four period photographs share one JPEG-compressed TIFF. Synchronous decoding keeps
-// the snapshot, its reflection and the first monitor frame available on the first draw.
+// Decode the photographic evidence plate on its first inspection.
 let negatives: HTMLCanvasElement | undefined;
 function drawNegative(g: Ink, index: number, x: number, y: number, w: number, h: number, cropLeft=0) {
   if (!negatives) {
@@ -1528,31 +1528,6 @@ function drawNegative(g: Ink, index: number, x: number, y: number, w: number, h:
   }
   const sw=negatives.width/2, sh=negatives.height/2;
   g.drawImage(negatives,(index%2+cropLeft)*sw,Math.floor(index/2)*sh,sw*(1-cropLeft),sh,x,y,w,h);
-}
-
-function feedPlate(camCode: string, roomName: string) {
-  const room=roomName+' '+camCode;
-  if (/宿舍|医务|DOR[M-]/i.test(room)) return 2;
-  if (/隔离|感官|ISO/i.test(room)) return 3;
-  if (/走廊|主廊|COR/i.test(room)) return 1;
-  return /0?2$/.test(camCode)?2:/0?3$/.test(camCode)?3:1;
-}
-
-function monitorFigure(g: Ink, x: number, foot: number, height: number, strength: number) {
-  g.save(); g.translate(x,foot); g.scale(height/100,height/100); g.globalAlpha=strength;
-  softSpot(g,2,-1,19,3.2,'#151515a8',.08);
-  softSpot(g,5,3,19,7,'#15151570',.34);
-  g.filter='blur(.85px)';
-  const coat=g.createLinearGradient(-15,0,14,0);
-  coat.addColorStop(0,'#424242'); coat.addColorStop(.30,'#333'); coat.addColorStop(.82,'#202020'); coat.addColorStop(1,'#323232');
-  g.fillStyle='#303030';
-  g.fill(new Path2D('M-10 -46 L10 -48 8 -26 11 -3 15 -1 14 1 5 1 1 -23 -2 -35 -4 -20 -4 -2 -6 0 -16 0 -15 -3 -10 -5 -11 -23 Z'));
-  g.fillStyle=coat;
-  g.fill(new Path2D('M-6 -83 Q-14 -82 -15 -73 L-18 -53 -16 -45 -13 -45 -10 -61 -10 -41 Q0 -38 11 -43 L10 -64 14 -49 18 -50 14 -71 Q13 -78 6 -81 L4 -85 Z'));
-  ellipse(g,-1,-89,6.8,9.3,'#333',-.14);
-  softSpot(g,-4,-89,4.8,6.3,'#7575758a',.17);
-  stroke(g,[[-9,-75],[-11,-64],[-12,-56]],'#84848448',1);
-  g.restore();
 }
 
 let monitorNoise: HTMLCanvasElement | undefined;
@@ -1567,42 +1542,21 @@ function cctvNoise() {
   g.putImageData(p,0,0); return monitorNoise=g.canvas;
 }
 
-export function drawCctvFeedFrame(g: Ink, camCode: string, roomName: string, hasFigure: boolean,
-                                 glitch: number | boolean, timeSec: number) {
-  const w=640,h=480,plate=feedPlate(camCode,roomName);
-  const t=Number.isFinite(timeSec)?Math.max(0,timeSec):0, field=Math.floor(t*12.5);
-  const interference=clamp(Number(glitch)), r=seededRandom(field+plate*191);
-  g.save(); g.setTransform(g.canvas.width/w,0,0,g.canvas.height/h,0,0);
-  drawNegative(g,plate,0,0,w,h);
-  if (hasFigure) {
-    const [x,y,size]=plate===1?[352,144,67]:plate===2?[369,268,115]:[286,248,126];
-    const phase=t%5.6;
-    if (phase<2.45) monitorFigure(g,x,y,size,.84*(1-ramp(1.75,2.45,phase)));
-  }
-  const dy=Math.floor(r()*92), dx=Math.floor(r()*185);
-  g.save(); g.translate(-dx,-dy);
-  g.fillStyle=g.createPattern(cctvNoise(),'repeat')!; g.fillRect(dx,dy,w,h); g.restore();
-  const flyback=(t*76)%551-35;
-  const band=g.createLinearGradient(0,flyback,0,flyback+35);
-  band.addColorStop(0,'#eeeeee00'); band.addColorStop(.86,'#eeeeee0a'); band.addColorStop(1,'#1111110d');
-  g.fillStyle=band; g.fillRect(0,flyback,w,35);
-  if (interference>.01) for (let i=0; i<1+interference*8; i++) {
-    const y=Math.floor(r()*h), height=1+Math.floor(r()*interference*12);
-    g.save(); g.beginPath(); g.rect(0,y,w,height); g.clip();
-    drawNegative(g,plate,(r()-.50)*(8+58*interference),0,w,h);
-    g.fillStyle=r()<.5?'#f4f4f459':'#14141466'; g.fillRect(0,y,w,1); g.restore();
-  }
-  const stamp=new Date(Date.UTC(2004,10,14,23)+Math.floor(t)*1000).toISOString();
-  g.shadowColor='#171717'; g.shadowOffsetX=1.4; g.shadowOffsetY=1.5;
-  print(g,camCode+'   '+roomName,22,37,22,'#dcdcd5',mono,'bold',477);
-  print(g,'录像',565,37,18,'#dcdcd5',sans,'600');
-  print(g,stamp.slice(0,10).replaceAll('-','.')+'  '+stamp.slice(11,19),22,457,23,'#dcdcd5',mono,'bold');
+// The little desk tubes sample their live render targets. This plate supplies only
+// the clock, channel lettering and the snow visible before the first field arrives.
+export function drawCctvFeedFrame(g: Ink, camCode: string, roomName: string, timeSec: number) {
+  const w=g.canvas.width, h=g.canvas.height;
+  g.save();
+  g.fillStyle='#151b18'; g.fillRect(0,0,w,h);
+  g.fillStyle=g.createPattern(cctvNoise(),'repeat')!; g.fillRect(0,0,w,h);
+  print(g,camCode+'  '+roomName,12,20,14,'#dcdcd5',mono,'bold');
+  print(g,stationClock(timeSec),12,h-8,13,'#dcdcd5',mono,'bold');
   g.restore();
 }
 
-export function createCctvFeedTexture(camCode: string, roomName: string, hasFigure: boolean, timeSec: number) {
-  const g=sheet(640,480);
-  drawCctvFeedFrame(g,camCode,roomName,hasFigure,0,timeSec);
+export function createCctvFeedTexture(camCode: string, roomName: string) {
+  const g=sheet(320,240);
+  drawCctvFeedFrame(g,camCode,roomName,0);
   const map=texture(g,true);
   map.generateMipmaps=false; map.minFilter=THREE.LinearFilter;
   return map;

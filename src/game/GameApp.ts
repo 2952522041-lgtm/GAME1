@@ -4,6 +4,7 @@ import { CONTRADICTIONS, DIALOGUES, DOCUMENTS, POWER_ZONES, TAPES } from '../dat
 import { BodycamOverlay, configureRealisticRenderer } from '../graphics/bodycamPost';
 import { buildBunkerWorld, type BunkerWorld, type HidingSpotPose } from '../graphics/worldBuilder';
 import { FpsController, type TargetedInteractable } from '../player/fpsController';
+import { cctvInterruption, cctvObservation } from '../systems/cctv';
 import { stepHorrorDirector } from '../systems/horrorDirector';
 import { clearGameState, hasSavedGame, loadGameState, saveGameState } from '../systems/saveSystem';
 import {
@@ -34,6 +35,7 @@ import type {
   DocumentId,
   EndingType,
   EvidenceId,
+  FlashlightMode,
   GameState,
   KeyItemId,
   OverlayType,
@@ -95,7 +97,9 @@ export class GameApp {
   private hideDragPoint: { x: number; y: number } | null = null;
   private eHeld = false;
   private exitCrankProgress = 0;
-  private lastCrankTick = 0;
+  private cranking = false;
+  private lampBeforeCctv: FlashlightMode = 'off';
+  private relockAfterCctv = false;
   private readonly listeners = new AbortController();
 
   constructor(host: HTMLElement) {
@@ -146,6 +150,9 @@ export class GameApp {
       onInspectUvReveal: (docId) => this.handleInspectUvReveal(docId),
       onInspectUvToggle: (enabled) => this.sound.playUvHum(enabled),
       onToggleZone: (zoneId) => this.handleToggleZone(zoneId),
+      onCctvFrame: (source, state, screen, signal) => this.world.renderCctvConsoleFrame(this.renderer, source, state, screen, signal),
+      onCctvSwitch: () => this.sound.playCctvSwitch(),
+      onCctvServo: active => this.sound.playCctvServo(active),
       onStartTape: (tapeId, mode) => this.handleStartTape(tapeId, mode),
       onUpdateTapeMode: (tapeId, mode) => this.handleUpdateTapeMode(tapeId, mode),
       onStopTape: () => this.sound.stopTapePlayback(),
@@ -172,7 +179,7 @@ export class GameApp {
 
     this.bindEvents();
     this.exposeDebugHook();
-    this.syncWorldFromState();
+    this.syncWorldFromState(true);
     this.lastFrameMs = performance.now();
     this.renderer.setAnimationLoop(this.tick);
   }
@@ -262,11 +269,14 @@ export class GameApp {
     }, opts);
 
     window.addEventListener('keyup', (e) => {
-      if (e.code === 'KeyE') this.eHeld = false;
+      if (e.code === 'KeyE') { this.eHeld = false; this.releaseCrank(); }
+      this.ui.handleCctvKey(e.code, false);
     }, opts);
 
     window.addEventListener('blur', () => {
       this.eHeld = false;
+      this.releaseCrank();
+      this.ui.stopCctvPan();
       this.hideDragPoint = null;
     }, opts);
 
@@ -288,6 +298,10 @@ export class GameApp {
         return;
       }
 
+      if (this.ui.current === 'cctv_monitor') {
+        if (this.ui.handleCctvKey(e.code, true)) e.preventDefault();
+        return;
+      }
       if (e.code === 'Tab' && this.state.started && !this.endingSeq && this.state.ending === 'none') {
         e.preventDefault();
         if (this.ui.current === 'case_board') this.closeOverlay();
@@ -373,8 +387,7 @@ export class GameApp {
     this.player.setPose(this.state.playerPos, this.state.playerYaw, this.state.playerPitch);
     this.player.setFlashlightMode('white');
     this.state = { ...this.state, flashlightMode: 'white' };
-    this.syncWorldFromState();
-    this.world.setExitDoorOpenProgress(0);
+    this.syncWorldFromState(true);
     this.openOverlay('none');
     this.ui.showActBanner(1);
     this.ui.toast('进入七号封存站总控室。看看桌上的派工单，再往主廊查一圈。', 'default');
@@ -401,7 +414,7 @@ export class GameApp {
     this.lastActBanner = this.state.act;
     this.player.setPose(this.state.playerPos, this.state.playerYaw, this.state.playerPitch);
     this.player.setFlashlightMode(this.state.flashlightMode);
-    this.syncWorldFromState();
+    this.syncWorldFromState(true);
     if (this.state.ending !== 'none') {
       this.openOverlay('ending');
     } else {
@@ -417,32 +430,70 @@ export class GameApp {
   }
 
   private openOverlay(overlay: OverlayType): void {
+    const leavingCctv = this.ui.current === 'cctv_monitor' && overlay !== 'cctv_monitor';
+    if (overlay === 'cctv_monitor') {
+      if (this.ui.current === overlay || !this.state.started || this.state.ending !== 'none' || this.endingSeq) return;
+      this.sound.playCctvSwitch();
+      if (this.interruptCctvIfUnsafe()) return;
+      this.lampBeforeCctv = this.player.flashlightMode;
+      this.relockAfterCctv = this.player.isLocked();
+      this.player.setFlashlightMode('off');
+    } else if (leavingCctv) {
+      this.player.setFlashlightMode(this.lampBeforeCctv);
+      this.state = { ...this.state, flashlightMode: this.lampBeforeCctv };
+    }
     this.eHeld = false;
+    this.releaseCrank();
     this.ui.show(overlay, this.state);
     this.player.setEnabled(
       overlay === 'none' && !this.hidingSpot && this.state.started && !this.endingSeq && this.state.ending === 'none',
     );
     if (overlay === 'none') {
       this.maybeTriggerDialogueAudio();
+      if (leavingCctv && this.relockAfterCctv) void this.player.requestPointerLock().catch(() => {});
     }
+  }
+
+  private interruptCctvIfUnsafe(): boolean {
+    const reason = cctvInterruption(this.state);
+    if (!reason) return false;
+    if (this.ui.current === 'cctv_monitor') {
+      // An interrupted operator keeps the lamp down on the first playable frame.
+      this.lampBeforeCctv = 'off';
+      this.sound.playCctvStaticBurst();
+      this.closeOverlay();
+    }
+    const message = reason === 'danger' ? '门外的脚步近了。离开监视台，找地方躲。'
+      : reason === 'blackout' ? '全站的灯都灭了。离开监视台，贴墙躲好。'
+      : '监视台没电。去泵房合上第一路。';
+    this.ui.toast(message, reason === 'power' ? 'amber' : 'crimson');
+    return true;
   }
 
   private closeOverlay(): void {
     this.openOverlay('none');
   }
 
-  private openInspect(target: InspectTarget, returnToBoard = false): void {
-    this.sound.playPaperRustle();
-    this.ui.show('inspect', this.state, { inspectTarget: target, returnToBoard });
+  private openInspect(target: InspectTarget, returnToBoard = false, liftingGrate = false): void {
+    if (!liftingGrate) this.sound.playPaperRustle();
+    this.ui.show('inspect', this.state, { inspectTarget: target, returnToBoard, liftingGrate });
     this.player.setEnabled(false);
   }
 
-  private syncWorldFromState(): void {
-    this.world.resetTransientVisuals();
+  private syncWorldFromState(restoring = false): void {
+    if (restoring) {
+      this.world.resetTransientVisuals();
+      this.ui.resetCctvMounts();
+      const escaped = this.state.ending !== 'none' && this.state.ending !== 'bad_killed_underground';
+      this.world.setExitCrankProgress(escaped ? 1 : 0);
+      this.world.setExitDoorOpenProgress(escaped && this.state.ending !== 'bad_freed_killer' ? 1 : 0);
+      this.cranking = false;
+    }
+    this.world.setPumpGrateOpened(this.state.discoveredDocuments.includes('ITEM-ZHOU-REMAINS'), restoring);
     this.world.setDormLockerOpened(this.state.dormLockerUnlocked);
     this.world.setArchiveCabinetOpened(this.state.archiveCabinetUnlocked);
     this.world.setSecretStashOpened(this.state.secretStashOpened);
-    this.world.setBulkheadChoice(this.state.bulkheadChoice);
+    this.world.setBulkheadChoice(this.state.bulkheadChoice, restoring);
     this.world.setExitWheelMounted(this.state.wheelMountedOnExit);
     for (const id of ['TAPE-WANG', 'TAPE-2001'] as TapeId[]) {
       this.world.setItemCollected(id, this.state.collectedTapes.includes(id));
@@ -478,6 +529,35 @@ export class GameApp {
       !this.state.horror.blackoutActive &&
       this.state.ending === 'none'
     );
+  }
+
+  private releaseCrank(): void {
+    if (this.cranking) this.sound.playWheelCrankRelease();
+    this.cranking = false;
+  }
+
+  private updateExitCrank(dt: number): void {
+    const previous = this.exitCrankProgress;
+    if (this.eHeld && this.target?.def.kind === 'exit_door' && this.canCrankExitDoor()) {
+      this.cranking = true;
+      this.exitCrankProgress = Math.min(1, previous + dt / 3.5);
+      if (Math.floor(this.exitCrankProgress / .15) > Math.floor(previous / .15))
+        this.sound.playWheelCrankTick(this.exitCrankProgress);
+    } else {
+      this.releaseCrank();
+      if (!previous) return;
+      this.exitCrankProgress = Math.max(0, previous - dt * .35);
+    }
+    this.world.setExitCrankProgress(this.exitCrankProgress);
+    this.ui.setCrankProgress(this.exitCrankProgress > 0 && this.ui.current === 'none' ? this.exitCrankProgress : null);
+    if (this.exitCrankProgress === 1) {
+      this.cranking = false;
+      this.state = attemptExitEscape(this.state);
+      if (this.state.ending !== 'none') {
+        this.persist();
+        this.beginEndingSequence(this.state.ending);
+      }
+    }
   }
 
   private enterHidingSpot(pose: HidingSpotPose): void {
@@ -550,15 +630,20 @@ export class GameApp {
     switch (def.kind) {
       case 'document': {
         const docId = (def.targetId ?? def.id) as DocumentId;
+        const liftingGrate = docId === 'ITEM-ZHOU-REMAINS' && !this.state.discoveredDocuments.includes(docId);
         const prevCount = this.state.discoveredEvidence.length;
         const prevSolved = this.state.solvedContradictions;
         this.state = discoverDocument(this.state, docId);
+        if (liftingGrate) {
+          this.world.setPumpGrateOpened(true);
+          this.sound.playGrateLift();
+        }
         if (this.state.discoveredEvidence.length > prevCount) {
           this.ui.toast(`已收存物证：${DOCUMENTS[docId].title}`, 'amber');
           this.announceAutoDeductions(prevSolved);
           this.persist();
         }
-        this.openInspect(docId, false);
+        this.openInspect(docId, false, liftingGrate);
         break;
       }
       case 'tape': {
@@ -639,11 +724,7 @@ export class GameApp {
         break;
       }
       case 'cctv_desk': {
-        if (!isZonePowered(this.state, 'ZONE_CORRIDOR')) {
-          this.ui.toast('监视器黑屏，主廊与总控电源已断开。', 'amber');
-        } else {
-          this.ui.toast('三路监控正拍着主廊、宿舍与隔离室。总控顶角的红灯一直亮着——有人在上面同步看你。', 'amber');
-        }
+        this.openOverlay('cctv_monitor');
         break;
       }
       case 'breaker_panel': {
@@ -868,7 +949,7 @@ export class GameApp {
     if (next === this.state) return;
     this.state = next;
     this.syncWorldFromState();
-    this.sound.playBulkheadSeal();
+    this.sound.playBulkheadSeal(choice);
     this.lastSpokenDialogueId = null;
     this.persist();
     this.maybeTriggerDialogueAudio();
@@ -927,7 +1008,9 @@ export class GameApp {
   private beginEndingSequence(ending: Exclude<EndingType, 'none'>): void {
     this.exitHidingSpot(true);
     this.eHeld = false;
+    this.cranking = false;
     this.exitCrankProgress = 0;
+    this.world.setExitCrankProgress(ending === 'bad_killed_underground' ? 0 : 1);
     this.ui.setCrankProgress(null);
     this.endingSeq = { ending, elapsedSec: 0, durationSec: ending === 'bad_killed_underground' ? 1.8 : 3.2 };
     this.player.setEnabled(false);
@@ -955,7 +1038,7 @@ export class GameApp {
       this.camera.position.set(-0.6 + sway * 0.85, 1.58 + Math.sin(nowSec * 0.6) * 0.03, 2.35);
       this.camera.lookAt(0.1 + sway * 0.35, 1.48, -5.2);
       this.world.updatePowerVisuals(this.state.zones, false, false, dt);
-      this.world.updateHorrorVisuals(this.state.horror, this.camera.position, new THREE.Vector3(0, 0, -1), 'off', dt, nowSec);
+      this.world.updateHorrorVisuals(this.state.horror, this.camera.position, new THREE.Vector3(0, 0, -1), 'off', dt, nowSec, this.state.elapsedSec);
       this.renderer.render(this.scene, this.camera);
       this.bodycam.update(this.state.horror, 'none', nowSec);
       return;
@@ -968,7 +1051,7 @@ export class GameApp {
         this.world.setExitDoorOpenProgress(p);
       }
       this.world.updatePowerVisuals(this.state.zones, this.endingSeq.ending === 'bad_killed_underground', false, dt);
-      this.world.updateHorrorVisuals(this.state.horror, this.camera.position, new THREE.Vector3(1, 0, 0), this.state.flashlightMode, dt, nowSec);
+      this.world.updateHorrorVisuals(this.state.horror, this.camera.position, new THREE.Vector3(1, 0, 0), this.state.flashlightMode, dt, nowSec, this.state.elapsedSec);
       this.renderer.render(this.scene, this.camera);
       this.bodycam.update(this.state.horror, this.endingSeq.ending, nowSec);
       if (p >= 1) {
@@ -1037,11 +1120,12 @@ export class GameApp {
 
     const lookingGlass = this.world.isLookingAtObservationGlass(activePos, activeForward);
 
-    if (this.ui.current === 'none' && this.state.ending === 'none') {
+    const watching = this.ui.current === 'cctv_monitor';
+    if ((this.ui.current === 'none' || (watching && !this.interruptCctvIfUnsafe())) && this.state.ending === 'none') {
       const prevInjuries = this.state.horror.injuries;
       const result = stepHorrorDirector(
         this.state,
-        {
+        watching ? cctvObservation(activePos, activeForward, this.ui.watchingCctvGlass) : {
           isMoving,
           isSprinting,
           isCrouching,
@@ -1058,6 +1142,7 @@ export class GameApp {
         ...result.state,
         battery: this.player.battery,
       };
+      if (watching) this.interruptCctvIfUnsafe();
 
       // Sync knockback position if stalker just grabbed & injured player
       if (this.state.horror.injuries > prevInjuries) {
@@ -1091,33 +1176,10 @@ export class GameApp {
       }
 
       this.checkActBannerAndDialogue();
+      if (this.state.elapsedSec - this.lastSaveAt >= 10) this.persist();
+    }
+    if (!watching && this.ui.current === 'none' && this.state.ending === 'none') {
       this.target = this.hidingSpot ? null : this.player.getTargetedInteractable(this.world.interactables, 2.8);
-
-      // Hold [E] 3.5s wheel cranking at EXIT-00
-      if (!this.hidingSpot && this.eHeld && this.target?.def.kind === 'exit_door' && this.canCrankExitDoor()) {
-        this.exitCrankProgress = Math.min(1, this.exitCrankProgress + dt / 3.5);
-        if (nowSec - this.lastCrankTick >= 0.36) {
-          this.lastCrankTick = nowSec;
-          this.sound.playWheelCrankTick(this.exitCrankProgress);
-        }
-        this.world.setExitDoorOpenProgress(this.exitCrankProgress * 0.14);
-        this.ui.setCrankProgress(this.exitCrankProgress);
-        if (this.exitCrankProgress >= 1) {
-          this.eHeld = false;
-          this.exitCrankProgress = 0;
-          this.ui.setCrankProgress(null);
-          const next = attemptExitEscape(this.state);
-          if (next.ending !== 'none') {
-            this.state = next;
-            this.persist();
-            this.beginEndingSequence(next.ending);
-          }
-        }
-      } else if (this.exitCrankProgress > 0) {
-        this.exitCrankProgress = Math.max(0, this.exitCrankProgress - dt * 0.35);
-        this.world.setExitDoorOpenProgress(this.exitCrankProgress * 0.14);
-        this.ui.setCrankProgress(this.exitCrankProgress > 0.01 ? this.exitCrankProgress : null);
-      }
 
       // Auto-discover blood trail if aiming UV flashlight directly at it
       if (
@@ -1132,16 +1194,10 @@ export class GameApp {
         this.persist();
       }
 
-      if (this.state.elapsedSec - this.lastSaveAt >= 10) {
-        this.persist();
-      }
     } else {
       this.target = null;
-      if (this.exitCrankProgress > 0) {
-        this.exitCrankProgress = 0;
-        this.ui.setCrankProgress(null);
-      }
     }
+    this.updateExitCrank(dt);
 
     this.sound.updateListener(activePos, activeForward, this.camera.up);
     this.sound.updateAmbience(this.state.zones, this.state.horror, dt);
@@ -1158,13 +1214,18 @@ export class GameApp {
       this.player.flashlightMode,
       dt,
       nowSec,
+      this.state.elapsedSec,
     );
     for (const cue of this.world.consumeLoftAudioCues()) {
       if (this.state.ending === 'none') this.sound.playLoftHatch(cue);
     }
 
-    this.renderer.render(this.scene, this.camera);
-    this.bodycam.update(this.state.horror, this.state.ending, nowSec);
+    if (this.ui.current === 'cctv_monitor') {
+      this.ui.updateCctvMonitor(this.state, dt, nowSec);
+    } else {
+      this.renderer.render(this.scene, this.camera);
+      this.bodycam.update(this.state.horror, this.state.ending, nowSec);
+    }
     this.ui.updateHud(this.state, this.target?.def ?? null, isCrouching, {
       hidingLabel: this.hidingSpot?.label ?? null,
       canCrankExit: this.canCrankExitDoor(),

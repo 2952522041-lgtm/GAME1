@@ -11,6 +11,8 @@ import {
   TAPES,
 } from '../data/storyData';
 import { InspectViewer } from '../graphics/inspectViewer';
+import { CctvScreen, type CctvSource, type MonitorState } from '../graphics/cctvScreen';
+import { CCTV_CHANNELS, CCTV_INPUTS, clampCctvPan, getCctvArchiveClip, stationClock, type CctvIndex } from '../systems/cctv';
 import {
   canSealBoth,
   evaluateTapePlayback,
@@ -56,6 +58,9 @@ export interface OverlayCallbacks {
   onInspectUvReveal: (docId: DocumentId) => void;
   onInspectUvToggle: (enabled: boolean) => void;
   onToggleZone: (zoneId: PowerZoneId) => void;
+  onCctvFrame: (source: CctvSource, state: MonitorState, screen: CctvScreen, signal: AbortSignal) => Promise<void>;
+  onCctvSwitch: () => void;
+  onCctvServo: (active: boolean) => void;
   onStartTape: (tapeId: TapeId, mode: TapePlaybackMode) => void;
   onUpdateTapeMode: (tapeId: TapeId, mode: TapePlaybackMode) => void;
   onStopTape: () => void;
@@ -107,16 +112,6 @@ function el<K extends keyof HTMLElementTagNameMap>(
   return node;
 }
 
-function formatClock(elapsedSec: number): string {
-  const baseSec = 23 * 3600 + 2 * 60 + Math.floor(elapsedSec);
-  const day = baseSec >= 24 * 3600 ? '2004-11-15' : '2004-11-14';
-  const mod = baseSec % (24 * 3600);
-  const hh = String(Math.floor(mod / 3600)).padStart(2, '0');
-  const mm = String(Math.floor((mod % 3600) / 60)).padStart(2, '0');
-  const ss = String(mod % 60).padStart(2, '0');
-  return `${day} ${hh}:${mm}:${ss}`;
-}
-
 function formatDuration(sec: number): string {
   const m = Math.floor(sec / 60);
   const s = Math.floor(sec % 60);
@@ -129,6 +124,152 @@ interface ToastEntry {
   node: HTMLDivElement;
   fadeTimer: number;
   removeTimer: number;
+}
+
+class CctvMonitor {
+  readonly root = el('div', 'modal-backdrop cctv-backdrop');
+  private readonly screen = new CctvScreen();
+  private readonly caption = el('figcaption', 'cctv-caption');
+  private readonly selector = el('div', 'cctv-selector');
+  private readonly panKeys = el('div', 'cctv-pan');
+  private readonly live = el('button', 'cctv-key', '实时信号 LIVE');
+  private readonly archive = el('button', 'cctv-key', '硬盘回放 ARCHIVE');
+  private readonly held = new Map<string, number>();
+  private targetPan = 0;
+  private moving = false;
+  private fields = new AbortController();
+  private mode: 'live' | 'archive' = 'live';
+  private channel: CctvIndex = 0;
+  private recording: CctvIndex = 3;
+  private playhead = 0;
+  private lastField = -1;
+  private clip;
+
+  constructor(private readonly cb: OverlayCallbacks, private readonly evidence: readonly EvidenceId[],
+    private readonly pans: number[]) {
+    this.clip = getCctvArchiveClip(this.recording, evidence);
+    this.targetPan = pans[this.channel];
+    const face = el('section', 'cctv-console');
+    face.setAttribute('role', 'dialog');
+    face.setAttribute('aria-modal', 'true');
+    face.setAttribute('aria-label', '七号站闭路监视台');
+    const head = el('header', 'cctv-head');
+    const close = el('button', 'cctv-leave', '离台 [Esc]');
+    close.addEventListener('click', cb.onCloseOverlay);
+    head.append(el('span', 'cctv-plate', 'CR-01'), el('h2', '', '七号站闭路监视台'), close);
+    const tube = el('figure', 'cctv-tube');
+    const bezel = el('div', 'cctv-bezel');
+    this.screen.canvas.setAttribute('role', 'img');
+    bezel.append(this.screen.canvas);
+    this.caption.setAttribute('aria-live', 'polite');
+    tube.append(bezel, this.caption);
+    const controls = el('div', 'cctv-controls');
+    const modes = el('div', 'cctv-modes');
+    modes.append(this.live, this.archive);
+    this.live.addEventListener('click', () => this.select('live', this.channel));
+    this.archive.addEventListener('click', () => this.select('archive', this.recording));
+    for (const index of CCTV_INPUTS) {
+      const key = el('button', 'cctv-channel');
+      key.append(el('kbd', '', String(index + 1)), el('span', 'cctv-channel-name'), el('small'));
+      key.addEventListener('click', () => this.select(this.mode, index));
+      this.selector.append(key);
+    }
+    for (const dir of [-1, 1]) {
+      const key = el('button', 'cctv-key', dir < 0 ? '◀ 左转 [A]' : '右转 [D] ▶');
+      key.addEventListener('pointerdown', e => {
+        if (e.button !== 0) return;
+        key.setPointerCapture(e.pointerId);
+        this.pressPan(String(e.pointerId), dir);
+      });
+      key.addEventListener('lostpointercapture', e => this.held.delete(String(e.pointerId)));
+      key.addEventListener('click', e => { if (e.detail === 0) this.nudge(dir); });
+      this.panKeys.append(key);
+    }
+    controls.append(modes, this.selector, this.panKeys);
+    face.append(head, tube, controls);
+    this.root.append(face);
+    this.labelControls();
+  }
+
+  get watchingGlass(): boolean { return this.mode === 'live' && this.channel === 2; }
+
+  private labelControls(): void {
+    const live = this.mode === 'live';
+    this.live.setAttribute('aria-pressed', String(live));
+    this.archive.setAttribute('aria-pressed', String(!live));
+    this.panKeys.hidden = !live;
+    this.caption.hidden = live;
+    this.caption.textContent = live ? '' : this.clip.caption;
+    for (const i of CCTV_INPUTS) {
+      const key = this.selector.children[i] as HTMLButtonElement;
+      const clip = getCctvArchiveClip(i, this.evidence);
+      key.children[1].textContent = live ? CCTV_CHANNELS[i].title : clip.stamp;
+      key.children[2].textContent = CCTV_CHANNELS[live ? i : clip.channel].code;
+      key.setAttribute('aria-pressed', String(i === (live ? this.channel : this.recording)));
+    }
+    const station = CCTV_CHANNELS[live ? this.channel : this.clip.channel];
+    this.screen.canvas.setAttribute('aria-label', station.code + ' · ' + station.title
+      + (live ? ' · 实时信号' : ' · 硬盘回放'));
+  }
+
+  private select(mode: 'live' | 'archive', index: CctvIndex): void {
+    if (this.mode === mode && index === (mode === 'live' ? this.channel : this.recording)) return;
+    this.fields.abort();
+    this.fields = new AbortController();
+    this.stopPan();
+    this.mode = mode;
+    if (mode === 'live') this.channel = index;
+    else { this.recording = index; this.clip = getCctvArchiveClip(index, this.evidence); }
+    this.targetPan = this.pans[this.channel];
+    this.playhead = 0; this.lastField = -1;
+    this.screen.clear();
+    this.cb.onCctvSwitch();
+    this.labelControls();
+  }
+
+  private nudge(dir: number): void { this.targetPan = clampCctvPan(this.targetPan + dir * .045); }
+  private pressPan(key: string, dir: number): void {
+    if (this.mode !== 'live' || this.held.has(key)) return;
+    this.held.set(key, dir);
+    this.nudge(dir);
+  }
+  stopPan(): void {
+    this.held.clear();
+    this.targetPan = this.pans[this.channel];
+    if (this.moving) this.cb.onCctvServo(false);
+    this.moving = false;
+  }
+  key(code: string, down: boolean): boolean {
+    const digit = /^(?:Digit|Numpad)([1-4])$/.exec(code);
+    if (digit) {
+      if (down) this.select(this.mode, CCTV_INPUTS[Number(digit[1]) - 1]);
+      return true;
+    }
+    const dir = code === 'KeyA' || code === 'ArrowLeft' ? -1 : code === 'KeyD' || code === 'ArrowRight' ? 1 : 0;
+    if (!dir) return false;
+    if (down) this.pressPan(code, dir); else this.held.delete(code);
+    return true;
+  }
+  update(state: MonitorState, dt: number, now: number): void {
+    let dir = 0;
+    for (const value of this.held.values()) dir += value;
+    this.targetPan = clampCctvPan(this.targetPan + Math.sign(dir) * dt * .47);
+    const pan = this.pans[this.channel], gap = this.targetPan - pan;
+    const moving = Math.abs(gap) > .001;
+    this.pans[this.channel] = moving ? pan + gap * (1 - Math.exp(-dt * 18)) : this.targetPan;
+    if (moving !== this.moving) { this.moving = moving; this.cb.onCctvServo(moving); }
+    this.playhead = (this.playhead + dt) % 4.25;
+    const field = Math.floor(now * (this.mode === 'live' ? 18 : 12));
+    if (field === this.lastField) return;
+    this.lastField = field;
+    const source: CctvSource = this.mode === 'live' ? { mode: 'live', channel: this.channel, pan: this.pans[this.channel] }
+      : { mode: 'archive', clip: this.clip, playhead: this.playhead };
+    const signal = this.fields.signal;
+    void this.cb.onCctvFrame(source, state, this.screen, signal).catch(() => {
+      if (!signal.aborted) this.screen.draw(null, source, state);
+    });
+  }
+  dispose(): void { this.fields.abort(); this.stopPan(); }
 }
 
 export class OverlayManager {
@@ -171,6 +312,8 @@ export class OverlayManager {
   private inspectReturnBoard = false;
   private inspectUvOn = false;
   private inspectViewer: InspectViewer | null = null;
+  private cctv: CctvMonitor | null = null;
+  private readonly cctvPans = [0, 0, 0, 0];
 
   private selectedTape: TapeId | null = null;
   private tapeMode: TapePlaybackMode = { speed: 'normal', reverse: false };
@@ -198,7 +341,7 @@ export class OverlayManager {
     const recRow = el('div', 'rec-row');
     recRow.append(el('span', 'rec-dot'), el('span', '', 'REC ● CAM-04 // SUB-07'));
     this.hudRoom = el('div', 'hud-room', ROOM_TITLES['CR-01']);
-    this.hudClock = el('div', 'hud-meta', formatClock(0));
+    this.hudClock = el('div', 'hud-meta', stationClock(0));
     this.hudActPill = el('div', 'hud-act-pill', ACT_META[1].title);
     tl.append(recRow, this.hudRoom, this.hudClock, this.hudActPill);
 
@@ -361,7 +504,7 @@ export class OverlayManager {
   show(
     overlay: OverlayType,
     state: GameState,
-    opts?: { inspectTarget?: InspectTarget; returnToBoard?: boolean },
+    opts?: { inspectTarget?: InspectTarget; returnToBoard?: boolean; liftingGrate?: boolean },
   ): void {
     this.cleanupTransientModal();
     this.activeOverlay = overlay;
@@ -382,6 +525,7 @@ export class OverlayManager {
       this.tapeMode = { speed: 'normal', reverse: false };
     }
     this.renderModal(state);
+    if (opts?.liftingGrate) this.modalLayer.firstElementChild?.classList.add('grate-inspection');
     this.updateHud(state, null, false);
   }
 
@@ -421,6 +565,12 @@ export class OverlayManager {
     return true;
   }
 
+  get watchingCctvGlass(): boolean { return this.cctv?.watchingGlass ?? false; }
+  handleCctvKey(code: string, down: boolean): boolean { return this.cctv?.key(code, down) ?? false; }
+  stopCctvPan(): void { this.cctv?.stopPan(); }
+  resetCctvMounts(): void { this.cctvPans.fill(0); }
+  updateCctvMonitor(state: GameState, dt: number, now: number): void { this.cctv?.update(state, dt, now); }
+
   updateHud(
     state: GameState,
     target: InteractableDef | null,
@@ -439,7 +589,7 @@ export class OverlayManager {
     if (!showHud) return;
 
     this.hudRoom.textContent = ROOM_TITLES[state.currentRoom] ?? state.currentRoom;
-    this.hudClock.textContent = formatClock(state.elapsedSec);
+    this.hudClock.textContent = stationClock(state.elapsedSec);
     this.hudActPill.textContent = ACT_META[state.act].title;
 
     const lampText =
@@ -580,6 +730,8 @@ export class OverlayManager {
   }
 
   private cleanupTransientModal(): void {
+    this.cctv?.dispose();
+    this.cctv = null;
     if (this.inspectViewer) {
       this.inspectViewer.dispose();
       this.inspectViewer = null;
@@ -619,6 +771,11 @@ export class OverlayManager {
         break;
       case 'inspect':
         this.renderInspectModal(state);
+        break;
+      case 'cctv_monitor':
+        this.cctv ??= new CctvMonitor(this.cb, state.discoveredEvidence, this.cctvPans);
+        this.modalLayer.append(this.cctv.root);
+        this.cctv.root.querySelector<HTMLButtonElement>('.cctv-key[aria-pressed="true"]')?.focus({preventScroll:true});
         break;
       case 'breaker':
         this.renderBreakerModal(state);

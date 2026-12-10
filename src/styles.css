@@ -975,6 +975,91 @@ canvas.webgl-stage {
   line-height: 1.65;
 }
 
+/* Pressed-steel monitor cabinet, recessed tube and latching input keys. */
+.cctv-backdrop {
+  background: radial-gradient(ellipse at 48% 43%, #232a25, #101511 58%, #070a08);
+}
+.cctv-console {
+  width: min(890px, 96vw);
+  max-height: 94dvh;
+  overflow: auto;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(190px, 26%);
+  gap: 17px 22px;
+  padding: clamp(14px, 2.5vw, 28px);
+  color: #e1e0cf;
+  border: 2px solid;
+  border-color: #797e6c #242922 #21251e #646a5b;
+  border-radius: 7px;
+  background: repeating-linear-gradient(3deg, transparent 0 3px, #151a1517 4px),
+    linear-gradient(125deg, #5b6053, #454c40 52%, #353b33);
+  box-shadow: inset 0 0 0 2px #89907a22, 0 20px 55px #000b;
+}
+.cctv-head {
+  grid-column: 1 / -1;
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid #272e25;
+  box-shadow: 0 1px #95998244;
+}
+.cctv-head h2 { font: 600 clamp(18px, 2.4vw, 25px) var(--font-serif); letter-spacing: .12em; margin: 0; }
+.cctv-plate { padding: 3px 7px; background: #c3c1a6; color: #333a32; font: bold 12px var(--font-mono); }
+.cctv-leave { margin-left: auto; padding: 6px 9px; color: #e1e0cf; background: #33392f; border: 1px solid #818573; cursor: pointer; }
+.cctv-tube { align-self: start; min-width: 0; margin: 0; }
+.cctv-bezel {
+  padding: clamp(8px, 1.35vw, 16px);
+  border-radius: 8% / 10%;
+  border: 2px solid #282d25;
+  background: linear-gradient(145deg, #161a16, #32372d 58%, #777c68);
+  box-shadow: 0 1px 0 #b4b99c6b, inset 2px 5px 7px #090d09c9;
+}
+.cctv-bezel canvas { display: block; width: 100%; aspect-ratio: 4 / 3; border-radius: 6% / 8%; background: #101813; }
+.cctv-caption { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+.cctv-controls, .cctv-selector { display: grid; align-content: start; gap: 9px; }
+.cctv-modes, .cctv-pan { display: flex; gap: 5px; }
+.cctv-key, .cctv-channel {
+  color: #d8d9cc;
+  background: linear-gradient(#464c42, #373c34);
+  border: 1px solid;
+  border-color: #89907c #22271f #20261e #777e6c;
+  border-radius: 2px;
+  box-shadow: 0 2px 0 #21251f;
+  cursor: pointer;
+  font-family: var(--font-sans);
+}
+.cctv-key { flex: 1; padding: 9px 3px; font-size: 12px; touch-action: none; }
+.cctv-modes { margin-bottom: 4px; }
+.cctv-channel {
+  text-align: left;
+  padding: 8px;
+  display: grid;
+  grid-template-columns: 24px 1fr 5px;
+  gap: 2px 8px;
+  align-items: center;
+}
+.cctv-channel kbd { grid-row: span 2; text-align: center; color: #c6c9b9; font: 16px var(--font-mono); }
+.cctv-channel-name { font-size: 13px; }
+.cctv-channel small { grid-area: 2 / 2; font: 10px var(--font-mono); color: #c2c5b6; }
+.cctv-channel::after { content: ''; grid-area: 1 / 3 / 3; width: 5px; height: 9px; background: #282e24; border-radius: 1px; }
+.cctv-channel[aria-pressed=true]::after { background: #bdc995; box-shadow: 0 0 5px #bbc89a66; }
+.cctv-key[aria-pressed=true], .cctv-channel[aria-pressed=true], .cctv-pan .cctv-key:active {
+  background: #293027; border-color: #1d231b #747c69 #747c69 #1d231b; box-shadow: inset 1px 1px 3px #151a14;
+}
+.cctv-pan { margin-top: 7px; }
+.cctv-console [hidden] { display: none; }
+.cctv-console button:focus-visible { outline: 2px solid #dac79a; outline-offset: 2px; }
+@media (max-width: 650px) {
+  .cctv-console { grid-template-columns: minmax(0, 1fr); gap: 10px; }
+  .cctv-selector { grid-template-columns: 1fr 1fr; gap: 5px; }
+  .cctv-controls { gap: 5px; }
+  .cctv-pan { margin-top: 0; }
+  .cctv-channel { grid-template-columns: 15px 1fr 5px; padding: 6px; gap: 2px 4px; }
+}
+.grate-inspection { animation: grate-inspect-reveal .94s linear both; }
+@keyframes grate-inspect-reveal { 0%, 76% { opacity: 0; } 100% { opacity: 1; } }
+
 /* ---------- 4-Zone Generator Breaker Panel ---------- */
 .breaker-load-bar {
   display: flex;

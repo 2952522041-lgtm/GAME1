@@ -64,6 +64,7 @@ export type OverlayType =
   | 'title'
   | 'pause'
   | 'inspect'
+  | 'cctv_monitor'
   | 'breaker'
   | 'tape_deck'
   | 'dorm_locker'
