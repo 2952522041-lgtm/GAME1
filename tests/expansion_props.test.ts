@@ -1,7 +1,10 @@
 import * as THREE from 'three';
+import { createCanvas, Path2D } from '@napi-rs/canvas';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { disposeMeshResources } from '../src/graphics/textures';
-import type { EvidenceModel } from '../src/graphics/inspectViewer';
+import { InspectViewer, type EvidenceModel } from '../src/graphics/inspectViewer';
+import { buildLoftWorld, LOFT_FLOOR_Y, LOFT_STEP_OFF } from '../src/graphics/loftWorldBuilder';
+import { EXPANSION_WAYPOINTS as W } from '../src/data/expansionData';
 import {
   createBlueTicketTexture, createExpansionDetailTexture, createExpansionDocTexture, createExpansionFinish,
   createFeaturePhoneLcdTexture, createGateSignageTexture, createLicensePlateTexture,
@@ -11,6 +14,17 @@ import { buildExpansionInspectProp, buildFeaturePhoneProp, buildGuStubLedgerProp
 import {
   buildGuardhouseCabinet, buildLoftMonitorRig, buildMountainPine, buildPickupVan, buildSurfaceDriver, buildYardBreakerBox,
 } from '../src/graphics/expansionAssets';
+
+vi.mock('three',async original=>{
+  const three=await original<typeof import('three')>();
+  return {...three, WebGLRenderer: class {
+    shadowMap = {};
+    setPixelRatio() {} getPixelRatio() { return 1; }
+    setClearColor() {} setSize() {} render() {} dispose() {} forceContextLoss() {}
+  }, PMREMGenerator: class {
+    fromScene() { return new three.WebGLRenderTarget(8,8); } dispose() {}
+  }};
+});
 
 class RecordingCanvas {
   width = 300;
@@ -197,6 +211,28 @@ function finitePose(root:THREE.Object3D) {
 }
 
 describe('standalone inspect evidence',()=>{
+  it('picks out the antenna and binder spine from behind the upper left, with a dimmer indigo edge in UV',()=>{
+    vi.stubGlobal('window',{devicePixelRatio:1});
+    vi.stubGlobal('ResizeObserver',class { observe(){} disconnect(){} });
+    vi.stubGlobal('cancelAnimationFrame',()=>{});
+    let tick: FrameRequestCallback;
+    vi.stubGlobal('requestAnimationFrame',(f:FrameRequestCallback)=>{tick=f; return 1;});
+    const canvas=Object.assign(new EventTarget(),{style:{},clientWidth:600,clientHeight:480});
+    const viewer=new InspectViewer(canvas as unknown as HTMLCanvasElement);
+    try {
+      viewer.start('ITEM-PLAYER-PHONE');
+      const rim=viewer.scene.getObjectByName('Slate studio backlight') as THREE.DirectionalLight;
+      expect(rim).toBeInstanceOf(THREE.DirectionalLight);
+      expect(rim.position.x).toBeLessThan(0); expect(rim.position.y).toBeGreaterThan(0); expect(rim.position.z).toBeLessThan(0);
+      expect(rim.intensity).toBeGreaterThanOrEqual(.35); expect(rim.intensity).toBeLessThanOrEqual(.5);
+      const white=rim.intensity, slate=rim.color.clone();
+      viewer.setItem('DOC-LOFT-LOG'); viewer.setUvMode(true);
+      const now=performance.now();
+      for(let i=1;i<=14;i++) tick!(now+i*100);
+      expect(rim.intensity).toBeGreaterThan(.2); expect(rim.intensity).toBeLessThan(white);
+      expect(rim.color.g).toBeLessThan(slate.g); expect(rim.color.b).toBeGreaterThan(rim.color.g*2);
+    } finally {viewer.dispose();}
+  });
   it.each(EXPANSION_PROP_IDS)('%s supplies metre-scale inspection bounds and releases each resource once',id=>{
     const prop=buildExpansionInspectProp(id), model:EvidenceModel=prop;
     const {bounds,size}=checkGeometry(model.object);
@@ -271,9 +307,17 @@ describe('world assets',()=>{
     lights.forEach(l=>{
       expect(l.intensity).toBeCloseTo(dim*2); expect(l.target.parent).toBe(l.parent); expect(l.target.position.z).toBeGreaterThan(l.position.z);
     });
-    volumes.forEach(m=>expect(m.uniforms.gain.value).toBeGreaterThan(0));
+    const lens=(van.getObjectByName('Halogen lens') as THREE.Mesh<THREE.BufferGeometry,THREE.MeshPhysicalMaterial>).material;
+    const halo=(van.getObjectByName('Halogen lens bloom') as THREE.Mesh<THREE.BufferGeometry,THREE.MeshBasicMaterial>).material;
+    expect(lens.emissiveIntensity).toBeGreaterThan(4); expect(lens.emissive.r).toBeGreaterThan(lens.emissive.b);
+    expect(halo.blending).toBe(THREE.AdditiveBlending); expect(halo.opacity).toBeGreaterThan(.5);
+    volumes.forEach(m=>{
+      expect(m.uniforms.gain.value).toBeGreaterThan(.4); expect(m.uniforms.reach.value).toBeGreaterThan(12);
+      expect(m.transparent).toBe(true); expect(m.depthWrite).toBe(false);
+    });
     van.update(1/30,1.1,0); lights.forEach(l=>expect(l.intensity).toBe(0));
     volumes.forEach(m=>expect(m.uniforms.gain.value).toBe(0));
+    expect(lens.emissiveIntensity).toBe(0); expect(halo.opacity).toBe(0);
     finitePose(van); van.dispose();
   });
 
@@ -361,5 +405,61 @@ describe('world assets',()=>{
     expect(socket.position).toEqual(fixed); expect(plug.position.y).toBeLessThan(start.y-.1); expect(plug.rotation.x).toBeGreaterThan(1);
     rig.setSabotaged(false,3); expect(plug.position.distanceTo(start)).toBeLessThan(.00001);
     finitePose(rig); rig.dispose();
+  });
+
+  it('grounds every loft support, lights the binder and tin, and presents three unobstructed screens from the landing',()=>{
+    vi.stubGlobal('document',{createElement:()=>createCanvas(1,1)}); vi.stubGlobal('Path2D',Path2D);
+    const scene=new THREE.Scene(), stock=new THREE.MeshStandardMaterial();
+    buildLoftWorld(scene,()=>{},{wood:stock,steel:stock,concrete:stock});
+    try {
+      scene.updateMatrixWorld(true);
+      const node=(name:string)=>scene.getObjectByName(name)!;
+      const position=(o:THREE.Object3D)=>o.getWorldPosition(new THREE.Vector3());
+      const contacts=node('Floor contact shadows') as THREE.InstancedMesh<THREE.PlaneGeometry,THREE.MeshBasicMaterial>;
+      const supports=['Bolted bench leg','Steel foot','Cot foot','Stool foot'].flatMap(name=>scene.getObjectsByProperty('name',name));
+      expect(contacts.count).toBe(24); expect(contacts.count).toBe(supports.length);
+      const centres=Array.from({length:contacts.count},(_,i)=>{
+        const m=new THREE.Matrix4(); contacts.getMatrixAt(i,m);
+        return contacts.localToWorld(new THREE.Vector3().setFromMatrixPosition(m));
+      });
+      for (const part of supports) {
+        const foot=position(part);
+        expect(centres.some(p=>Math.hypot(p.x-foot.x,p.z-foot.z)<.002 && Math.abs(p.y-LOFT_FLOOR_Y)<.004)).toBe(true);
+      }
+      const ao=contacts.material.alphaMap!.image as HTMLCanvasElement;
+      const mask=ao.getContext('2d')!.getImageData(0,0,64,64).data;
+      const shade=(x:number)=>mask[(32*64+x)*4+1];
+      expect(shade(32)).toBeGreaterThan(shade(48)); expect(shade(48)).toBeGreaterThan(shade(62));
+
+      const desk=node('Surveillance writing desk'), lamp=node('Reading lamp') as THREE.SpotLight;
+      const deskTop=new THREE.Box3().setFromObject(desk).max.y;
+      expect(lamp).toBeInstanceOf(THREE.SpotLight); expect(position(node('Cast lamp foot')).y).toBeCloseTo(deskTop+.015);
+      const socket=position(lamp), axis=position(lamp.target).sub(socket).normalize();
+      const reflector=socket.clone().sub(position(node('Lamp reflector'))).normalize();
+      expect(reflector.dot(axis)).toBeCloseTo(1);
+      for (const name of ['DOC-LOFT-LOG','Biscuit tin of confiscated phones']) {
+        const to=position(node(name)).sub(socket);
+        expect(to.length()).toBeLessThan(lamp.distance); expect(axis.dot(to.normalize())).toBeGreaterThan(Math.cos(lamp.angle));
+      }
+      for (const name of ['Dented enamel mug','Overflowing tin ashtray']) expect(position(node(name)).y).toBeCloseTo(deskTop);
+      expect(node('Folding canvas stool').rotation.y).toBeGreaterThan(.1);
+      const cable=new THREE.Box3().setFromObject(node('Coiled floor coax'),true);
+      expect(cable.max.z-cable.min.z).toBeGreaterThan(1); expect(cable.min.y).toBeCloseTo(LOFT_FLOOR_Y,2);
+
+      const eye=new THREE.Vector3(LOFT_STEP_OFF,LOFT_FLOOR_Y+1.57,W.loft_landing.position[2]);
+      const scenery:THREE.Mesh[]=[];
+      scene.traverse(o=>{if(o instanceof THREE.Mesh && o.material.visible) scenery.push(o);});
+      const screens=scene.getObjectsByProperty('name','Curved phosphor glass');
+      expect(screens).toHaveLength(3);
+      for(const screen of screens) {
+        const toward=eye.clone().sub(position(screen)).normalize();
+        expect(screen.getWorldDirection(new THREE.Vector3()).dot(toward)).toBeGreaterThan(.9);
+        expect(new THREE.Raycaster(eye,toward.negate()).intersectObjects(scenery,false)[0].object).toBe(screen);
+      }
+      for (const name of ['Railing stanchion','Hatch guardrail','Hatch end rail']) {
+        for(const part of scene.getObjectsByProperty('name',name))
+          expect(new THREE.Box3().setFromObject(part).max.x).toBeLessThan(eye.x-.47);
+      }
+    } finally {disposeMeshResources(scene); stock.dispose();}
   });
 });

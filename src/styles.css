@@ -1566,7 +1566,7 @@ canvas.webgl-stage {
   align-items: center;
   justify-content: center;
   padding: clamp(20px, 4vw, 52px);
-  background: radial-gradient(circle at 35% 40%, rgba(12, 16, 18, 0.84), rgba(3, 4, 5, 0.97));
+  background: radial-gradient(ellipse at 48% 40%, transparent 34%, rgba(2, 5, 8, .33) 100%), rgba(5, 8, 12, 0.56);
   overflow-y: auto;
 }
 .ending-card {
@@ -1575,7 +1575,7 @@ canvas.webgl-stage {
   grid-template-columns: 1.35fr 0.85fr;
   gap: 28px;
   padding: clamp(24px, 4vw, 44px);
-  background: rgba(8, 10, 12, 0.94);
+  background: linear-gradient(108deg, rgba(12, 16, 19, .86), rgba(7, 10, 13, .77));
   border: 1px solid var(--border-strong);
   box-shadow: var(--shadow-deep);
   margin-block: auto;
@@ -1645,7 +1645,153 @@ canvas.webgl-stage {
 }
 .chan-face_to_face .dialogue-speaker { color: #c7d2ca; }
 .chan-face_to_face { border-top-color: #758b87; }
-.exp-device-layer { background: radial-gradient(ellipse at center, #0c151924, #080e12d6); }
-.exp-device-layer .exp-lcd { text-shadow: 0 1px 0 #d9dfb850; }
-.exp-dial-number { display: block; letter-spacing: .22em; font-size: 1.6rem; }
-.exp-device-layer .exp-lock-result { border-left: 2px solid #bca577; padding-left: .6rem; }
+/* The recorder's final shutter is painted on a second canvas above the WebGL view. */
+#app:has(.ending-screen) > .bodycam-overlay { opacity: .08; }
+.exp-hud.is-sheltered { border-color: #73817d; background: rgba(22, 29, 30, .78); color: #c0c9c4; }
+.exp-device-layer { pointer-events: auto; background: radial-gradient(ellipse at center, #0c15192b, #080e12cf); }
+.exp-device {
+  max-width: 100%; max-height: calc(100dvh - 2rem); overflow: auto;
+  color: #e5e2d4; font: 14px/1.5 var(--font-sans); overscroll-behavior: contain;
+}
+.exp-device [hidden] { display: none; }
+.exp-device button { color: inherit; font: inherit; cursor: pointer; }
+.exp-device button:disabled { cursor: default; }
+.exp-device button:focus-visible, .exp-lcd-body:focus-visible { outline: 2px solid #e8ca8e; outline-offset: 2px; }
+.exp-key {
+  min-height: 34px; padding: 5px 9px; border: 1px solid; border-color: #a1a497 #30352f #1c211d #878d80;
+  background: linear-gradient(#656c61, #41483f); color: #eeede1;
+  box-shadow: inset 0 1px 0 #ffffff21, 0 2px 1px #101510;
+}
+.exp-key:hover:enabled { filter: brightness(1.12); }
+.exp-key:active:enabled, .exp-wheel-turn:active { transform: translateY(1px); box-shadow: inset 0 2px 3px #161b18; }
+
+/* The silver faceplate folds around the earpiece and ends at the rubber keypad skirt. */
+.exp-phone {
+  --lcd-ink: #293622;
+  position: relative; isolation: isolate; display: flex; flex-direction: column;
+  width: min(16rem, 90vw); height: min(32.7rem, calc(100dvh - 2rem)); padding: 0 17px 23px;
+  border: 3px solid; border-color: #c4c8c6 #4c5357 #282d30 #959c9f; border-radius: 31px 31px 43px 43px / 42px 42px 32px 32px;
+  background: repeating-linear-gradient(2deg, #ffffff0b 0 1px, transparent 1px 3px),
+    linear-gradient(100deg, #697175, #d0d2cb 13%, #a6acae 48%, #b8bec0 72%, #636b70 97%);
+  box-shadow: inset 2px 0 2px #edf0e391, inset -3px -2px 2px #333c42, 0 0 0 2px #363e42, 4px 13px 24px #060809b0;
+}
+.exp-phone::before {
+  content: ''; position: absolute; z-index: -1; inset: 54% 5px 5px; border: 1px solid #424a50;
+  border-radius: 38% 38% 35px 35px / 12px 12px 27px 27px;
+  background: repeating-linear-gradient(0deg, #ffffff06 0 1px, transparent 1px 3px), linear-gradient(103deg, #495157, #727b80 23%, #545e64 78%, #394044);
+  box-shadow: inset 1px 1px 1px #d3d7d17d;
+}
+.exp-earpiece {
+  flex: none; width: 62px; height: 11px; margin: 23px auto 17px; border: 2px solid; border-color: #596166 #cdd2ce #cdd2ce #717878; border-radius: 8px;
+  background: repeating-linear-gradient(90deg, #252c2e 0 2px, #727a7a 2px 4px); box-shadow: inset 0 2px 2px #172024;
+}
+.exp-lcd {
+  flex: 1 1 auto; min-height: 8.9rem; display: flex; flex-direction: column; overflow: hidden; padding: 7px 9px 0;
+  border: 6px solid; border-color: #2e3535 #545e5d #646f6e #363e40; border-radius: 10px;
+  color: var(--lcd-ink); font-family: var(--font-mono); text-shadow: 0 1px #dbe1b929;
+  background: repeating-linear-gradient(0deg, transparent 0 2px, #43503313 2px 3px),
+    repeating-linear-gradient(90deg, transparent 0 2px, #43503313 2px 3px), linear-gradient(106deg, #a9b48b, #c5d1a3 56%, #b9c59a);
+  box-shadow: inset 2px 4px 7px #43503177, 0 1px 1px #ecede187, 0 0 0 1px #545c59;
+}
+.exp-lcd-head, .exp-lcd-softkeys { display: flex; align-items: center; gap: 7px; flex: none; }
+.exp-lcd-head { border-bottom: 1px solid #48583d63; padding-bottom: 4px; }
+.exp-lcd-head time { margin-left: auto; font-weight: 700; font-size: 13px; font-variant-numeric: tabular-nums; }
+.exp-signal { display: flex; align-items: end; gap: 2px; height: 12px; }
+.exp-signal i { width: 3px; height: 3px; background: currentColor; opacity: .20; }
+.exp-signal i:nth-child(2) { height: 6px; } .exp-signal i:nth-child(3) { height: 9px; } .exp-signal i:nth-child(4) { height: 12px; }
+.exp-signal .is-lit { opacity: 1; }
+.exp-battery { position: relative; width: 17px; height: 9px; padding: 1px; border: 1px solid; background: repeating-linear-gradient(90deg, currentColor 0 3px, transparent 3px 4px) content-box; }
+.exp-battery::after { content: ''; position: absolute; left: 100%; top: 2px; height: 3px; width: 2px; background: currentColor; }
+.exp-lcd h2 { margin: 7px 0 2px; font: 700 18px/1.45 var(--font-sans); }
+.exp-lcd-body { flex: 1; min-height: 0; overflow-y: auto; scrollbar-color: #617152 #b3bf97; }
+.exp-lcd-body p { margin: 4px 0; }
+.exp-lcd-body.is-ringing { display: grid; align-content: center; justify-items: center; }
+.exp-ring-status { font-weight: 600; font-size: 13px; letter-spacing: .08em; }
+.exp-ring-waves { position: relative; width: 54px; height: 27px; color: #3d4c30; }
+.exp-ring-receiver { position: absolute; inset: 5px 18px; border: 4px solid currentColor; border-top: 0; border-right: 0; border-radius: 4px 0 3px 9px; transform: rotate(-9deg); }
+.exp-ring-receiver::before, .exp-ring-receiver::after { content: ''; position: absolute; width: 7px; height: 6px; background: currentColor; border-radius: 2px; }
+.exp-ring-receiver::before { left: -5px; top: -1px; } .exp-ring-receiver::after { right: -1px; bottom: -4px; }
+.exp-ring-waves::before, .exp-ring-waves::after {
+  content: ''; position: absolute; inset: 2px 9px; border-inline: 2px solid; border-radius: 50%;
+  animation: exp-ring-wave 1.45s steps(3, end) infinite;
+}
+.exp-ring-waves::after { inset: 0 3px; animation-delay: .19s; }
+@keyframes exp-ring-wave { 0%, 72%, 100% { opacity: .14; transform: scale(.88); } 35%, 60% { opacity: .90; transform: scale(1); } }
+@media (prefers-reduced-motion: reduce) { .exp-ring-waves::before, .exp-ring-waves::after { animation: none; } }
+.exp-lcd-softkeys { justify-content: space-between; margin-top: 4px; padding: 3px 1px; border-top: 1px solid #4e5c42a8; font: 700 12px/1.4 var(--font-sans); }
+.exp-lcd-softkeys span:only-child { margin-left: auto; }
+.exp-dial-number { display: block; letter-spacing: .18em; font-size: 1.6rem; }
+.exp-choices { display: grid; gap: 1px; }
+.exp-choices button { border: 0; border-top: 1px dotted #67745a; padding: 5px 2px; color: inherit; background: transparent; text-align: left; }
+.exp-choices button:is(:hover, :focus-visible) { background: #415238; color: #ecf2d3; }
+.exp-softkeys { display: grid; grid-template-columns: 1fr 1fr; gap: 18px; margin: 16px 3px 13px; }
+.exp-softkeys .exp-key {
+  min-height: 37px; padding: 4px; font-size: 12px; font-weight: 700; border-radius: 43% / 36%;
+  background: linear-gradient(#727b80, #414a51); box-shadow: inset 0 1px 1px #d7d9d6, 0 2px 2px #23272b;
+}
+.exp-softkeys .exp-answer { color: #d9f3ca; background: linear-gradient(#536e60, #293f37); border-bottom: 3px solid #80ae83; }
+.exp-softkeys .exp-hang { color: #ffe1d6; background: linear-gradient(#83635f, #493b3c); border-bottom: 3px solid #cd8c7a; }
+.exp-softkeys .exp-key:only-child { grid-column: 2; }
+.exp-phone-pad { flex: none; display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px 7px; margin: 0 2px; }
+.exp-phone-pad button {
+  min-height: 35px; padding: 1px; border-radius: 42% 42% 38% 38% / 30%; font: 700 17px/1.1 var(--font-mono); color: #f1eee0;
+  text-shadow: 0 1px #151b20; background: linear-gradient(#646d72, #3c454c 68%, #424b50);
+  border-color: #a4abaa #323a3e #20272b #828a8b;
+}
+.exp-phone-pad button::after { content: attr(data-letters); display: block; min-height: 7px; font: 600 8px/1 var(--font-sans); letter-spacing: .1em; color: #c2c9c6; }
+.exp-phone-pad button:disabled { color: #dadcd2; }
+@media (max-height: 520px) {
+  .exp-phone { padding-bottom: 13px; } .exp-earpiece { margin-block: 10px; }
+  .exp-softkeys { margin-block: 8px; } .exp-phone-pad { gap: 3px 6px; } .exp-phone-pad button { min-height: 27px; }
+}
+
+/* Painted locker door, riveted duty card and four oil-darkened number drums. */
+.exp-cabinet {
+  width: min(27.5rem, 94vw); padding: clamp(14px, 3vw, 23px); border: 4px solid; border-color: #798070 #262d26 #232a24 #6d7667;
+  border-radius: 5px; background-color: #424a3e;
+  background-image: radial-gradient(ellipse at 0 94%, #704c3278, transparent 23%),
+    repeating-linear-gradient(168deg, transparent 0 31px, #c4b49212 32px, transparent 33px 53px),
+    repeating-linear-gradient(91deg, #161b1512 0 1px, transparent 1px 4px), linear-gradient(118deg, #596154, #3b443a 65%, #444c40);
+  box-shadow: inset 0 0 0 1px #9b9b81, inset 0 0 14px #28241cc2, 0 16px 40px #070a08bd;
+}
+.exp-cab-head { display: flex; align-items: center; justify-content: space-between; gap: 12px; }
+.exp-cab-head h2 { margin: 0; font: 600 23px/1.35 var(--font-serif); color: #f0ebd9; }
+.exp-cab-head .exp-key { border-radius: 2px; min-height: 30px; font-size: 12px; }
+.exp-compartments { display: grid; grid-template-columns: repeat(3, 1fr); gap: 4px; margin: 14px 0; }
+.exp-slot {
+  display: flex; align-items: center; justify-content: center; gap: 8px; padding: 5px 3px; font-family: var(--font-serif);
+  background: #363e33; color: #c4c8b7; border: 1px solid; border-color: #252c24 #747d69 #747d69 #252c24;
+}
+.exp-slot small { font-size: 11px; }
+.exp-slot.is-third { background: #4c5140; color: #f0dfac; box-shadow: inset 0 -2px #b9a06a; }
+.exp-slot.is-open { color: #d9e8bc; box-shadow: inset 0 -2px #afbc8f; }
+.exp-lock-icon { position: relative; margin-top: 4px; width: 10px; height: 8px; border-radius: 1px; background: currentColor; }
+.exp-lock-icon::before { content: ''; position: absolute; left: 1px; top: -6px; width: 8px; height: 7px; border: 2px solid; border-bottom: 0; border-radius: 4px 4px 0 0; }
+.is-open .exp-lock-icon::before { transform: translate(4px, -2px) rotate(16deg); }
+.exp-shift-card {
+  margin-bottom: 12px; padding: 9px 13px 10px 17px; color: #3d3b2f; border: 1px solid #393d32;
+  background: radial-gradient(circle at 7px 7px, #534f3f 0 1.5px, transparent 2px),
+    repeating-linear-gradient(0deg, transparent 0 19px, #655f451a 19px 20px), linear-gradient(102deg, #ada68a, #c4bea1 30%, #b8b197);
+  box-shadow: inset 2px 0 #716d59, 0 1px 3px #1c211b;
+}
+.exp-inscription { margin: 0 0 4px; font: 700 16px/1.45 var(--font-serif); }
+.exp-card { margin: 2px 0 0; font-size: 12px; line-height: 1.55; }
+.exp-brass { width: 100%; margin: 0 0 10px; }
+.exp-cabinet .exp-brass, .exp-cabinet .exp-unlock { color: #28251b; background: linear-gradient(#e3d09b, #baa16a); border-color: #f0dfb2 #847852 #655839 #d3c290; font-weight: 700; }
+.exp-lock-mechanism { max-width: 15rem; margin: 0 auto 13px; padding: 4px 9px; border: 2px inset #68705e; background: #2b3129; box-shadow: inset 1px 2px 4px #10150f; }
+.exp-wheel-arrows, .exp-wheels { display: grid; grid-template-columns: repeat(4, 1fr); gap: 5px; }
+.exp-wheel-turn { min-height: 24px; padding: 0; border: 0; color: #c8caad; background: #3a4236; }
+.exp-wheel-turn:hover { background: #565d4e; }
+.exp-wheels { padding: 2px 0; }
+.exp-wheels span {
+  position: relative; display: grid; place-items: center; overflow: hidden; height: 49px; color: #f3e3b6;
+  border-inline: 3px ridge #777662; border-radius: 3px; background: linear-gradient(#171c17, #42473c 26%, #55594b 47%, #404438 59%, #20261d 90%, #151a14);
+  font: 700 24px/1 var(--font-mono); text-shadow: 0 1px #171a14;
+}
+.exp-wheels span::before, .exp-wheels span::after { position: absolute; font-size: 11px; color: #9a9e87; transform: scaleY(.70); }
+.exp-wheels span::before { content: attr(data-next); top: -2px; } .exp-wheels span::after { content: attr(data-prev); bottom: -2px; }
+.exp-cab-pad { display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px; }
+.exp-cab-pad button { border-radius: 2px; font-variant-numeric: tabular-nums; }
+.exp-cabinet .exp-unlock:disabled { color: #d5c9a5; background: #565849; border-color: #8b8d77 #373c31 #32372c #717560; }
+.exp-lock-result { margin: 10px 0 0; padding-left: 9px; border-left: 2px solid #cab07a; color: #f0dfb3; }
+.exp-lock-result:empty { display: none; }

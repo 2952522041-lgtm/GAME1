@@ -29,8 +29,9 @@ function lens(color: number, glow: number) {
 
 // The mesh positions describe the physical emitter. The vertex shader projects
 // a closed frustum into the mist, keeping prop framing and collision bounds physical.
-function rainBeam(parent: Parent, name: string, color: number, power: number, length: number, spread: number, aperture: number) {
-  const light = new THREE.SpotLight(color, power, length * 1.7, Math.atan(spread), .61, 2);
+function rainBeam(parent: Parent, name: string, color: number, power: number, length: number, spread: number, aperture: number, scattering = .18) {
+  const light = new THREE.SpotLight(color, power, length * 1.8, Math.atan(spread), .52, 2);
+  light.position.set(0, 0, 0);
   light.name = name; light.target.position.z = 1;
   parent.add(light, light.target);
   const shape = new THREE.CylinderGeometry(1, 1, 1, 32).rotateX(halfPi);
@@ -38,7 +39,7 @@ function rainBeam(parent: Parent, name: string, color: number, power: number, le
   shape.setAttribute('projector', p.clone());
   for (let i = 0; i < p.count; i++) p.setXYZ(i, p.getX(i) * aperture, p.getY(i) * aperture, 0);
   const material = new THREE.ShaderMaterial({
-    transparent: true, depthWrite: false, side: THREE.BackSide, blending: THREE.AdditiveBlending,
+    transparent: true, depthWrite: false, side: THREE.DoubleSide, forceSinglePass: true, blending: THREE.AdditiveBlending,
     uniforms: { tint: { value: new THREE.Color(color) }, reach: { value: length }, spread: { value: spread },
       aperture: { value: aperture }, gain: { value: .16 }, clock: { value: 0 } },
     vertexShader: `
@@ -61,18 +62,23 @@ function rainBeam(parent: Parent, name: string, color: number, power: number, le
         vec3 safeRay = mix(vec3(-1.), vec3(1.), step(vec3(0.), ray)) * max(abs(ray), vec3(.00001));
         vec3 t0 = (vec3(-R, -R, 0.) - eye) / safeRay;
         vec3 t1 = (vec3( R,  R, reach) - eye) / safeRay;
-        vec3 nearSlab = min(t0, t1);
-        float nearT = max(0., max(nearSlab.x, max(nearSlab.y, nearSlab.z)));
-        float stepSize = max(0., length(exitPoint - eye) - nearT) / 16.;
+        vec3 farSlab = max(t0, t1);
+        float farT = min(farSlab.x, min(farSlab.y, farSlab.z));
+        bool inside = eye.z >= 0. && eye.z < reach && length(eye.xy) < aperture + eye.z * spread;
+        if (gl_FrontFacing == inside) discard;
+        // Integrate from the visible entrance face. Testing depth at the far face
+        // would cut the luminous core out wherever the beam meets opaque gravel.
+        float nearT = inside ? 0. : length(exitPoint - eye);
+        float stepSize = max(0., farT - nearT) / 20.;
         float haze = 0.;
-        for (int i = 0; i < 16; i++) {
+        for (int i = 0; i < 20; i++) {
           vec3 q = eye + ray * (nearT + (float(i) + .5) * stepSize);
           float radius = length(q.xy) / max(aperture, aperture + q.z * spread);
-          float falloff = 1. - smoothstep(.08, 1., radius);
-          float mist = .88 + .12 * sin(q.y * 12. + q.z * 2.7 + clock * 1.9) * sin(q.x * 8. - clock * .8);
-          haze += falloff * falloff * mist * (1. - smoothstep(.12, 1., q.z / reach)) / (1. + q.z * q.z * .12);
+          float falloff = 1. - smoothstep(.12, 1., radius);
+          float mist = .78 + .22 * sin(q.y * 5. + q.z * 2.7 + clock * 1.9) * sin(q.x * 3. - clock * .8);
+          haze += falloff * mist * (1. - smoothstep(.25, 1., q.z / reach)) / (1. + q.z * q.z * .035);
         }
-        gl_FragColor = vec4(tint, min(.48, gain * haze * stepSize));
+        gl_FragColor = vec4(tint, .43 * (1. - exp(-gain * haze * stepSize)));
         #include <colorspace_fragment>
       }`,
   });
@@ -83,7 +89,7 @@ function rainBeam(parent: Parent, name: string, color: number, power: number, le
     light, update(strength: number, time: number) {
       light.intensity = strength * power;
       volume.visible = light.visible = strength > .001;
-      material.uniforms.gain.value = .15 * strength;
+      material.uniforms.gain.value = scattering * strength;
       material.uniforms.clock.value = time;
     },
   };
@@ -200,7 +206,16 @@ export function buildPickupVan() {
     rod(pivot, 'Rubber blade', [.117,.055,.010], [.51,.279,.010], .011, .008, gasket);
     return pivot;
   });
-  const head = lens(0xffdd9a, 1.65), red = lens(0x9c271d, .83), amber = lens(0xa46b31, .23);
+  const head = lens(0xffdc9d, 5.4), red = lens(0x9c271d, .83), amber = lens(0xa46b31, .23);
+  const glowPixels = new Uint8Array(64 * 64 * 4);
+  for (let i = 0; i < 64 * 64; i++) {
+    const r = Math.hypot((i % 64 - 31.5) / 31.5, (Math.floor(i / 64) - 31.5) / 31.5);
+    glowPixels.set([255, 255, 255, 255 * Math.max(0, 1 - r) ** 2], i * 4);
+  }
+  const bloom = new THREE.DataTexture(glowPixels, 64, 64);
+  bloom.magFilter = bloom.minFilter = THREE.LinearFilter; bloom.needsUpdate = true;
+  const halo = new THREE.MeshBasicMaterial({ color: 0xffcf87, map: bloom, transparent: true,
+    blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false });
   const beams: ReturnType<typeof rainBeam>[] = [];
   box(root, 'Stamped grille', .753, .249, .052, gasket, 0, .845, 2.094, .018);
   for (let i = 0; i < 5; i++) box(root, 'Grille louvre', .735, .015, .020, steel, 0, .748 + i*.044, 2.124, .005);
@@ -208,11 +223,13 @@ export function buildPickupVan() {
     const x = .605 * s;
     box(root, 'Headlamp bucket', .373, .204, .065, gasket, x, .865, 2.105, .027);
     box(root, 'Halogen lens', .328, .161, .047, head, x, .870, 2.135, .022);
+    const fringe = plaque(root, 'Halogen lens bloom', .56, .34, halo, x, .870, 2.165);
+    fringe.receiveShadow = false;
     for (let i = -3; i <= 3; i++) box(root, 'Pressed glass prism', .0052, .133, .005, head, x+i*.038,.870,2.159, .002);
     box(root, 'Side indicator', .059, .135, .043, amber, s*.789, .862, 2.115, .011);
     const aim = group(root, 'Dipped beam axis', x, .87, 2.164);
-    aim.rotation.set(.062, s * .018, 0);
-    beams.push(rainBeam(aim, 'Halogen ' + (s < 0 ? 'left' : 'right'), 0xffdfa2, 78, 9, .205, .041));
+    aim.rotation.set(.092, s * .018, 0);
+    beams.push(rainBeam(aim, 'Halogen ' + (s < 0 ? 'left' : 'right'), 0xffd18b, 310, 15, .245, .085, .72));
     box(root, 'Rear cargo door', .774, 1.31, .035, paint, s*.394,1.022,-2.134,.020);
     box(root, 'Rear window gasket', .612,.478,.023,gasket,s*.397,1.391,-2.153,.045);
     box(root, 'Tinted backlight', .579,.446,.018,rearGlass,s*.397,1.391,-2.169,.040);
@@ -229,7 +246,8 @@ export function buildPickupVan() {
   }
   function update(dt: number, time: number, headlightsIntensity = 1) {
     const power = clamp(headlightsIntensity, 0, 1);
-    beams.forEach(b => b.update(power, time)); head.emissiveIntensity = power * 1.65;
+    beams.forEach(b => b.update(power, time));
+    head.emissiveIntensity = power * 5.4; halo.opacity = power * .74;
     wipers.forEach((p, i) => {
       const sweep = .5 - .5 * Math.cos(time * 4.05 + i * .085);
       p.rotation.z = damp(p.rotation.z, -.32 + 1.64 * sweep, 25, Math.max(0, dt));
@@ -395,7 +413,7 @@ export function buildSurfaceDriver() {
     aim = damp(aim,clamp(Number(alert),0,1),5,Math.max(0,dt));
     const phase = time * 5.5, step = Math.sin(phase) * gait;
     torso.position.set(.012 * step, -.012 * gait * Math.cos(phase)**2, 0);
-    torso.rotation.set(.025*gait, -.055*step, -.021*step);
+    torso.rotation.set(.025*gait, -.055*step + .036*Math.sin(time*.67)*(1-gait), -.021*step);
     hood.rotation.set(.034 - .072*aim, .15*Math.sin(time*.86)*(1-aim), .015*step);
     for (const { s, boot, thigh, shin, knee } of legs) {
       const z = .166 * step * s, lift = .083 * gait * Math.max(0, s * Math.cos(phase))**2;
@@ -651,13 +669,12 @@ function crt(parent: Parent, id: 'crt-road'|'crt-booth'|'crt-shaft', x: number,y
 }
 
 function foldedCot(parent: Parent) {
-  const stand=group(parent,'Folded canvas camp cot',.890,.049,-.020);
-  stand.rotation.set(-.10,0,-.109);
+  const stand=group(parent,'Folded canvas camp cot',.890,.032,-.020);
   const frame=createExpansionFinish('alloy',0x8e9486), canvas=createExpansionFinish('cloth',0x84836b);
   const strap=createExpansionFinish('cloth',0x595b49);
   for(let side=0;side<2;side++) {
     const panel=group(stand,'Folded half',0,0,side*.109);
-    panel.rotation.x=-.039*side;
+    panel.rotation.x=-.075-.039*side;
     const cloth=new THREE.PlaneGeometry(.522,.832,16,15), p=cloth.attributes.position;
     for(let i=0;i<p.count;i++){
       const x=p.getX(i),y=p.getY(i);
@@ -666,6 +683,7 @@ function foldedCot(parent: Parent) {
     cloth.computeVertexNormals(); canvas.side=THREE.DoubleSide;
     mesh(panel,'Woven folded canvas',cloth,canvas,0,.453,.003);
     for(const s of [-1,1]) {
+      box(stand,'Cot foot',.035,.042,.037,strap,s*.269,-.011,side*.109,.004);
       rod(panel,'Cot rail',[s*.269,0,0],[s*.269,.890,0],.014,.014,frame);
       rod(panel,'Folding leg',[s*.244,.078,-.018],[-s*.181,.664,-.021],.009,.009,frame);
       rod(panel,'Pivot rivet',[s*.069,.390,-.028],[s*.069,.390,.016],.013,.013,frame);
@@ -735,16 +753,40 @@ export function buildLoftMonitorRig() {
   mic.rotation.x=.46;
   for(let i=0;i<4;i++) wire(amp,'Grille rib',[[-.097,.224+i*.008,.104],[-.077,.225+i*.008,.126],[-.054,.224+i*.008,.105]],.0018,steel);
 
-  const lamp=group(root,'Gooseneck work lamp',.416,1.372,.045);
+  foldedCot(root);
+  let sabotage=0;
+  function setSabotaged(sabotaged:boolean,dt=1/60) {
+    sabotage=damp(sabotage,Number(sabotaged),6,Math.max(0,dt));
+    const slide=THREE.MathUtils.smoothstep(sabotage,0,.40), drop=THREE.MathUtils.smoothstep(sabotage,.40,1);
+    const weights=tether.morphTargetInfluences!;
+    weights[0]=slide*(1-drop); weights[1]=drop;
+    plug.position.set(lerp(lerp(rest[0],pulled[0],slide),loose[0],drop),lerp(rest[1],loose[1],drop),
+      lerp(lerp(rest[2],pulled[2],slide),loose[2],drop));
+    plug.rotation.set(drop*1.11,drop*.14,-drop*.18);
+    lampMat.emissiveIntensity=(1-slide)*.92;
+  }
+  return Object.assign(root,{setSabotaged});
+}
+
+/** Fittings sit on a shared desk-surface origin, in metres. */
+export function buildLoftDeskFittings() {
+  const root=asset('Writing desk fittings');
+  const steel=createExpansionFinish('alloy',0xa4a495), brown=createExpansionFinish('paint',0x84765d);
+  const black=createExpansionFinish('rubber',0x363a35), crtCase=createExpansionFinish('vinyl',0x727469);
+  const lamp=group(root,'Gooseneck work lamp',-.10,0,-.25);
   box(lamp,'Cast lamp foot',.160,.029,.115,brown,0,.015,0,.011);
   wire(lamp,'Flexible gooseneck',[[0,.029,0],[.012,.165,-.018],[-.010,.271,-.015],[-.094,.304,.013],[-.154,.245,.063]],.010,steel);
-  const hood=group(lamp,'Lamp reflector',-.157,.240,.064); hood.rotation.z=-.37;
+  const hood=group(lamp,'Lamp reflector',-.157,.240,.064);
   const shade=lathe(hood,'Pressed enamel shade',[[.013,0],[.032,-.012],[.066,-.035],[.088,-.086],[.088,-.092],[.081,-.092],[.061,-.040],[.026,-.019]],brown,0,0,0);
   shade.material.side=THREE.DoubleSide;
   oval(hood,'Amber bulb',.026,.034,.026,lens(0xffce81,1.45),0,-.052,0);
-  const pool=new THREE.PointLight(0xffcd8b,3.3,2.1,2); pool.name='Reading lamp'; pool.position.set(0,-.107,0); hood.add(pool);
+  const pool=new THREE.SpotLight(0xffc178, 2.2, 1.9, 1.12, .70, 2);
+  pool.name='Reading lamp'; pool.position.set(0,-.097,0); hood.add(pool);
+  pool.target.position.set(-.08, .018, .09); root.add(pool.target);
+  const aim = pool.target.position.clone().sub(lamp.position).sub(hood.position).normalize();
+  hood.quaternion.setFromUnitVectors(new THREE.Vector3(0,-1,0), aim);
 
-  const tin=group(root,'Biscuit tin of confiscated phones',.247,.192,.031);
+  const tin=group(root,'Biscuit tin of confiscated phones',.245,0,-.15);
   box(tin,'Tin base',.446,.010,.262,brown,0,.005,0,.004);
   for(const s of [-1,1]) {
     box(tin,'Turned tin end',.008,.091,.263,brown,s*.219,.048,0,.003);
@@ -759,7 +801,7 @@ export function buildLoftMonitorRig() {
     box(phone,'Unpowered LCD',.038,.029,.002,deadScreen,0,.052,.012,.001);
     for(let row=0;row<4;row++) box(phone,'Rubber key row',.037,.005,.003,black,0,.025-row*.010,.012,.0013);
   }
-  const ash=group(root,'Overflowing tin ashtray',.163,.993,.098);
+  const ash=group(root,'Overflowing tin ashtray',-.67,0,-.12);
   lathe(ash,'Stamped ash dish',[[0,0],[.072,0],[.086,.010],[.093,.031],[.093,.036],[.086,.038],[.079,.015],[.057,.010],[0,.010]],steel,0,0,0);
   const ashStock=createExpansionFinish('paper',0x77766a), filter=createExpansionFinish('paper',0xb09a71);
   oval(ash,'Ash heap',.072,.018,.057,ashStock,0,.017,0);
@@ -770,17 +812,16 @@ export function buildLoftMonitorRig() {
     rod(butt,'Filter',[0,0,-.021],[0,0,.003],.0043,.0043,filter);
     rod(butt,'Ash tip',[0,0,.003],[0,0,.013+r()*.008],.0043,.0038,ashStock);
   }
-  foldedCot(root);
-  let sabotage=0;
-  function setSabotaged(sabotaged:boolean,dt=1/60) {
-    sabotage=damp(sabotage,Number(sabotaged),6,Math.max(0,dt));
-    const slide=THREE.MathUtils.smoothstep(sabotage,0,.40), drop=THREE.MathUtils.smoothstep(sabotage,.40,1);
-    const weights=tether.morphTargetInfluences!;
-    weights[0]=slide*(1-drop); weights[1]=drop;
-    plug.position.set(lerp(lerp(rest[0],pulled[0],slide),loose[0],drop),lerp(rest[1],loose[1],drop),
-      lerp(lerp(rest[2],pulled[2],slide),loose[2],drop));
-    plug.rotation.set(drop*1.11,drop*.14,-drop*.18);
-    lampMat.emissiveIntensity=(1-slide)*.92;
+  const mug=group(root,'Dented enamel mug',.65,0,-.09);
+  const enamel=createExpansionFinish('paint',0xb8b29c,.20);
+  const cup=lathe(mug,'Chipped enamel cup',[[0,0],[.044,0],[.049,.010],[.052,.101],[.054,.106],[.050,.108],[.048,.101],[.045,.010],[0,.010]],enamel,0,0,0);
+  const vertices=cup.geometry.attributes.position;
+  for(let i=0;i<vertices.count;i++) {
+    const d=(vertices.getX(i)-.018)/.023;
+    const dent=.010*Math.exp(-d*d)*Math.max(0,vertices.getZ(i)/.054);
+    vertices.setZ(i,vertices.getZ(i)-dent);
   }
-  return Object.assign(root,{setSabotaged});
+  cup.geometry.computeVertexNormals();
+  wire(mug,'Bent mug handle',[[.047,.088,0],[.078,.088,0],[.089,.061,0],[.078,.034,0],[.048,.027,0]],.006,enamel);
+  return root;
 }

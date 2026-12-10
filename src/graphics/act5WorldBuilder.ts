@@ -6,7 +6,7 @@ import {
 } from '../data/expansionData';
 import { getAct5Cover, getVanPatrolPose, type Act5State } from '../systems/act5Engine';
 import type { InteractableDef } from '../types';
-import type { Act5EndingFrame } from './act5Choreography';
+import { ACT5_ENDING_DURATIONS, type Act5EndingFrame } from './act5Choreography';
 import { EXIT_STAIRS } from './endingChoreography';
 import { buildGuardhouseCabinet, buildMountainPine, buildPickupVan, buildSurfaceDriver, buildYardBreakerBox } from './expansionAssets';
 import { buildFeaturePhoneProp, buildGuStubLedgerProp, ExpansionGroup, expansionGeometry } from './expansionProps';
@@ -38,7 +38,8 @@ const yard = EXPANSION_ROOM_BOUNDS['SUR-08'], gate = EXPANSION_ROOM_BOUNDS['GATE
 const deck = gate.minY, halfPi = Math.PI / 2, tau = 2 * Math.PI;
 const stairFoot = 19.8, stairHead = 22.8, stairSide = 1.38, landingEnd = 25.12;
 const doorNorth = -1.8, doorSouth = -.2, windowX = 35.94;
-const meeting: ExpansionPoint = [23.22, deck, -1.98];
+const meeting: ExpansionPoint = [25.48, deck, -1.31];
+const porchSocket = new THREE.Vector3(34.57, deck + 2.71, -.34);
 type XYZ = [number, number, number];
 type Solid = (id: string, minX: number, maxX: number, minZ: number, maxZ: number) => void;
 type Register = (object: THREE.Object3D, id: string, kind: InteractableDef['kind'], waypoint: ExpansionWaypointId,
@@ -59,6 +60,7 @@ const pools = [
   { x: W.yard_puddle.position[0], z: W.yard_puddle.position[2], rx: .92, rz: .48 },
   { x: 25.78, z: 1.05, rx: .86, rz: .31 }, { x: 28.24, z: -2.10, rx: 1.07, rz: .23 },
   { x: 33.60, z: -.65, rx: .37, rz: .72 }, { x: 24.25, z: 6.85, rx: .62, rz: .36 },
+  { x: 30.85, z: 2.38, rx: 1.24, rz: .41 },
 ];
 function rutDistance(x: number, z: number) {
   const center = W.driver_van.position[0] - .215 * (z - W.driver_van.position[2]) - .11 * Math.max(0, 4.7 - z) ** 2;
@@ -99,6 +101,27 @@ function dataMap(name: string, pixels: Uint8Array, w: number, h: number, color =
   t.magFilter = THREE.LinearFilter; t.minFilter = THREE.LinearMipmapLinearFilter;
   t.generateMipmaps = true; t.anisotropy = 4; t.needsUpdate = true;
   return t;
+}
+
+function puddleShore() {
+  const size = 128, pixels = new Uint8Array(size * size * 4);
+  for (let y = 0, i = 0; y < size; y++) for (let x = 0; x < size; x++, i += 4) {
+    const u = (x + .5) * 2 / size - 1, v = (y + .5) * 2 / size - 1, a = Math.atan2(v, u);
+    const shore = .83 + .056 * Math.sin(3*a) + .037 * Math.cos(5*a + .7) + .032 * Math.sin(9*a);
+    const silt = .017 * Math.sin(31*u + 7*v) * Math.cos(27*v - 4*u);
+    const wet = 255 * (1 - smoothstep(Math.hypot(u, v) + silt, shore - .26, shore + .065));
+    // Three samples the green channel of alphaMap, including on a canvas texture.
+    pixels.set([wet, wet, wet, 255], i);
+  }
+  const canvas = typeof document === 'undefined' ? null : document.createElement('canvas');
+  if (canvas) canvas.width = canvas.height = size;
+  const ink = canvas?.getContext('2d');
+  if (!canvas || !ink) return dataMap('Silt feathering at the waterline', pixels, size, size);
+  const image = ink.createImageData(size, size);
+  image.data.set(pixels); ink.putImageData(image, 0, 0);
+  const map = new THREE.CanvasTexture(canvas);
+  map.name = 'Silt feathering at the waterline'; map.anisotropy = 8;
+  return map;
 }
 
 // Own the reflection source on the exterior materials. Wet surfaces can reflect the cloud bank
@@ -170,7 +193,9 @@ function buildYardFloor(root: THREE.Group) {
   }
   root.add(shale);
 
-  const water = new THREE.MeshPhysicalMaterial({ color: 0x414e50, metalness: .32, roughness: .105, clearcoat: 1, clearcoatRoughness: .07 });
+  const water = new THREE.MeshPhysicalMaterial({ color: 0x252c2c, metalness: .10, ior: 1.33,
+    roughness: .08, clearcoat: .95, clearcoatRoughness: .065, alphaMap: puddleShore(),
+    transparent: true, opacity: .84, depthWrite: false });
   const clock = { value: 0 }, rainfall = { value: 1 };
   water.onBeforeCompile = shader => {
     shader.uniforms.poolClock = clock; shader.uniforms.rainfall = rainfall;
@@ -184,18 +209,17 @@ function buildYardFloor(root: THREE.Group) {
       float r=length(q), age=fract(.91*poolClock+seed.x), wave=r-.52*age;
       float ring=sin(104.*wave)*exp(-560.*wave*wave)*(1.-age)*(1.-smoothstep(.28,.47,r));
       vec2 ripple=.17*rainfall*ring*q/max(r,.015)+.022*sin(grid.yx*1.7+poolClock*.6);
-      normal=normalize(normal+mat3(viewMatrix)*vec3(ripple.x,0.,ripple.y));`);
+      normal=normalize(normal+mat3(viewMatrix)*vec3(ripple.x,0.,ripple.y));`)
+      .replace('#include <clearcoat_normal_fragment_begin>', `#include <clearcoat_normal_fragment_begin>
+      #ifdef USE_CLEARCOAT
+        clearcoatNormal = normal;
+      #endif`);
   };
-  for (const p of pools) {
-    const rim = new THREE.Shape();
-    for (let j = 0; j < 56; j++) {
-      const a = j * tau / 56, r = .91 + .055 * Math.sin(3 * a + p.z) + .035 * Math.cos(7 * a + p.x) + .045 * random();
-      const x = r * p.rx * Math.cos(a), y = r * p.rz * Math.sin(a);
-      if (j === 0) rim.moveTo(x, y); else rim.lineTo(x, y);
-    }
-    rim.closePath();
-    const pool = mesh(root, 'Standing water in wheel rut', new THREE.ShapeGeometry(rim), water, p.x, deck + .003, p.z);
-    pool.rotation.x = -halfPi; pool.castShadow = false;
+  const film = new THREE.PlaneGeometry(2, 2);
+  for (const [i, p] of pools.entries()) {
+    const pool = mesh(root, 'Standing water in wheel rut', film, water, p.x, deck + .004, p.z);
+    pool.scale.set(p.rx, p.rz, 1); pool.rotation.set(-halfPi, 0, i * Math.PI + .13 * Math.sin(p.z));
+    pool.castShadow = false; pool.renderOrder = 1;
   }
   return (time: number, amount: number) => { clock.value = time; rainfall.value = amount; };
 }
@@ -204,8 +228,13 @@ function buildYardFloor(root: THREE.Group) {
 function corrugated(parent: THREE.Object3D, name: string, w: number, h: number, mat: THREE.Material,
   x: number, y: number, z: number, yaw = 0) {
   const waves = Math.max(1, Math.round(w / .102));
-  const geo = new THREE.PlaneGeometry(w, h, waves * 6, 1), pos = geo.attributes.position;
-  for (let i = 0; i < pos.count; i++) pos.setZ(i, .013 * Math.cos(tau * waves * (pos.getX(i) / w + .5)));
+  const geo = new THREE.PlaneGeometry(w, h, waves * 6, 1), { position: pos, uv } = geo.attributes;
+  const phase = Math.sin(x * 13.17 + z * 7.73 + y * 2.19);
+  for (let i = 0; i < pos.count; i++) {
+    pos.setZ(i, .013 * Math.cos(tau * waves * (pos.getX(i) / w + .5)));
+    uv.setXY(i, uv.getX(i) * w / (2.64 + phase * .41) + .73 * phase,
+      uv.getY(i) * h / (2.07 - phase * .32) + .46 * Math.cos(z + x));
+  }
   geo.computeVertexNormals();
   const panel = mesh(parent, name, geo, mat, x, y, z); panel.rotation.y = yaw;
   return panel;
@@ -236,15 +265,23 @@ function buildShaft(root: THREE.Group, stock: Stock, solid: Solid) {
       rod(stairs, 'Rail upright', [x, y, railZ], [x, y + .89, railZ], .016, .016, stock.iron);
     }
   }
-  const cover = group(stairs, 'Shaft rain awning', 23.43, deck + 2.41, -1.04);
-  const roof = corrugated(cover, 'Dripping corrugated canopy', 3.18, 4.06, stock.sheet, 0, 0, 0);
-  roof.rotation.x = -halfPi + .071;
+  const height = 3.16, pitch = .12;
+  const cover = group(stairs, 'Shaft rain awning', 23.30, deck + height, -1.04);
+  const tin = stock.zinc.clone(); tin.side = THREE.DoubleSide; tin.color.setHex(0xb0b4a9); tin.metalness = .42;
+  const roof = corrugated(cover, 'Dripping corrugated canopy', 3.12, 4.06, tin, 0, 0, 0);
+  roof.rotation.x = -halfPi + pitch;
   for (const x of [-1.42, 1.42]) {
-    rod(cover, 'Galvanised downstand', [x, -2.41, -1.84], [x, -.18, -1.84], .038, .038, stock.zinc);
-    rod(cover, 'Canopy knee brace', [x, -.67, -1.84], [x, -.08, -1.13], .024, .024, stock.iron);
-    box(cover, 'Roof purlin', .062, .085, 3.91, stock.iron, x, -.064, 0).rotation.x = .071;
-    solid('Rain awning post', 23.43 + x - .045, 23.43 + x + .045, -2.925, -2.835);
+    rod(cover, 'Galvanised downstand', [x, -height, -1.84], [x, .20, -1.84], .038, .038, stock.zinc);
+    rod(cover, 'Canopy knee brace', [x, -.50, -1.84], [x, .074, -1.13], .024, .024, stock.iron);
+    box(cover, 'Roof purlin', .062, .085, 3.91, stock.iron, x, -.064, 0).rotation.x = pitch;
+    solid('Rain awning post', cover.position.x + x - .045, cover.position.x + x + .045, -2.925, -2.835);
   }
+  // Someone coming up the sheltered side can also summon Shen at the stair bell.
+  const pull = group(stairs, 'Stairwell bell pull', 23.22, deck + 1.43, -1.98);
+  rod(pull, 'Tin signal bell', [0,height-1.44,0], [0,height-1.32,0], .088, .030, stock.iron, 20);
+  rod(pull, 'Bell cord', [0, .06, 0], [0, height - 1.32, 0], .006, .006, stock.dark);
+  box(pull, 'Worn wooden bell grip', .17, .062, .064, stock.timber, 0, 0, 0, .018);
+  return pull;
 }
 
 function fenceRun(parent: THREE.Group, stock: Stock, solid: Solid, x0: number, z0: number, x1: number, z1: number, height = 1.78) {
@@ -283,10 +320,12 @@ function fenceRun(parent: THREE.Group, stock: Stock, solid: Solid, x0: number, z
 function enamel(parent: THREE.Object3D, name: string, rowFromBottom: number, width: number,
   x: number, y: number, z: number, yaw: number, stock: Stock) {
   const panel = group(parent, name, x, y, z); panel.rotation.y = yaw;
-  const map = createGateSignageTexture(); map.repeat.y = 1 / 3; map.offset.y = rowFromBottom / 3;
+  const map = createGateSignageTexture(); map.repeat.y = 1 / 3; map.offset.y = rowFromBottom / 3; map.anisotropy = 8;
   const height = width * 160 / 768;
   box(panel, 'Folded enamel backing', width + .018, height + .018, .025, stock.iron);
-  plaque(panel, name, width, height, imprint(map, stock.sheet), 0, 0, .014);
+  const lettering = imprint(map, stock.sheet);
+  lettering.metalness = .24; lettering.roughness = .67;
+  plaque(panel, name, width, height, lettering, 0, 0, .014);
 }
 
 function buildPerimeter(root: THREE.Group, stock: Stock, solid: Solid, register: Register) {
@@ -411,8 +450,36 @@ function dutyPaper(heading: string, lines: string[]) {
     ink.fillStyle = '#6f7162'; ink.fillRect(13, y + 9, 355, 1);
     ink.fillStyle = '#42473f'; ink.fillText(line, 18, y);
   });
+  const wear = seededRandom(heading.charCodeAt(0));
+  for (let i = 0; i < 48; i++) {
+    const x = wear() * 384, reach = 7 + wear() ** 2 * 42;
+    ink.fillStyle = i % 3 ? '#73522d13' : '#51482b24';
+    ink.fillRect(x, i % 2 ? 292 - reach : 0, .6 + wear() * 3, reach);
+  }
+  ink.fillStyle = '#eee3bc55'; ink.fillRect(0, 150, 384, 2);
   const t = new THREE.CanvasTexture(ink.canvas); t.colorSpace = THREE.SRGBColorSpace; t.name = heading;
   return t;
+}
+
+// Each leaking row of fasteners leaves a different set of soft, tapering oxide runs.
+function runoffPrint(seed: number) {
+  const width = 96, height = 128, pixels = new Uint8Array(width*height*4), rng = seededRandom(seed);
+  const runs = Array.from({length:14}, () => ({
+    x: .06+.88*rng(), top: .74+.22*rng(), drop: .15+.61*rng(), width: .003+.014*rng(), drift: .006*rng(),
+  }));
+  for (let y=0,i=0; y<height; y++) for (let x=0; x<width; x++,i+=4) {
+    const u=x/width, v=y/height;
+    let oxide=0;
+    for (const mark of runs) {
+      const t=(mark.top-v)/mark.drop;
+      if (t<0 || t>1) continue;
+      const d=(u-mark.x-mark.drift*Math.sin(t*7))/(mark.width*(1.2-.7*t));
+      oxide+=Math.exp(-d*d)*(1-t)*smoothstep(t,0,.035);
+    }
+    pixels.set([124,76,45,Math.min(1,oxide)*(.55+.45*rng())*200],i);
+  }
+  return new THREE.MeshStandardMaterial({map:dataMap('Rust below loose rivets',pixels,width,height,true),
+    transparent:true,depthWrite:false,roughness:.95});
 }
 
 function buildGatehouse(root: THREE.Group, stock: Stock, solid: Solid, register: Register) {
@@ -438,8 +505,10 @@ function buildGatehouse(root: THREE.Group, stock: Stock, solid: Solid, register:
   westSheet(windowX, doorSouth, .07); westSheet(windowX, 2.08, gate.maxZ);
   westSheet(windowX, .07, 2.08, deck, sill); westSheet(windowX, .07, 2.08, lintel, eave);
   southSheet(35, 37.22); southSheet(39.14, 41); southSheet(37.22, 39.14, deck, sill); southSheet(37.22, 39.14, lintel, eave);
-  corrugated(shell, 'East siding', 7, eave - deck, stock.sheet, 41, (deck + eave) / 2, mid, halfPi);
-  corrugated(shell, 'North siding', 6, eave - deck, stock.sheet, 38, (deck + eave) / 2, gate.minZ, Math.PI);
+  for (let i = 0; i < 3; i++) {
+    corrugated(shell, 'East siding', 7 / 3, eave - deck, stock.sheet, 41, (deck + eave) / 2, gate.minZ + (i + .5) * 7 / 3, halfPi);
+    corrugated(shell, 'North siding', 2, eave - deck, stock.sheet, 36 + 2 * i, (deck + eave) / 2, gate.minZ, Math.PI);
+  }
   solid('Shack west wall', 34.978, 35.045, gate.minZ, doorNorth);
   solid('Porch return', 35, windowX, doorSouth, doorSouth + .08);
   solid('Window bay', windowX - .026, windowX + .026, doorSouth, gate.maxZ);
@@ -484,27 +553,44 @@ color: 0x8da8a7, roughness: .22, metalness: .15, clearcoat: .92,
     gable.setAttribute('position', new THREE.Float32BufferAttribute([x, eave, gate.minZ, x, ridge, mid, x, eave, gate.maxZ], 3));
     gable.computeVertexNormals(); mesh(shack, 'Gable infill', gable, stock.sheet);
   }
-  enamel(shack, 'GATE-09 · 山口值班亭', 2, 1.36, 34.946, deck + 2.42, -1, -halfPi, stock);
+  enamel(shack, 'GATE-09 · 山口值班亭', 2, 1.76, 34.93, deck + 2.44, -1, -halfPi, stock);
 
   const cabinet = buildGuardhouseCabinet();
-  const cabZ = W.gate_cabinet.position[2];
-  cabinet.position.set(gate.maxX - .27, deck, cabZ); cabinet.rotation.y = -halfPi; shack.add(cabinet);
+  cabinet.position.set(gate.maxX - .30, deck, .31); cabinet.rotation.y = -1.40; shack.add(cabinet);
   register(cabinet, 'act5_gate_cabinet', 'archive_cabinet', 'gate_cabinet', '察看值班亭三格铁柜');
-  solid('Three-compartment cabinet', cabinet.position.x - .24, gate.maxX, cabZ - .36, cabZ + .36);
+  function cabinetFootprint(name: string, x0: number, x1: number, z0: number, z1: number) {
+    const bounds = new THREE.Box3(new THREE.Vector3(x0, 0, z0), new THREE.Vector3(x1, 0, z1));
+    cabinet.updateMatrixWorld(); bounds.applyMatrix4(cabinet.matrixWorld);
+    solid(name, bounds.min.x, bounds.max.x, bounds.min.z, bounds.max.z);
+  }
+  cabinetFootprint('Three-compartment cabinet', -.36, .36, -.24, .24);
+  // Reserve the whole arc from the hinge through 110°, including the folded pull.
+  // Reserving it while closed also protects a player already here when the key turns.
+  cabinetFootprint('Compartment three swing', -.59, .33, .19, .86);
   const card = dutyPaper('三号柜 · 车班表', ['09 / 11　赵建国　收车', '10 / 19　王　磊　下井', '赵的月　　王的日', '每样两位，前头添零']);
-  plaque(cabinet, 'Lock combination card', .235, .177, imprint(card, stock.sheet), -.12, .83, .243);
+  const shiftSheet = imprint(card);
+  plaque(cabinet.getObjectByName('Compartment 2 hinge')!, 'Lock combination card', .235, .177, shiftSheet, .19, -.12, .024);
+  const clipboard = group(shack, 'Cabinet shift board', 40.95, deck + 1.20, W.gate_cabinet.position[2]);
+  clipboard.rotation.y = -halfPi;
+  box(clipboard, 'Fibreboard back', .49, .40, .018, stock.timber);
+  plaque(clipboard, 'Shift rota carbon copy', .44, .335, shiftSheet, 0, 0, .012);
+  box(clipboard, 'Spring clip', .13, .029, .020, stock.zinc, 0, .17, .021);
+  cabinet.attach(clipboard);
   const stub = buildGuStubLedgerProp(), mobile = buildFeaturePhoneProp('off');
   cabinet.slots['DOC-GU-STUB'].add(stub); cabinet.slots['ITEM-PLAYER-PHONE'].add(mobile);
   register(stub, 'DOC-GU-STUB', 'document', 'gate_cabinet', EXPANSION_DOCUMENTS['DOC-GU-STUB'].title, 'DOC-GU-STUB');
   register(mobile, 'ITEM-PLAYER-PHONE', 'key_item', 'gate_cabinet', EXPANSION_ITEMS['ITEM-PLAYER-PHONE'].title, 'ITEM-PLAYER-PHONE');
   stub.visible = mobile.visible = false;
-  const desk = group(shack, 'Night duty desk', W.gate_phone.position[0] + .28, deck, -4.09);
-  box(desk, 'Folded desk top', 1.89, .054, .60, stock.sheet, 0, .843, 0, .012);
-  for (const x of [-.86, .86]) for (const z of [-.23, .23]) box(desk, 'Steel desk leg', .044, .826, .044, stock.iron, x, .413, z);
+  const desk = group(shack, 'Night duty desk', 38.00, deck, -4.03);
+  desk.rotation.y = -.10;
+  box(desk, 'Folded desk top', 2.45, .054, .60, stock.sheet, 0, .843, 0, .012);
+  for (const x of [-1.13, 1.13]) for (const z of [-.25, .25]) box(desk, 'Steel desk leg', .044, .826, .044, stock.iron, x, .413, z);
   box(desk, 'Drawer pedestal', .52, .62, .51, stock.sheet, .55, .52, 0, .009);
   for (const y of [.41, .67]) box(desk, 'Drawer pull', .19, .023, .026, stock.zinc, .55, y, .268);
-  solid('Duty desk', desk.position.x - .945, desk.position.x + .945, -4.39, -3.79);
-  const phone = group(desk, 'Magneto landline', -.28, .874, .07);
+  const deskBounds = new THREE.Box3().setFromObject(desk);
+  solid('Duty desk', deskBounds.min.x, deskBounds.max.x, deskBounds.min.z, deskBounds.max.z);
+  const phone = group(desk, 'Magneto landline', .40, .873, .12);
+  phone.rotation.y = -.55;
   register(phone, 'act5_gate_phone', 'intercom_chen', 'gate_phone', '接听或摇通值班电话');
   box(phone, 'Bakelite telephone base', .32, .13, .245, stock.dark, 0, .065, 0, .027);
   for (const x of [-.087, .087]) {
@@ -514,16 +600,26 @@ color: 0x8da8a7, roughness: .22, metalness: .15, clearcoat: .92,
   const receiver = group(phone, 'Landline receiver', 0, .202, -.037);
   wire(receiver, 'Curved handset grip', [[-.143, -.019, 0], [-.092, .022, 0], [.089, .022, 0], [.143, -.019, 0]], .020, stock.dark);
   for (const x of [-.139, .139]) oval(receiver, 'Receiver capsule', .040, .036, .047, stock.dark, x, -.020, 0);
-  wire(phone, 'Magneto crank', [[.16, .079, 0], [.192, .079, 0], [.192, .033, .036], [.225, .033, .036]], .008, stock.zinc);
+  const magneto = group(desk, 'Landline magneto generator', -1.08, .872, .12);
+  box(magneto, 'Hand generator case', .255, .214, .18, stock.timber, 0, .108, 0, .013);
+  rod(magneto, 'Generator bell', [0,.15,.089], [0,.15,.113], .061, .045, stock.zinc, 20);
+  wire(magneto, 'Magneto crank', [[.124,.115,0],[.156,.115,0],[.156,.045,.036],[.199,.045,.036]], .009, stock.zinc);
+  wire(magneto, 'Twisted desk line', [[.08,.034,-.066],[.28,.010,-.22],[.95,.009,-.24],[1.40,.032,-.11]], .005, stock.dark);
+  phone.attach(magneto);
   const cord: XYZ[] = [[-.139, .184, -.042]];
   for (let i = 0; i <= 50; i++) cord.push([-.19 + .010 * Math.cos(i * .85), .18 - .0029 * i, -.045 + .013 * Math.sin(i * .85)]);
   cord.push([-.13, .050, -.08]); wire(phone, 'Coiled handset lead', cord, .004, stock.dark);
-  const flask = group(desk, 'Vacuum thermos', .57, .87, -.08);
+  const flask = group(desk, 'Vacuum thermos', .99, .87, -.13);
   rod(flask, 'Tin thermos jacket', [0, .015, 0], [0, .332, 0], .066, .060, stock.iron, 22);
   rod(flask, 'Thermos cup', [0, .33, 0], [0, .384, 0], .049, .051, stock.zinc, 20);
   wire(flask, 'Flask handle', [[.054, .25, 0], [.102, .23, 0], [.107, .126, 0], [.058, .109, 0]], .008, stock.dark);
   const calendar = dutyPaper('清源林场 · 夜班轮值', ['二〇〇四年　十一月', '一　二　三　四　五　六　日', '１　２　３　４　５　６　７', '８　９　10　11　12　13　⑭', '15　16　17　18　19　20　21']);
-  plaque(shack, 'Wall shift calendar', .48, .365, imprint(calendar), 37.65, deck + 1.56, gate.minZ + .028);
+  plaque(shack, 'Wall shift calendar', .68, .517, imprint(calendar), 38.53, deck + 1.54, gate.minZ + .029).rotation.z = -.035;
+  const repairs = dutyPaper('外线交接', ['山口值班亭　手摇外线', '雨天先查墙外接线盒', '交班前试铃　　王']);
+  const notice = plaque(shack, 'Weathered line service notice', .64, .48, imprint(repairs), 40.973, deck + 1.58, -1.86);
+  notice.rotation.set(0, -halfPi, .023, 'YXZ');
+  plaque(shack, 'Runoff behind the duty calendar', 1.61, 1.36, runoffPrint(911), 38.44, deck+1.23, gate.minZ+.018);
+  plaque(shack, 'Runoff at the east seam', .96, 1.87, runoffPrint(1019), gate.maxX-.018, deck+1.24, -.71).rotation.y=-halfPi;
 
   const junction = group(shack, 'Outside telephone junction', 34.943, deck + 1.04, W.gate_junction.position[2]); junction.rotation.y = -halfPi;
   register(junction, 'act5_gate_junction', 'breaker_panel', 'gate_junction', '接回墙外的电话线');
@@ -534,22 +630,36 @@ color: 0x8da8a7, roughness: .22, metalness: .15, clearcoat: .92,
   wire(junction, 'Drop wire to magneto', [[-.052, -.075, .045], [-.06, -.25, .042], [-.063, -.48, .038]], .006, stock.dark);
 
   const sodium = new THREE.MeshStandardMaterial({ color: 0xe3ad6d, emissive: 0xffae53 });
-  const fixture = group(shack, 'Sodium porch lantern', 35.47, deck + 2.30, 1.65);
+  const fixture = group(shack, 'Sodium porch lantern', porchSocket.x, porchSocket.y, porchSocket.z);
+  wire(fixture, 'Porch lantern bracket', [[.43,.03,0],[.37,.14,0],[.09,.16,0],[0,.084,0]], .018, stock.iron);
   rod(fixture, 'Enamel reflector', [0, .008, 0], [0, .087, 0], .154, .065, stock.iron, 24);
   oval(fixture, 'Amber prismatic diffuser', .11, .064, .11, sodium, 0, -.022, 0);
   const porch = new THREE.PointLight(0xffb56b, 12, 10, 2);
   porch.name = 'Sodium porch light'; porch.position.y = -.13; fixture.add(porch);
-  const phosphor = new THREE.MeshStandardMaterial({ color: 0xb7c5bd, emissive: 0xc6dfda });
+  const cold = new THREE.Color(0xe1efff), battery = new THREE.Color(0xe9aa7c);
+  const phosphor = new THREE.MeshStandardMaterial({ color: 0xc4cfca, emissive: cold });
   box(shack, 'Fluorescent ballast', 1.20, .079, .17, stock.iron, 38.47, eave - .11, -1.38);
   rod(shack, 'Fluorescent tube', [37.92, eave - .174, -1.38], [39.02, eave - .174, -1.38], .022, .022, phosphor, 14);
-  const tube = new THREE.PointLight(0xc4d8cf, 7, 5.3, 2);
-  tube.name = 'Duty room fluorescent'; tube.position.set(38.47, eave - .24, -1.38); shack.add(tube);
+  const tube = new THREE.SpotLight(cold, 49, 6.2, 1.19, .50, 2);
+  tube.name = 'Duty room fluorescent'; tube.position.set(38.47, eave - .24, -1.38);
+  tube.target.position.set(38.94, deck + .12, -1.53); shack.add(tube, tube.target);
+  tube.castShadow = true; tube.shadow.mapSize.set(512, 512); tube.shadow.normalBias = .011;
+  tube.shadow.camera.near = .12; tube.shadow.autoUpdate = false; tube.shadow.needsUpdate = true;
+  const fill = new THREE.PointLight(0xcbd9dc, 5.6, 4.4, 2);
+  fill.name = 'Duty desk bounced light'; fill.position.set(39.31, deck + 1.48, -1.75); shack.add(fill);
+  const hinge = cabinet.getObjectByName('Compartment 3 hinge')!;
+  let shadowAngle = Infinity;
   return {
 shell, cabinet, stub, mobile, porch, receiver, lead, light(powered: boolean, time: number) {
       const flutter = .96 + .037 * Math.sin(time * 37) + .025 * Math.sin(time * 71);
       const amber = powered ? flutter * (1 - .29 * Math.max(0, Math.cos(time * 2.63)) ** 36) : 0;
       porch.intensity = 14 * amber; porch.visible = powered; sodium.emissiveIntensity = 1.65 * amber;
-      tube.intensity = (powered ? 7.2 : 3.8) * flutter; phosphor.emissiveIntensity = tube.intensity * .22;
+      tube.color.copy(powered ? cold : battery); phosphor.emissive.copy(tube.color); fill.color.copy(tube.color);
+      tube.intensity = (powered ? 49 : 3.4) * flutter; fill.intensity = powered ? 5.6 : .48;
+      phosphor.emissiveIntensity = powered ? 2.2 * flutter : .25;
+      if (Math.abs(hinge.rotation.y - shadowAngle) > .025) {
+        tube.shadow.needsUpdate = true; shadowAngle = hinge.rotation.y;
+      }
     }
 };
 }
@@ -557,8 +667,7 @@ shell, cabinet, stub, mobile, porch, receiver, lead, light(powered: boolean, tim
 function buildParkedVan(root: THREE.Group, stock: Stock, solid: Solid) {
   const van = buildPickupVan(), doors: THREE.Group[] = [];
   const lining = new THREE.MeshStandardMaterial({ color: 0x1c211e, roughness: .96 });
-  // The shared patrol mark is inside the cargo bay. Open the actual pressings and floor at that
-  // mark so the driver, a restored player and the ending camera can all pass through the doors.
+  // Keep the transit aisle open for a restored player and the ending camera.
   const sides = van.getObjectsByProperty('name', 'Wheel-arched side pressing') as THREE.Mesh<THREE.ExtrudeGeometry, THREE.Material>[];
   const closed = sides[0].geometry, shapes = closed.parameters.shapes;
   const sideShape = (Array.isArray(shapes) ? shapes[0] : shapes).clone();
@@ -606,14 +715,9 @@ function buildParkedVan(root: THREE.Group, stock: Stock, solid: Solid) {
     }
   }
   const axes = van.getObjectsByProperty('name', 'Dipped beam axis');
-  // SpotLight's Three.js default is a metre above its parent. The prop already supplies the socket transform.
-  for (const axis of axes) {
-    const bulb = axis.children.find(child => child instanceof THREE.SpotLight)!;
-    bulb.position.set(0, 0, 0);
-  }
   function update(dt: number, time: number, power: number, beamYaw: number, shut: number) {
     van.update(dt, time, power);
-    axes.forEach((axis, i) => axis.rotation.set(.062, beamYaw - yaw + (i ? 1 : -1) * .018, 0, 'YXZ'));
+    axes.forEach((axis, i) => axis.rotation.set(.092, beamYaw - yaw + (i ? 1 : -1) * .018, 0, 'YXZ'));
     doors.forEach((door, i) => {
       const sign = Math.sign(sides[i].position.x);
       door.position.set(sign * .093 * (1 - shut), 0, -1.44 * (1 - shut));
@@ -621,7 +725,14 @@ function buildParkedVan(root: THREE.Group, stock: Stock, solid: Solid) {
   }
   update(0, 0, .85, -2.25, 0);
   const headlamp = van.localToWorld(new THREE.Vector3(0, .87, 2.164));
-  return { update, headlamp };
+  function patrolFeet(mark: ExpansionPoint, feet: THREE.Vector3) {
+    // The simulation stops at the van centre. Walk along its yard-side flank
+    // until clear of the bumper, then smoothly rejoin the surveyed patrol leg.
+    van.worldToLocal(feet.set(...mark));
+    const alongSide = Math.max(0, 1.48 - .50 * feet.x) * (1 - smoothstep(Math.abs(feet.z), 2.55, 4.1));
+    return feet.set(mark[0] + cosine * alongSide, mark[1], mark[2] - sine * alongSide);
+  }
+  return { update, headlamp, patrolFeet };
 }
 
 function opacityControl(root: THREE.Object3D) {
@@ -648,7 +759,7 @@ function opacityControl(root: THREE.Object3D) {
 
 function buildRainFigure(root: THREE.Group) {
   const actor = group(root, 'Shen Lan in the rain', ...meeting);
-  const coat = createExpansionFinish('cloth', 0x343d42, .83), cuffs = createExpansionFinish('cloth', 0x41484b, .55);
+  const coat = createExpansionFinish('cloth', 0x55646a, .83), cuffs = createExpansionFinish('cloth', 0x58626a, .55);
   const pants = createExpansionFinish('cloth', 0x454744, .60);
   const skin = new THREE.MeshPhysicalMaterial({ color: 0xa48d7c, roughness: .66, clearcoat: .22, clearcoatRoughness: .31 });
   const hair = new THREE.MeshPhysicalMaterial({ color: 0x242723, roughness: .48, clearcoat: .31, clearcoatRoughness: .24 });
@@ -738,11 +849,15 @@ function buildRainFigure(root: THREE.Group) {
     oval(arm, 'Relaxed fingers', .027, .060, .021, skin, s * .067, -.481, .062);
     oval(arm, 'Bent thumb', .013, .029, .013, skin, s * .045, -.477, .081).rotation.z = s * .24;
   }
+  const rim = new THREE.SpotLight(0xafcee4, 9, 3.7, .64, .75, 2);
+  rim.name = 'Shen cold dawn rim'; rim.position.set(-.96, 2.34, -.73);
+  rim.target.position.set(0, 1.13, .02); actor.add(rim, rim.target);
   const fade = opacityControl(actor); actor.visible = false;
   head.rotation.x = .068; head.rotation.z = -.035;
   return {
 actor, head, pose(stride: number, opacity: number) {
       fade(opacity);
+      rim.intensity = 9 * opacity;
       hips.forEach((hip, i) => { hip.rotation.x = (i ? 1 : -1) * .32 * stride; });
       arms.forEach((arm, i) => { arm.rotation.x = (i ? -1 : 1) * .22 * stride - (i ? .17 : .05); });
       torso.rotation.set(.045, 0, -.030 + .013 * stride); torso.position.set(-.010, -.016 * Math.abs(stride), 0);
@@ -851,8 +966,9 @@ transparent: true, depthWrite: false, uniforms: {
       clock: { value: 0 }, amount: { value: 1 }, center: { value: new THREE.Vector2(29, 0) }, vanXZ: { value: new THREE.Vector2(W.driver_van.position[0], W.driver_van.position[2]) },
       headlamp: { value: new THREE.Vector3() }, vanYaw: { value: 0 }, vanPower: { value: 0 },
       lantern: { value: new THREE.Vector3() }, lampYaw: { value: 0 }, lampPower: { value: 0 }, porch: { value: 1 },
+      porchSocket: { value: porchSocket },
     }, vertexShader: `attribute float tip; uniform float clock,amount,vanPower,vanYaw,lampPower,lampYaw,porch;
-    uniform vec2 center,vanXZ; uniform vec3 headlamp,lantern; varying float brightness,warmth;
+    uniform vec2 center,vanXZ; uniform vec3 headlamp,lantern,porchSocket; varying float brightness,warmth;
     float cone(vec3 d,float yaw,float reach) {
       float dist=length(d);
       return smoothstep(.88,.985,dot(normalize(d+.0001),vec3(sin(yaw),-.06,cos(yaw))))*(1.-smoothstep(1.,reach,dist));
@@ -862,13 +978,13 @@ transparent: true, depthWrite: false, uniforms: {
       float h=mod(position.y-clock*(5.4+2.6*seed),8.8)+tip*(.13+.14*seed);
       vec3 p=vec3(position.x+center.x+.105*h,1.82+h,position.z+center.y-.16*h);
       float lamp=vanPower*cone(p-headlamp,vanYaw,13.)+lampPower*cone(p-lantern,lampYaw,8.);
-      lamp+=porch*(1.-smoothstep(.4,4.3,length(p-vec3(35.47,4.1,1.65))));
+      lamp+=porch*(1.-smoothstep(.4,4.3,length(p-porchSocket)));
       warmth=clamp(lamp,0.,1.);
       brightness=amount*(.09+.43*warmth)*(.50+.50*seed)*(.40+.60*tip)*smoothstep(0.,.17,h);
       vec2 v=p.xz-vanXZ;
       vec2 bay=vec2(-.97698*v.x-.21335*v.y,.21335*v.x-.97698*v.y);
       bool sheltered=(p.x>34.46 && p.x<41.36 && p.z> -4.79 && p.z<2.79 && p.y<5.0)
-        || (p.x>21.84 && p.x<25.02 && p.z> -3.07 && p.z<.99 && p.y<4.24)
+        || (p.x>21.74 && p.x<24.86 && p.z> -3.07 && p.z<.99 && p.y<4.98-.12*(p.z+1.04))
         || (p.x>25.67 && p.x<30.13 && p.z>5.65 && p.z<8.20 && p.y<4.12)
         || (abs(bay.x)<.85 && abs(bay.y)<2.12 && p.y<3.74);
       if(sheltered || p.x<19.) brightness=0.;
@@ -898,7 +1014,7 @@ side: THREE.DoubleSide, transparent: true, depthWrite: false,
     bank.rotation.y = yaw; bank.castShadow = bank.receiveShadow = false; bank.renderOrder = 2;
   }
   return {
-rain: rainMat.uniforms, dispose: () => skyLight.dispose(), update(x: number, z: number, dt: number, time: number, water: number, mist: number, dawn: number) {
+    sky, rain: rainMat.uniforms, dispose: () => skyLight.dispose(), update(x: number, z: number, dt: number, time: number, water: number, mist: number, dawn: number) {
       const u = rainMat.uniforms, center = u.center.value;
       center.set(damp(center.x, clamp(x, 27, 32), 2.3, dt), damp(center.y, clamp(z, -2.3, 2.3), 2.3, dt));
       u.clock.value = mistMat.uniforms.clock.value = time; u.amount.value = water; rain.visible = water > .001;
@@ -915,21 +1031,23 @@ function buildRidgeLights(root: THREE.Group) {
     lights.add(light);
     const lens = new THREE.MeshBasicMaterial({ color, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false });
     oval(lights, name + ' lens', .095, .061, .075, lens, offset, 0, 0);
-    return (power: number) => { light.intensity = power * 21; lens.opacity = power; };
+    return (power: number) => { light.intensity = power * 21; lens.opacity = Math.min(1, power); };
   }
   const red = beacon('Ridge red beacon', 0xf04739, -.34), blue = beacon('Ridge blue beacon', 0x537fff, .34);
   const sweep = new THREE.SpotLight(0xdae7ec, 0, 25, .30, .65, 2);
   sweep.name = 'Patrol headlights'; sweep.position.y = -.28; lights.add(sweep); root.add(sweep.target); lights.visible = false;
-  return (frame: Act5EndingFrame | null) => {
+  return (frame: Act5EndingFrame | null, dossierTime?: number) => {
     const pos = frame?.patrolPosition;
     lights.visible = !!pos && frame?.ending !== 'act5_hushed_disappearance';
     if (!lights.visible || !pos || !frame) { red(0); blue(0); sweep.intensity = 0; return; }
     lights.position.copy(pos);
     // The witness shot cues the siren by position alone; its beacons crest the ridge after Shen leaves.
     const crest = frame.ending === 'act5_dawn_witness' ? .57 * smoothstep(frame.seconds, 5.16, 5.64) : 0;
-    const phase = .5 + .5 * Math.cos(frame.seconds * tau * 1.12);
-    red(frame.patrolRed + crest * phase ** 3); blue(frame.patrolBlue + crest * (1 - phase) ** 3);
+    const phase = .5 + .5 * Math.cos((dossierTime ?? frame.seconds) * tau * 1.12);
+    const flash = dossierTime === undefined ? crest : 2.3;
+    red(frame.patrolRed + flash * phase ** 3); blue(frame.patrolBlue + flash * (1 - phase) ** 3);
     if (frame.patrolAim) sweep.target.position.copy(frame.patrolAim);
+    if (dossierTime !== undefined && frame.patrolAim) sweep.target.position.x += 1.35 * Math.sin((dossierTime-frame.seconds) * .86);
     sweep.intensity = frame.patrolHeadlights * 70;
   };
 }
@@ -992,7 +1110,7 @@ export function buildAct5World(scene: THREE.Scene): Act5World {
   const stock = yardStock();
   stock.sheet.side = THREE.DoubleSide;
   const puddles = buildYardFloor(root);
-  buildShaft(root, stock, solid);
+  const bell = buildShaft(root, stock, solid);
   buildPerimeter(root, stock, solid, register);
   const breaker = buildYardProps(root, stock, solid, register);
   const shack = buildGatehouse(root, stock, solid, register);
@@ -1001,11 +1119,41 @@ export function buildAct5World(scene: THREE.Scene): Act5World {
   root.add(driver);
   driver.visible = false;
   register(shen.actor, 'act5_shen_rain', 'intercom_shen', 'shaft_awning', '在雨棚下和沈岚说话');
+  register(bell, 'act5_shen_rain', 'intercom_shen', 'shaft_awning', '轻拉梯铃，招呼沈岚');
+  bell.name = 'Stairwell bell pull';
   installOutdoorPicking(picks.keys(), shack.shell);
   const shenPick = picks.get(shen.actor)!, stubPick = picks.get(shack.stub)!, phonePick = picks.get(shack.mobile)!;
-  shenPick.enabled = stubPick.enabled = phonePick.enabled = false;
+  const bellPick = picks.get(bell)!;
+  bellPick.enabled = shenPick.enabled = stubPick.enabled = phonePick.enabled = false;
   const wind = buildMountainRim(root, stock, solid);
   const weather = buildWeather(root), patrolLights = buildRidgeLights(root);
+  // Gameplay stops rendering when the dossier opens. Keep its actual final camera and
+  // light sources for the two dawn vistas, without replaying the ending or its cues.
+  let dossierFrame: Act5EndingFrame | null = null, dossierRequest = 0;
+  function stopDossier() {
+    dossierFrame = null;
+    if (dossierRequest) cancelAnimationFrame(dossierRequest);
+    dossierRequest = 0;
+  }
+  weather.sky.onAfterRender = (renderer, _, camera) => {
+    const frame = dossierFrame;
+    if (!frame || dossierRequest || renderer.getRenderTarget() || window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+    const host = renderer.domElement.parentElement;
+    const start = performance.now();
+    let last = start, screen: Element | null = null;
+    const redraw = (now: number) => {
+      screen ??= host?.querySelector('.ending-screen') ?? null;
+      if (!screen?.isConnected || !root.visible || dossierFrame !== frame) { stopDossier(); return; }
+      dossierRequest = requestAnimationFrame(redraw);
+      if (document.hidden || now - last < 1000 / 15) return;
+      const seconds = frame.seconds + (now - start) / 1000;
+      patrolLights(frame, seconds); puddles(seconds, frame.rain);
+      weather.update(camera.position.x, camera.position.z, (now-last)/1000, seconds, frame.rain, frame.mist, 1);
+      last = now;
+      renderer.render(scene, camera);
+    };
+    dossierRequest = requestAnimationFrame(redraw);
+  };
   const fadeDriver = opacityControl(driver), lampAxis = driver.getObjectByName('Searchlight aim')!;
   const searchlight = driver.getObjectByName('Industrial searchlight') as THREE.SpotLight;
   searchlight.position.set(0, 0, 0);
@@ -1015,7 +1163,7 @@ export function buildAct5World(scene: THREE.Scene): Act5World {
   rain.headlamp.value.copy(van.headlamp);
   const lastFeet = new THREE.Vector3(), feet = new THREE.Vector3();
   let tracking = false, waiting = false, departure = Infinity;
-  const path = new THREE.CatmullRomCurve3([new THREE.Vector3(...meeting), new THREE.Vector3(25.66, deck, -2.07),
+  const path = new THREE.CatmullRomCurve3([new THREE.Vector3(...meeting), new THREE.Vector3(26.18, deck, -2.02),
   new THREE.Vector3(28.83, deck, -2.48), new THREE.Vector3(...W.pine_shadow.position), new THREE.Vector3(30.09, deck, -6.35)]);
   const tangent = new THREE.Vector3(), location = new THREE.Vector3();
 
@@ -1076,6 +1224,7 @@ export function buildAct5World(scene: THREE.Scene): Act5World {
   function setVisible(visible: boolean) {
     if (root.disposed) return;
     if (!visible) {
+      stopDossier();
       tracking = waiting = false;
       departure = Infinity;
       cinematic = false;
@@ -1086,15 +1235,16 @@ export function buildAct5World(scene: THREE.Scene): Act5World {
   }
   function update(state: Act5State, player: ExpansionPoint, dt: number, nowSec: number) {
     if (!root.visible || root.disposed || (cinematic && state.ending !== 'none')) return;
+    if (dossierFrame) stopDossier();
     const step = Number.isFinite(dt) ? Math.max(0, dt) : 0, time = Number.isFinite(nowSec) ? nowSec : 0;
     const playing = state.route !== null && state.ending === 'none', wasCinematic = cinematic;
     cinematic = state.ending !== 'none';
     patrolLights(null);
     const lit = !state.yardBreakerOff;
     breaker.setPowered(lit, step);
+    shack.cabinet.setThirdDoorOpen(state.gateCabinetUnlocked, step);
     shack.light(lit, time);
     rain.porch.value = Number(lit);
-    shack.cabinet.setThirdDoorOpen(state.gateCabinetUnlocked, step);
     shack.stub.visible = state.gateCabinetUnlocked;
     shack.mobile.visible = shack.stub.visible && !state.evidence.includes('ITEM-PLAYER-PHONE');
     shack.receiver.rotation.z = state.gateLineConnected && !state.guCallSource ? .028 * Math.sin(time * 52) * Math.max(0, Math.cos(time * 2.1)) : 0;
@@ -1104,7 +1254,7 @@ export function buildAct5World(scene: THREE.Scene): Act5World {
     drawMeeting(meet, left, player, step);
     if (wasCinematic !== cinematic || shenPick.enabled !== meet ||
       stubPick.enabled !== shack.stub.visible || phonePick.enabled !== shack.mobile.visible) {
-      shenPick.enabled = meet;
+      bellPick.enabled = shenPick.enabled = meet;
       stubPick.enabled = shack.stub.visible;
       phonePick.enabled = shack.mobile.visible;
       syncPicks();
@@ -1112,7 +1262,7 @@ export function buildAct5World(scene: THREE.Scene): Act5World {
     const pose = getVanPatrolPose(state);
     drawVan(step, time, playing ? .87 : 0, pose.headlightYaw, 0);
     if (playing) {
-      feet.set(...pose.position);
+      van.patrolFeet(pose.position, feet);
       const speed = tracking && step > 0 ? feet.distanceTo(lastFeet) / step : 0;
       const yaw = tracking ? turnToward(driver.rotation.y, pose.beamYaw, step) : pose.beamYaw;
       drawDriver(feet, yaw, pose.beamYaw, Math.min(1, speed), state.vanPatrol.detection / 100, 1, step, time);
@@ -1128,6 +1278,8 @@ export function buildAct5World(scene: THREE.Scene): Act5World {
   }
   function applyEndingFrame(frame: Act5EndingFrame, dt: number, nowSec: number) {
     if (root.disposed) return;
+    if (dossierFrame) stopDossier();
+    if (frame.ending !== 'act5_hushed_disappearance' && frame.seconds >= ACT5_ENDING_DURATIONS[frame.ending]) dossierFrame = frame;
     const step = Number.isFinite(dt) ? Math.max(0, dt) : 0, time = Number.isFinite(nowSec) ? nowSec : frame.seconds;
     if (!cinematic) {
       cinematic = true;
@@ -1149,7 +1301,7 @@ export function buildAct5World(scene: THREE.Scene): Act5World {
       shen.head.rotation.y = 0;
       shen.pose(frame.shen.stride, frame.shen.opacity);
     } else shen.pose(0, 0);
-    patrolLights(frame);
+    patrolLights(frame, dossierFrame?.seconds);
     wind(time);
     puddles(time, frame.rain);
     const dawn = frame.ending === 'act5_hushed_disappearance' ? 0 : smoothstep(frame.exposure, .46, 1);

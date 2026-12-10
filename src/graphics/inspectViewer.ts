@@ -941,6 +941,7 @@ export function buildEvidenceModel(spec: Evidence): EvidenceModel {
 const beamAngle = .56, uvAngle = .34;
 const warmKey = new THREE.Color(0xffead0), uvKey = new THREE.Color(0x8760df);
 const coldRim = new THREE.Color(0xaacddd), uvRim = new THREE.Color(0x8b8bd7);
+const slate = new THREE.Color(0xb3c7dd), indigo = new THREE.Color(0x6466ab);
 const sky = new THREE.Color(0xc0ceca), uvSky = new THREE.Color(0x9985cb);
 
 function beamDust() {
@@ -1001,6 +1002,7 @@ export class InspectViewer {
   private readonly pivot = new THREE.Group();
   private readonly key = new THREE.SpotLight(0xffe6c5, 1, 0, beamAngle, .64, 2);
   private readonly rim = new THREE.DirectionalLight(0xaacddd, 1.05);
+  private readonly leftRim = new THREE.DirectionalLight(slate, .46);
   private readonly fill = new THREE.HemisphereLight(0xc0ceca, 0x484039, .70);
   private readonly backdrop = new THREE.Mesh(new THREE.PlaneGeometry(1, 1),
     new THREE.MeshStandardMaterial({ color: 0x1a2324, roughness: .96 }));
@@ -1060,9 +1062,11 @@ export class InspectViewer {
     disposeMeshResources(room);
 
     this.backdrop.receiveShadow = true;
-    this.scene.add(this.pivot, this.backdrop, this.key, this.key.target, this.rim, this.fill, this.dust);
+    this.scene.add(this.pivot, this.backdrop, this.key, this.key.target, this.rim, this.leftRim, this.fill, this.dust);
     this.camera.position.z = this.fit;
     this.rim.position.set(.7, .48, -.62);
+    this.leftRim.name = 'Slate studio backlight';
+    this.leftRim.position.set(-.88, .90, -.42);
     this.key.castShadow = true;
     this.key.shadow.mapSize.set(512, 512);
     this.key.shadow.autoUpdate = false;
@@ -1300,6 +1304,8 @@ export class InspectViewer {
     this.key.intensity = this.span ** 2 * lerp(8.0, 4.6, g);
     this.rim.color.copy(coldRim).lerp(uvRim, g);
     this.rim.intensity = lerp(1.18, .65, g);
+    this.leftRim.color.copy(slate).lerp(indigo, g);
+    this.leftRim.intensity = lerp(.46, .31, g);
     this.fill.color.copy(sky).lerp(uvSky, g);
     this.fill.intensity = lerp(.54, .40, g);
     this.scene.environmentIntensity = lerp(.32, .06, g);

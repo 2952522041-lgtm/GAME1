@@ -2,7 +2,8 @@ import * as THREE from 'three';
 import { EXPANSION_DOCUMENTS, EXPANSION_ITEMS, EXPANSION_ROOM_BOUNDS, EXPANSION_WAYPOINTS as W } from '../data/expansionData';
 import type { LoftState } from '../systems/loftEngine';
 import type { InteractableDef } from '../types';
-import { buildLoftMonitorRig } from './expansionAssets';
+import { buildLoftDeskFittings, buildLoftMonitorRig } from './expansionAssets';
+import { createExpansionFinish } from './expansionTextures';
 import { expansionGeometry } from './expansionProps';
 import { buildEvidenceModel, type ExpansionInspectId } from './inspectViewer';
 import { createSignageTexture, seededRandom } from './textures';
@@ -24,7 +25,7 @@ function plywoodSurface(wood: THREE.MeshStandardMaterial) {
   canvas.height = 256;
   const g = canvas.getContext('2d')!;
   const rng = seededRandom(80911);
-  g.fillStyle = '#a28c6c';
+  g.fillStyle = '#86745d';
   g.fillRect(0, 0, canvas.width, canvas.height);
   const knots = [[97, 82, 36], [338, 178, 52]];
   for (let row = -8; row < 265; row += .8 + rng()) {
@@ -47,11 +48,19 @@ function plywoodSurface(wood: THREE.MeshStandardMaterial) {
     g.strokeStyle = rng() < .5 ? '#e2d7b830' : '#352e261b';
     g.beginPath(); g.moveTo(x,y); g.lineTo(x+7+rng()**2*53,y+(rng()-.5)*9); g.stroke();
   }
+  for (let i = 0; i < 58; i++) {
+    g.save(); g.translate(rng()*512, rng()*256);
+    g.scale(16 + rng()**2*74, 6 + rng()*19);
+    const grime = g.createRadialGradient(0,0,0, 0,0,1);
+    grime.addColorStop(0, '#3b30274a'); grime.addColorStop(.58, '#4c403122'); grime.addColorStop(1, '#493b3000');
+    g.fillStyle = grime; g.fillRect(-1,-1,2,2); g.restore();
+  }
   const grain = new THREE.CanvasTexture(canvas);
   grain.colorSpace = THREE.SRGBColorSpace;
   grain.anisotropy = 8;
+  grain.wrapS = grain.wrapT = THREE.RepeatWrapping;
   material.map = grain;
-  material.color.setHex(0xffffff);
+  material.color.setHex(0xc9c4b9);
   material.roughness = 1;
   material.metalness = 0;
   return material;
@@ -75,6 +84,19 @@ export function buildLoftWorld(parent: THREE.Object3D, register: (o: THREE.Objec
   const zinc = new THREE.MeshStandardMaterial({ color: 0x969181, roughness: .69, metalness: .45 });
   const hitMaterial = new THREE.MeshBasicMaterial({ visible: false });
   const pickups = new Map<string, THREE.Group>();
+  const contacts: THREE.Matrix4[] = [];
+  function contact(x: number, z: number, width = .29, depth = .25) {
+    contacts.push(new THREE.Matrix4().makeScale(width, 1, depth).setPosition(x, .002, z));
+  }
+  // Lay grain in metres on the upper face; short offcuts keep the same grain size.
+  const cut = seededRandom(8014);
+  function plywood(name: string, w: number, h: number, d: number, x: number, y: number, z: number) {
+    const board = box(room, name, w, h, d, timber, x, y, z);
+    const { normal, position, uv } = board.geometry.attributes, u = cut(), v = cut();
+    for (let i = 0; i < uv.count; i++) if (normal.getY(i) > .99) {
+      uv.setXY(i, position.getX(i)/1.42 + u, position.getZ(i)/.72 + v);
+    }
+  }
   function footprint(id: string, x: number, z: number, w: number, d: number) {
     colliders.push({ id, minX: x-w/2, maxX: x+w/2, minZ: z-d/2, maxZ: z+d/2, active: true,
       minY: bounds.minY, maxY: bounds.maxY });
@@ -97,7 +119,7 @@ export function buildLoftWorld(parent: THREE.Object3D, register: (o: THREE.Objec
       const z = z0 + (i+.5)*pitch;
       for (let x=x0; x<x1-.001;) {
         const end = Math.min(x1, x + (i%2 && x===x0 ? 1.13 : 2.24));
-        box(room, 'Screwed plywood sheet', end-x-.004, .03, pitch-.004, timber, (x+end)/2, -.015, z);
+        plywood('Screwed plywood sheet', end-x-.004, .03, pitch-.004, (x+end)/2, -.015, z);
         for (const sx of [x+.036,end-.036]) for (const sz of [z-.44*pitch,z+.44*pitch])
           fasteners.push(new THREE.Matrix4().makeTranslation(sx, .0004, sz));
         x = end;
@@ -115,8 +137,8 @@ export function buildLoftWorld(parent: THREE.Object3D, register: (o: THREE.Objec
   footprint('Loft drop shaft', hx, hz, .94, .94);
   for (const dz of [-.50,.50]) {
     box(room, 'Hatch curb', 1.06, .085, .055, iron, hx, .037, hz+dz);
-    for (const dx of [-.49,.49]) rod(room, 'Railing stanchion', [hx+dx,0,hz+dz],[hx+dx,.72,hz+dz],.019,.019,iron);
-    for (const y of [.36,.72]) rod(room, 'Hatch guardrail',[hx-.49,y,hz+dz],[hx+.49,y,hz+dz],.019,.019,iron);
+    for (const dx of [-.49,.31]) rod(room, 'Railing stanchion', [hx+dx,0,hz+dz],[hx+dx,.72,hz+dz],.019,.019,iron);
+    for (const y of [.36,.72]) rod(room, 'Hatch guardrail',[hx-.49,y,hz+dz],[hx+.31,y,hz+dz],.019,.019,iron);
     footprint('Loft hatch railing', hx, hz+dz, 1.02, .04);
   }
   for (const dx of [-.50,.50]) box(room,'Iron hatch angle',.058,.032,1.05,iron,hx+dx,.003,hz);
@@ -124,7 +146,8 @@ export function buildLoftWorld(parent: THREE.Object3D, register: (o: THREE.Objec
   const flap = group(room, 'Hinged shaft cover', hx, .025, hz+.46);
   const openAngle = Math.PI/2;
   flap.rotation.x = openAngle;
-  box(flap,'Steel-faced hatch leaf',.90,.035,.90,iron,0,0,-.45);
+  const hatchSteel = createExpansionFinish('paint',0x494b40,.18);
+  box(flap,'Steel-faced hatch leaf',.90,.035,.90,hatchSteel,0,0,-.45);
   for (const x of [-.29,.29]) {
     box(flap,'Hatch stiffener',.038,.041,.77,zinc,x,-.032,-.45);
     rod(room,'Hinge pin',[hx+x-.054,.025,hz+.46],[hx+x+.054,.025,hz+.46],.022,.022,zinc);
@@ -162,13 +185,35 @@ export function buildLoftWorld(parent: THREE.Object3D, register: (o: THREE.Objec
   room.add(bounce);
 
   function bench(id: string, x: number, z: number, w: number, d: number, top: number) {
-    box(room,id,w,.05,d,timber,x,top-.025,z);
-    for (const dx of [-w/2+.05,w/2-.05]) for (const dz of [-d/2+.05,d/2-.05])
+    plywood(id,w,.05,d,x,top-.025,z);
+    for (const dx of [-w/2+.05,w/2-.05]) for (const dz of [-d/2+.05,d/2-.05]) {
       box(room,'Bolted bench leg',.043,top-.05,.043,iron,x+dx,(top-.05)/2,z+dz);
+      contact(x+dx,z+dz);
+    }
     footprint(id,x,z,w,d);
   }
   const [deskX,,deskZ] = W.loft_desk.position;
   bench('Surveillance writing desk',deskX,deskZ,1.68,.79,.83);
+  const fittings = buildLoftDeskFittings(); fittings.position.set(deskX,.83,deskZ); room.add(fittings);
+  const stool = group(room,'Folding canvas stool',deskX-.78,0,deskZ+.42);
+  stool.rotation.y = .29;
+  const canvasSeat = createExpansionFinish('cloth',0x747055);
+  const seat = new THREE.PlaneGeometry(.34,.32,12,8).rotateX(-Math.PI/2);
+  const fabric = seat.attributes.position;
+  for (let i=0; i<fabric.count; i++) {
+    fabric.setY(i,-.021*(1-(fabric.getX(i)/.17)**2) * (.9+.1*Math.cos(fabric.getZ(i)*54)));
+  }
+  seat.computeVertexNormals(); canvasSeat.side = THREE.DoubleSide;
+  expansionGeometry.mesh(stool,'Sagging canvas seat',seat,canvasSeat,0,.43,0);
+  for (const z of [-.15,.15]) {
+    for (const side of [-1,1]) {
+      rod(stool,'Folding stool brace',[side*.17,.015,z],[-side*.17,.43,z],.009,.009,iron);
+      box(stool,'Stool foot',.04,.025,.045,rubber,side*.17,.0125,z);
+    }
+    rod(stool,'Stool hinge rivet',[0,.222,z-.015],[0,.222,z+.015],.015,.015,zinc);
+  }
+  for (const x of [-.17,.17]) rod(stool,'Canvas seat rail',[x,.428,-.17],[x,.428,.17],.011,.011,iron);
+  footprint('Folding stool',stool.position.x,stool.position.z,.44,.42);
   rod(room,'Grease pencil',[deskX-.09,.838,deskZ-.11],[deskX+.04,.838,deskZ-.17],.006,.006,rubber,6);
   const sign = new THREE.Mesh(new THREE.PlaneGeometry(.83,.32),new THREE.MeshStandardMaterial({
     map:createSignageTexture('LOFT-08','北阁监看','NORTH RELAY','#b59d75'),roughness:.91 }));
@@ -225,8 +270,36 @@ export function buildLoftWorld(parent: THREE.Object3D, register: (o: THREE.Objec
 
   const [rigX,,rigZ]=W.pa_rig.position;
   const rig=buildLoftMonitorRig();
-  rig.rotation.y=Math.PI; rig.position.set(rigX,0,rigZ); room.add(rig);
-  footprint('North monitor rack and cot',rigX-.30,rigZ,2.02,.62);
+  rig.rotation.y=-2.04; rig.position.set(rigX+.24,0,rigZ+.07); room.add(rig);
+  const cot = rig.getObjectByName('Folded canvas camp cot')!;
+  room.add(cot); cot.position.set(bounds.maxX-.25,.032,1.02); cot.rotation.y=-Math.PI/2;
+  footprint('North monitor rack',rig.position.x,rig.position.z,1.12,1.40);
+  footprint('Folded camp cot',cot.position.x,cot.position.z,.27,.68);
+  const footPosition = new THREE.Vector3();
+  for (const [object, name] of [[rig,'Steel foot'],[cot,'Cot foot'],[stool,'Stool foot']] as const) {
+    for (const foot of object.getObjectsByProperty('name',name)) {
+      room.worldToLocal(foot.getWorldPosition(footPosition));
+      contact(footPosition.x,footPosition.z, .24, .21);
+    }
+  }
+  const aoCanvas = document.createElement('canvas'); aoCanvas.width = aoCanvas.height = 64;
+  const ink = aoCanvas.getContext('2d')!, shade = ink.createRadialGradient(32,32,0,32,32,31);
+  shade.addColorStop(0,'white'); shade.addColorStop(.20,'#d4d4d4'); shade.addColorStop(.54,'#525252'); shade.addColorStop(1,'black');
+  ink.fillStyle = shade; ink.fillRect(0,0,64,64);
+  const shadows = new THREE.InstancedMesh(new THREE.PlaneGeometry(1,1).rotateX(-Math.PI/2),
+    new THREE.MeshBasicMaterial({color:0x1b1712, alphaMap:new THREE.CanvasTexture(aoCanvas), transparent:true,
+      opacity:.73, depthWrite:false}), contacts.length);
+  shadows.name = 'Floor contact shadows'; contacts.forEach((m,i)=>shadows.setMatrixAt(i,m)); room.add(shadows);
+
+  const coaxStock = createExpansionFinish('rubber',0x292a27);
+  const coil: [number,number,number][] = [[rig.position.x+.16,.18,rig.position.z-.15],[10.98,.024,.13]];
+  for (let i=0; i<=70; i++) {
+    const angle = i*2*Math.PI/23;
+    coil.push([10.98+.25*Math.cos(angle)-i*.0016, .012+i*.00017, -.18+.18*Math.sin(angle)]);
+  }
+  coil.push([10.67,.016,-.45],[10.88,.014,-.77],[11.30,.014,-.96],[11.55,.035,-1.25]);
+  wire(room,'Coiled floor coax',coil,.009,coaxStock);
+  box(room,'Floor conduit gland',.078,.087,.15,iron,11.555,.045,-1.25,.012);
   const plug=rig.getObjectByName('Detachable coax plug')!;
   // Keep the original animated socket and lead as the physical target.
   const coax=target(plug,'loft_pa_rig','loft_fitting','拔下广播与监视器同轴线',0,0,-.023);
