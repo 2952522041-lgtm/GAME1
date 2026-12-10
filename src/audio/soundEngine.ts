@@ -1,7 +1,7 @@
 import type { Vector3 } from 'three';
 import type { BulkheadChoice, DialogueNode, HorrorEvent, HorrorState, PowerZoneId, RoomId, TapePlaybackMode, TapeSpec } from '../types';
 import type { EXPANSION_TAPES } from '../data/expansionData';
-import { ExpansionAudio, type ExpansionEnvironment, type ExpansionPosition, type ExpansionSurface } from './expansionAudio';
+import { ExpansionAudio, FootfallPattern, scheduleValue, type ExpansionEnvironment, type ExpansionPosition, type ExpansionSurface } from './expansionAudio';
 import { isPowerOverloaded } from '../systems/storyEngine';
 
 type PlayableTape = TapeSpec | typeof EXPANSION_TAPES['TAPE-ZHAO'];
@@ -37,10 +37,18 @@ const LAMPS: ReadonlyArray<readonly [PowerZoneId, Point, number]> = [
   ['ZONE_DORM_ARC', [15.2, 3.03, 5.4], 99.5], ['ZONE_DORM_ARC', [8.54, 3.03, -6.2], 101],
   ['ZONE_ISO', [13.25, 2.42, -8.5], 99.2], ['ZONE_EXIT_VALVE', [18.5, 2.72, 0.1], 100],
 ];
-const ROOM_SEND: Record<RoomId, number> = {
-  'CR-01': 0.34, 'COR-02': 0.57, 'PWR-03': 0.44, 'DOR-04': 0.25, 'ARC-05': 0.21,
-  'DUCT-07': 0.52, 'ISO-06': 0,
+const ROOMS: Record<RoomId, { send: number; dampingHz: number; lining: 'concrete' | 'damped' | 'metal' }> = {
+  'CR-01':   { send: 0.28, dampingHz: 2650, lining: 'concrete' },
+  'COR-02':  { send: 0.38, dampingHz: 3900, lining: 'concrete' },
+  'PWR-03':  { send: 0.47, dampingHz: 2350, lining: 'concrete' },
+  'DOR-04':  { send: 0.17, dampingHz: 1460, lining: 'damped' },
+  'ARC-05':  { send: 0.12, dampingHz: 980,  lining: 'damped' },
+  'DUCT-07': { send: 0.41, dampingHz: 2760, lining: 'metal' },
+  'ISO-06':  { send: 0.02, dampingHz: 620,  lining: 'damped' },
 };
+// The falling condensation in worldBuilder starts .32 s into each 2.18 s cycle.
+const DRIP_PERIOD = 2.18;
+const DRIP_IMPACT = 0.32 + Math.sqrt(2 * 2.40 / 9.81);
 const TAU = 2 * Math.PI;
 const DIESEL_COAST_SEC = 2.95;
 const MASTER_TRIM = 0.66;
@@ -71,86 +79,107 @@ function ramp(param: AudioParam, value: number, now: number, duration: number, e
   if (typeof param.cancelAndHoldAtTime === 'function') param.cancelAndHoldAtTime(now);
   else {
     const current = param.value;
-    param.cancelScheduledValues(now);
-    param.setValueAtTime(current, now);
+    param.cancelScheduledValues?.(now);
+    param.setValueAtTime?.(current, now);
   }
-  if (duration === 0) { param.setValueAtTime(value, now); return; }
-  if (exponential) param.exponentialRampToValueAtTime(value, now + duration);
-  else param.linearRampToValueAtTime(value, now + duration);
+  scheduleValue(param, value, now + duration, duration === 0 ? 'step' : exponential ? 'exp' : 'linear');
 }
 
-function gain(out: AudioNode, level: number) {
-  const node = out.context.createGain();
-  node.gain.value = level;
-  node.connect(out);
-  return node;
+function approach(param: AudioParam, value: number, now: number, seconds: number) {
+  if (param.setTargetAtTime) param.setTargetAtTime(value, now, seconds);
+  else ramp(param, value, now, seconds * 3);
 }
 
 function place(p: PannerNode, x: number, y: number, z: number) {
-  if (p.positionX) {
+  if (p.positionX && p.positionY && p.positionZ) {
     p.positionX.value = x; p.positionY.value = y; p.positionZ.value = z;
-  } else p.setPosition(x, y, z);
+  } else p.setPosition?.(x, y, z);
 }
 
-function pan(out: AudioNode, at: Point) {
-  const p = out.context.createPanner();
-  p.panningModel = 'HRTF';
-  p.distanceModel = 'inverse';
-  p.refDistance = 1.6;
-  p.rolloffFactor = 0.8;
-  place(p, ...at);
-  p.connect(out);
-  return p;
+/** Connections with the same lifetime, e.g. the room buses or a single boot contact. */
+class AudioGraph {
+  private readonly nodes: AudioNode[] = [];
+
+  own<T extends AudioNode>(node: T): T { this.nodes.push(node); return node; }
+
+  gain(out: AudioNode, level: number) {
+    const node = this.own(out.context.createGain());
+    node.gain.value = level;
+    node.connect(out);
+    return node;
+  }
+
+  pan(out: AudioNode, at: Point) {
+    const p = this.own(out.context.createPanner());
+    p.panningModel = 'HRTF';
+    p.distanceModel = 'inverse';
+    p.refDistance = 1.6;
+    p.rolloffFactor = 0.8;
+    place(p, ...at);
+    p.connect(out);
+    return p;
+  }
+
+  oscillator(out: AudioNode, hz: number, shape: OscillatorType = 'sine') {
+    const osc = this.own(out.context.createOscillator());
+    osc.type = shape;
+    osc.frequency.value = hz;
+    osc.connect(out);
+    return osc;
+  }
+
+  modulator(ctx: BaseAudioContext, target: AudioParam, hz: number, depth: number) {
+    const amount = this.own(ctx.createGain());
+    amount.gain.value = depth;
+    amount.connect(target);
+    return this.oscillator(amount, hz);
+  }
+
+  filter(out: AudioNode, type: BiquadFilterType, hz: number, q = 0.7) {
+    const filter = this.own(out.context.createBiquadFilter());
+    filter.type = type;
+    filter.frequency.value = Math.min(hz, out.context.sampleRate * 0.46);
+    if (filter.Q) filter.Q.value = q;
+    filter.connect(out);
+    return filter;
+  }
+
+  disconnect() {
+    for (const node of this.nodes) node.disconnect?.();
+    this.nodes.length = 0;
+  }
 }
 
-function oscillator(out: AudioNode, hz: number, shape: OscillatorType = 'sine') {
-  const osc = out.context.createOscillator();
-  osc.type = shape;
-  osc.frequency.value = hz;
-  osc.connect(out);
-  return osc;
-}
-
-function modulator(ctx: BaseAudioContext, target: AudioParam, hz: number, depth: number) {
-  const amount = ctx.createGain();
-  amount.gain.value = depth;
-  amount.connect(target);
-  const lfo = oscillator(amount, hz);
-  lfo.onended = () => { lfo.disconnect(); amount.disconnect(); };
-  return lfo;
-}
-
-function filterNode(out: AudioNode, type: BiquadFilterType, hz: number, q = 0.7) {
-  const filter = out.context.createBiquadFilter();
-  filter.type = type;
-  filter.frequency.value = hz;
-  filter.Q.value = q;
-  filter.connect(out);
-  return filter;
-}
-
-function masteringBus(masterGain: GainNode) {
-  const ctx = masterGain.context;
-  const compressor = ctx.createDynamicsCompressor();
-  compressor.threshold.value = -14;
-  compressor.knee.value = 18;
-  compressor.ratio.value = 4;
-  compressor.attack.value = 0.008;
-  compressor.release.value = 0.22;
-  compressor.connect(masterGain);
-  const warmHighShelf = filterNode(compressor, 'highshelf', 4200);
-  warmHighShelf.gain.value = -4.5;
-
-  // The summing bus is linear at ordinary levels. Round coincident impacts
-  // before the compressor's attack, leaving room for its automatic makeup gain.
-  const mixBus = ctx.createWaveShaper();
-  mixBus.curve = Float32Array.from({ length: 2049 }, (_, i) => {
-    const x = i / 1024 - 1, excess = Math.abs(x) - 0.32;
-    return excess <= 0 ? x : Math.sign(x) * (0.32 + 0.16 * Math.tanh(excess / 0.16));
-  });
-  mixBus.oversample = '2x';
-  mixBus.connect(warmHighShelf);
-  return mixBus;
+function masteringBus(ctx: AudioContext, graph: AudioGraph, master: GainNode): AudioNode {
+  let output: AudioNode = master;
+  const ceiling = ctx.createWaveShaper?.();
+  if (ceiling) {
+    graph.own(ceiling);
+    // After compressor makeup and before the fader. Unity slope through ordinary
+    // peaks, then a quadratic shoulder reaching +/-0.88 with zero slope at the edge.
+    ceiling.curve = Float32Array.from({ length: 2049 }, (_, i) => {
+      const x = i / 1024 - 1, excess = Math.max(0, Math.abs(x) - 0.76);
+      return x - Math.sign(x) * excess * excess / 0.48;
+    });
+    ceiling.oversample = 'none';
+    ceiling.connect(master);
+    output = ceiling;
+  }
+  const compressor = ctx.createDynamicsCompressor?.();
+  if (compressor) graph.own(compressor);
+  if (compressor?.connect) {
+    if (compressor.threshold) compressor.threshold.value = -12;
+    if (compressor.knee) compressor.knee.value = 10;
+    if (compressor.ratio) compressor.ratio.value = 5;
+    if (compressor.attack) compressor.attack.value = 0.005;
+    if (compressor.release) compressor.release.value = 0.19;
+    compressor.connect(output);
+    output = compressor;
+  }
+  if (!ctx.createBiquadFilter || !output.context) return output;
+  const shelf = graph.filter(output, 'highshelf', 4200);
+  if (shelf.gain) shelf.gain.value = -3;
+  return shelf;
 }
 
 function seamlessBed(ctx: BaseAudioContext, seconds: number, sample: (t: number) => number, coherent = false) {
@@ -236,6 +265,16 @@ function ductImpulse(ctx: BaseAudioContext) {
   return impulse;
 }
 
+function linedImpulse(ctx: BaseAudioContext, concrete: AudioBuffer) {
+  const length = Math.round(ctx.sampleRate * 0.28);
+  const impulse = ctx.createBuffer(2, length, ctx.sampleRate);
+  for (let ear = 0; ear < 2; ear++) {
+    const dry = concrete.getChannelData(ear), wet = impulse.getChannelData(ear);
+    for (let i = 0; i < length; i++) wet[i] = dry[i] * Math.exp(-30 * i / ctx.sampleRate);
+  }
+  return impulse;
+}
+
 function dieselBuffer(ctx: BaseAudioContext) {
   let exhaust = 0;
   return seamlessBed(ctx, 19.3, t => {
@@ -244,7 +283,8 @@ function dieselBuffer(ctx: BaseAudioContext) {
     const cycle = TAU * t / 19.3;
     const shaft = 536 * cycle + 0.57 * Math.sin(3 * cycle) + 0.19 * Math.sin(11 * cycle);
     exhaust += 0.16 * (between(-1, 1) - exhaust);
-    const pressure = 0.48 * Math.sin(shaft) + 0.28 * Math.sin(2 * shaft + 0.4);
+    const pressure = 0.45 * Math.sin(shaft) + 0.26 * Math.sin(2 * shaft + 0.4)
+      + 0.13 * Math.sin(4 * shaft) + 0.075 * Math.sin(6 * shaft + 0.2);
     return pressure * (0.88 + 0.10 * Math.sin(shaft / 4))
       + (0.22 + 0.16 * Math.cos(shaft)) * exhaust;
   }, true);
@@ -341,6 +381,7 @@ function recordTape(ctx: AudioContext, tape: PlayableTape) {
 }
 
 interface Transport {
+  graph: AudioGraph;
   buffer: AudioBuffer;
   backwards?: AudioBuffer;
   mode: TapePlaybackMode;
@@ -349,19 +390,22 @@ interface Transport {
   start: number;
   offset: number; // seconds from the head of the forward recording
   head: BiquadFilterNode;
-  speaker: PannerNode;
   motion: OscillatorNode[];
-  analyser: AnalyserNode;
+  analyser?: AnalyserNode;
 }
 
 interface RoomField {
   input: GainNode;
   ambience: GainNode;
+  ambienceFilter: BiquadFilterNode;
+  pressure: GainNode;
   bedLevel: GainNode;
   exterior: BiquadFilterNode;
   exteriorLevel: GainNode;
   concreteSend: GainNode;
+  dampedSend: GainNode;
   ductSend: GainNode;
+  damping: BiquadFilterNode;
   reflections: GainNode;
   reflectionDuck: GainNode;
   micFilter: BiquadFilterNode;
@@ -369,7 +413,11 @@ interface RoomField {
 }
 
 interface Emitter {
-  node: PannerNode;
+  graph: AudioGraph;
+  input: AudioNode;
+  at: Point;
+  occlusion?: BiquadFilterNode;
+  cutoff: number;
   key: string;
   voices: number;
 }
@@ -383,13 +431,13 @@ interface BodySounds {
 
 export class SoundEngine {
   private expansion?: ExpansionAudio;
-  private expansionBus?: GainNode;
+  private zone: ExpansionEnvironment['zone'] = 'none';
   private sceneMix: SceneMix = 'game';
   private chenPaLive = true;
-  private restoreCut = false;
   private ctx?: AudioContext;
   private masterGain?: GainNode;
-  private mixBus?: WaveShaperNode;
+  private mixBus?: AudioNode;
+  private readonly buses = new AudioGraph();
   private field?: RoomField;
   private room: RoomId = 'CR-01';
   private readonly location: Point = [0, 1.65, 2.2];
@@ -405,21 +453,23 @@ export class SoundEngine {
   private hideStyle?: 'locker' | 'bunk' | 'desk';
   private generator?: {
     motor: AudioBufferSourceNode; level: GainNode; wall: GainNode; muffle: BiquadFilterNode; emergencyHum: GainNode;
+    strain: GainNode; sump: GainNode;
   };
-  private strings?: { level: GainNode; roomReturn: GainNode };
+  private draft?: GainNode;
+  private strings?: GainNode;
   private stringTarget = 0;
   private blackout = false;
   private coastUntil = 0;
   private zones?: Record<PowerZoneId, boolean>;
   private stalkerPosition?: Point;
   private pumpScareTimestamp?: number;
-  private rearMouth?: { node: PannerNode; side: number; until: number };
+  private rearMouth?: { node: PannerNode; graph: AudioGraph; side: number; until: number };
   private alarmUntil = 0;
-  private dripIn = between(2.8, 11.5);
+  private lastDripCycle?: number;
   private microIn?: number;
   private lastMicroCueIdx = -1;
   private microBag: number[] = [];
-  private leftBoot = false;
+  private readonly boots = new FootfallPattern();
   private uv?: GainNode;
   private uvActive = false;
   private servo?: GainNode;
@@ -430,15 +480,15 @@ export class SoundEngine {
   private disposed = false;
   private ttsEnabled = false;
   private utterance?: SpeechSynthesisUtterance;
-  private intercomAt?: Point;
+  private intercom?: { channel: IntercomChannel; at: Point };
   private tape?: Transport;
   private rainBuffer?: AudioBuffer;
   private rain?: {
     level: GainNode;
-    layers: { source: AudioBufferSourceNode; band: BiquadFilterNode; panner: PannerNode }[];
+    layers: AudioBufferSourceNode[];
     nextTap: number;
   };
-  private readonly voices = new Map<AudioScheduledSourceNode, GainNode>();
+  private readonly sources = new Map<AudioScheduledSourceNode, { release: () => void; envelope?: GainNode }>();
   private readonly beds: (OscillatorNode | AudioBufferSourceNode)[] = [];
   private readonly ballasts: { zone: PowerZoneId; level: GainNode; powered: boolean }[] = [];
   private readonly emitters = new Map<string, Emitter>();
@@ -450,46 +500,44 @@ export class SoundEngine {
       const Audio = globalThis.AudioContext ?? (globalThis as typeof globalThis & { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
       if (!Audio) return;
       const ctx = this.ctx = new Audio();
-      this.masterGain = gain(ctx.destination, this.muted ? 0 : this.volume * MASTER_TRIM);
-      this.mixBus = masteringBus(this.masterGain);
-      this.expansionBus = gain(this.mixBus, 1);
-      this.expansion = new ExpansionAudio(ctx, this.expansionBus);
-      this.noise = airBuffer(ctx, 23.1);
-      const concrete = bunkerImpulse(ctx);
-      this.field = this.buildField(this.mixBus, concrete);
-      this.buildBeds(this.field.bedLevel);
-      this.buildStrings(this.field, concrete);
-      const now = ctx.currentTime;
-      for (const source of this.beds) {
-        if ('buffer' in source && source.buffer) source.start(now, between(0, source.buffer.duration));
-        else source.start(now);
+      const master = this.masterGain = this.buses.own(ctx.createGain());
+      master.gain.value = this.muted ? 0 : this.volume * MASTER_TRIM;
+      this.mixBus = masteringBus(ctx, this.buses, master);
+      master.connect(ctx.destination);
+      if (this.mixBus.context && [ctx.createBuffer, ctx.createBufferSource, ctx.createOscillator, ctx.createBiquadFilter, ctx.createPanner]
+        .every(factory => typeof factory === 'function')) {
+        this.expansion = new ExpansionAudio(ctx, this.mixBus);
+        this.expansion.setPaSabotaged(!this.chenPaLive);
+        this.noise = airBuffer(ctx, 23.1);
+        this.field = this.buildField(this.mixBus);
+        this.buildBeds(this.field.bedLevel);
+        this.buildStrings(this.field);
+        const now = ctx.currentTime;
+        for (const source of this.beds) {
+          if ('buffer' in source && source.buffer) source.start(now, between(0, source.buffer.duration));
+          else source.start(now);
+        }
+        ramp(this.field.bedLevel.gain, this.sceneMix === 'game' ? 1 : 0, now, 0.75);
+        this.applyRoom(0);
+        this.applyListener();
+        this.updateBallasts();
       }
-      ramp(this.field.bedLevel.gain, this.sceneMix === 'game' ? 1 : 0, now, 0.75);
-      this.applyRoom(0);
-      this.applyListener();
-      this.updateBallasts();
     }
-    if (this.ctx.state !== 'running') await this.ctx.resume();
-    this.applyRestoredCut();
+    if (this.ctx.state === 'suspended' || this.ctx.state === 'interrupted') await this.ctx.resume?.();
   }
 
   restoreLoftAudio(sabotaged: boolean): void {
     this.expansion?.stopAll();
     this.chenPaLive = !sabotaged;
-    this.restoreCut = sabotaged;
-    this.applyRestoredCut();
+    this.expansion?.setPaSabotaged(sabotaged);
   }
-  private applyRestoredCut(): void {
-    if (!this.restoreCut || !this.isUnlocked() || !this.expansionBus) return;
-    this.restoreCut = false;
-    // Restore the rig's latched monitor mute without replaying the rip on Continue.
-    const now = this.ctx!.currentTime, level = this.expansionBus.gain;
-    level.cancelScheduledValues(now);
-    level.setValueAtTime(0, now);
-    this.expansion?.playPaCoaxRip();
-    level.setValueAtTime(1, now + .22);
+  updateEnvironment(environment: ExpansionEnvironment): void {
+    if (environment.zone !== this.zone) {
+      this.zone = environment.zone;
+      this.applyRoom(0.19);
+    }
+    this.expansion?.updateEnvironment(environment);
   }
-  updateEnvironment(environment: ExpansionEnvironment): void { this.expansion?.updateEnvironment(environment); }
   playSurfaceFootstep(surface: ExpansionSurface, crouching: boolean): void { this.expansion?.playSurfaceFootstep(surface,crouching); }
   playDriverFootstep(at: ExpansionPosition): void { this.expansion?.playDriverFootstep(at); }
   playVanHornSignal(): void { this.expansion?.playVanHornSignal(); }
@@ -505,7 +553,6 @@ export class SoundEngine {
   playPaCoaxRip(): void {
     this.chenPaLive = false;
     this.stopSpeech();
-    this.restoreCut = !this.isUnlocked();
     this.expansion?.playPaCoaxRip();
   }
   isUnlocked(): boolean { return this.ctx?.state === 'running'; }
@@ -516,36 +563,46 @@ export class SoundEngine {
   setMuted(muted: boolean): void { this.muted = muted; this.applyVolume(); }
 
   private applyVolume() {
-    if (this.masterGain) ramp(this.masterGain.gain, this.muted ? 0 : this.volume * MASTER_TRIM,
-      this.masterGain.context.currentTime, 0.025);
+    if (this.masterGain) approach(this.masterGain.gain, this.muted ? 0 : this.volume * MASTER_TRIM,
+      this.ctx!.currentTime ?? 0, 0.012);
     if (this.muted || this.volume === 0) this.stopSpeech();
   }
 
-  private buildField(mixBus: AudioNode, concrete: AudioBuffer): RoomField {
-    const ctx = mixBus.context;
-    const micLevel = gain(mixBus, 1);
-    const micFilter = filterNode(micLevel, 'lowpass', Math.min(18000, ctx.sampleRate * 0.46));
-    const input = gain(micFilter, 1);
-    const ambience = gain(input, 0);
-    const exteriorLevel = gain(input, 1);
-    const exterior = filterNode(exteriorLevel, 'lowpass', Math.min(18000, ctx.sampleRate * 0.46));
-    const reflectionDuck = gain(micFilter, 1);
-    const reflections = gain(reflectionDuck, 0);
-    const send = (impulse: AudioBuffer) => {
-      const convolver = ctx.createConvolver();
-      convolver.normalize = false;
-      convolver.buffer = impulse;
-      convolver.connect(reflections);
-      const level = gain(convolver, 0);
-      input.connect(level);
+  private buildField(mixBus: AudioNode): RoomField {
+    const ctx = mixBus.context, graph = this.buses;
+    const micLevel = graph.gain(mixBus, 1);
+    const micFilter = graph.filter(micLevel, 'lowpass', 18000);
+    const input = graph.gain(micFilter, 1);
+    const ambienceFilter = graph.filter(input, 'lowpass', this.holdingBreath ? 1050 : 18000);
+    const ambience = graph.gain(ambienceFilter, 0);
+    const pressure = graph.gain(ambienceFilter, 0);
+    const exteriorLevel = graph.gain(input, 1);
+    const exterior = graph.filter(exteriorLevel, 'lowpass', 18000);
+    const reflectionDuck = graph.gain(micFilter, 1);
+    const damping = graph.filter(reflectionDuck, 'lowpass', 2650);
+    const reflections = graph.gain(damping, 1);
+    const send = (impulse?: AudioBuffer) => {
+      const level = graph.own(ctx.createGain());
+      level.gain.value = 0;
+      const convolver = impulse && ctx.createConvolver?.();
+      if (convolver) {
+        graph.own(convolver);
+        convolver.normalize = false;
+        convolver.buffer = impulse;
+        convolver.connect(reflections);
+        level.connect(convolver);
+        input.connect(level);
+      }
       return level;
     };
-    return { input, ambience, bedLevel: gain(ambience, 0), exterior, exteriorLevel, concreteSend: send(concrete),
-      ductSend: send(ductImpulse(ctx)), reflections, reflectionDuck, micFilter, micLevel };
+    const concrete = typeof ctx.createConvolver === 'function' ? bunkerImpulse(ctx) : undefined;
+    return { input, ambience, ambienceFilter, pressure, bedLevel: graph.gain(ambience, 0), exterior, exteriorLevel,
+      concreteSend: send(concrete), dampedSend: send(concrete && linedImpulse(ctx, concrete)),
+      ductSend: send(concrete && ductImpulse(ctx)), damping, reflections, reflectionDuck, micFilter, micLevel };
   }
 
   private loop(buffer: AudioBuffer, output: AudioNode) {
-    const source = output.context.createBufferSource();
+    const source = this.buses.own(output.context.createBufferSource());
     source.buffer = buffer;
     source.loop = true;
     source.connect(output);
@@ -554,92 +611,114 @@ export class SoundEngine {
   }
 
   private buildBeds(out: GainNode) {
-    const ctx = out.context;
-    const air = filterNode(gain(out, 0.047), 'lowpass', 133);
+    const ctx = out.context, graph = this.buses;
+    const air = graph.filter(graph.gain(out, 0.047), 'lowpass', 133);
     this.loop(airBuffer(ctx, 13.7), air);
-    const ductAir = filterNode(gain(pan(out, PIPE), 0.053), 'lowpass', 94);
+    const ductAir = graph.filter(graph.gain(graph.pan(out, PIPE), 0.053), 'lowpass', 94);
     const turbulence = this.loop(this.noise!, ductAir);
-    this.beds.push(modulator(ctx, air.frequency, 0.037, 24), modulator(ctx, ductAir.frequency, 0.019, 16));
+    this.draft = graph.gain(graph.pan(out, VIEWPORT), 0);
+    const grille = graph.filter(this.draft, 'bandpass', 510, 1.3);
+    turbulence.connect(grille);
+    this.beds.push(graph.modulator(ctx, air.frequency, 0.037, 24), graph.modulator(ctx, grille.frequency, 0.11, 72));
+    this.beds.push(graph.oscillator(this.field!.pressure, 38), graph.oscillator(graph.gain(this.field!.pressure, 0.16), 76.2));
 
-    const wall = gain(pan(out, DIESEL), 0);
-    const level = gain(wall, this.blackout ? 0 : 0.31);
-    const muffle = filterNode(level, 'lowpass', 128);
+    const wall = graph.gain(graph.pan(out, DIESEL), 0);
+    const level = graph.gain(wall, this.blackout ? 0 : 0.31);
+    const muffle = graph.filter(level, 'lowpass', 128);
     const motor = this.loop(dieselBuffer(ctx), muffle);
-    this.beds.push(modulator(ctx, muffle.frequency, 0.027, 19));
-    motor.playbackRate.value = this.blackout ? 0.14 : 1;
-    const emergencyHum = gain(pan(out, PA['COR-02']), this.blackout ? 0.024 : 0);
-    this.generator = { motor, level, wall, muffle, emergencyHum };
-    this.beds.push(oscillator(emergencyHum, 48), oscillator(gain(emergencyHum, 0.21), 96));
+    const strain = graph.own(ctx.createGain());
+    strain.gain.value = this.overloaded ? 0.043 : 0;
+    if (motor.playbackRate) {
+      strain.connect(motor.playbackRate);
+      this.beds.push(graph.oscillator(strain, 5.3, 'triangle'));
+      motor.playbackRate.value = this.blackout ? 0.14 : this.overloaded ? 1.12 : 1;
+    }
+    this.beds.push(graph.modulator(ctx, muffle.frequency, 0.027, 19));
+    const sump = graph.gain(graph.pan(out, SUMP), 0);
+    if (ctx.createDelay) {
+      const returnPath = graph.own(ctx.createDelay(0.1));
+      returnPath.delayTime.value = 0.068;
+      level.connect(returnPath);
+      returnPath.connect(graph.filter(sump, 'lowpass', 540, 0.85));
+    }
+    const emergencyHum = graph.gain(graph.pan(out, PA['COR-02']), this.blackout ? 0.024 : 0);
+    this.generator = { motor, level, wall, muffle, emergencyHum, strain, sump };
+    this.beds.push(graph.oscillator(emergencyHum, 48), graph.oscillator(graph.gain(emergencyHum, 0.21), 96));
 
     for (const [zone, at, hz] of LAMPS) {
-      const level = gain(pan(out, at), 0);
+      const level = graph.gain(graph.pan(out, at), 0);
       this.ballasts.push({ zone, level, powered: false });
-      this.beds.push(oscillator(level, hz), oscillator(gain(level, 0.11), hz * 2.02));
-      turbulence.connect(filterNode(gain(level, 0.48), 'bandpass', 680, 1.1));
+      this.beds.push(graph.oscillator(level, hz), graph.oscillator(graph.gain(level, 0.22), hz / 2));
+      turbulence.connect(graph.filter(graph.gain(level, 0.48), 'bandpass', 680, 1.1));
     }
 
-    const bodyLevel = gain(this.mixBus!, 1);
-    const heartLevel = gain(bodyLevel, 0);
-    this.body = { level: bodyLevel, breathLevel: gain(bodyLevel, 1), heartLevel, heart: filterNode(heartLevel, 'lowpass', 98, 0.55) };
-    this.uv = gain(this.field!.input, this.uvActive ? 0.009 : 0);
-    this.beds.push(oscillator(this.uv, 910, 'triangle'));
-    this.servo = gain(pan(out, MONITOR), 0);
-    this.overloadHum = gain(pan(out, PANEL), 0);
-    this.beds.push(oscillator(this.servo, 149, 'triangle'), oscillator(gain(this.servo, .18), 307),
-      oscillator(this.overloadHum, 100, 'triangle'), oscillator(gain(this.overloadHum, .34), 103));
+    const bodyLevel = graph.gain(this.mixBus!, 1);
+    const heartLevel = graph.gain(bodyLevel, 0);
+    this.body = { level: bodyLevel, breathLevel: graph.gain(bodyLevel, this.holdingBreath ? 0 : 1),
+      heartLevel, heart: graph.filter(heartLevel, 'lowpass', this.holdingBreath ? 63 : 98, 0.55) };
+    this.uv = graph.gain(this.field!.input, this.uvActive ? 0.009 : 0);
+    this.beds.push(graph.oscillator(this.uv, 910, 'triangle'));
+    this.servo = graph.gain(graph.pan(out, MONITOR), 0);
+    this.overloadHum = graph.gain(graph.pan(out, PANEL), this.overloaded ? 0.064 : 0);
+    this.beds.push(graph.oscillator(this.servo, 149, 'triangle'), graph.oscillator(graph.gain(this.servo, .18), 307),
+      graph.oscillator(this.overloadHum, 100, 'triangle'), graph.oscillator(graph.gain(this.overloadHum, .34), 103));
   }
 
-  private buildStrings(field: RoomField, concrete: AudioBuffer) {
-    const ctx = field.input.context;
-    const level = gain(field.micFilter, 0);
-    const roomReturn = gain(field.micFilter, 0);
-    const verb = ctx.createConvolver();
-    verb.normalize = false;
-    verb.buffer = concrete;
-    level.connect(verb);
-    verb.connect(roomReturn);
-    this.strings = { level, roomReturn };
-
-    const bridge = filterNode(level, 'lowpass', 240, 0.55);
-    const chorus = ctx.createDelay(0.04);
-    chorus.delayTime.value = 0.016;
-    bridge.connect(chorus);
-    chorus.connect(gain(level, 0.21));
-    this.beds.push(modulator(ctx, chorus.delayTime, 0.17, 0.0024));
+  private buildStrings(field: RoomField) {
+    const ctx = field.input.context, graph = this.buses;
+    const level = this.strings = graph.gain(field.ambience, 0);
+    const bridge = graph.filter(level, 'lowpass', 240, 0.55);
+    if (ctx.createDelay) {
+      const chorus = graph.own(ctx.createDelay(0.04));
+      chorus.delayTime.value = 0.016;
+      bridge.connect(chorus);
+      chorus.connect(graph.gain(level, 0.21));
+      this.beds.push(graph.modulator(ctx, chorus.delayTime, 0.17, 0.0024));
+    }
     for (const [hz, bowRate, detune] of [[36.71, 0.083, -5], [73.42, 0.117, 7]]) {
-      const bow = gain(bridge, 0.35);
-      const string = oscillator(bow, hz, 'sawtooth');
-      const body = oscillator(gain(bow, 0.78), hz, 'triangle');
-      body.detune.value = detune;
-      this.beds.push(string, body, modulator(ctx, bow.gain, bowRate, 0.14),
-        modulator(ctx, string.detune, bowRate * 1.63, 3.4));
+      const bow = graph.gain(bridge, 0.35);
+      const string = graph.oscillator(bow, hz, 'sawtooth');
+      const body = graph.oscillator(graph.gain(bow, 0.78), hz, 'triangle');
+      this.beds.push(string, body, graph.modulator(ctx, bow.gain, bowRate, 0.14));
+      if (body.detune) body.detune.value = detune;
+      if (string.detune) this.beds.push(graph.modulator(ctx, string.detune, bowRate * 1.63, 3.4));
     }
   }
 
   private applyRoom(seconds: number) {
     const field = this.field;
     if (!field) return;
-    const now = field.input.context.currentTime;
-    const iso = this.room === 'ISO-06', duct = this.room === 'DUCT-07';
-    const wet = this.sceneMix === 'courtyard' ? 0 : ROOM_SEND[this.room];
-    // Closing the return cuts even a slam already ringing when the player crosses the seal.
-    ramp(field.reflections.gain, iso ? 0 : 1, now, iso ? 0 : seconds);
-    ramp(field.concreteSend.gain, duct ? 0 : wet, now, iso ? 0 : seconds);
-    ramp(field.ductSend.gain, duct ? wet : 0, now, iso ? 0 : seconds);
-    ramp(field.ambience.gain, iso ? 0 : 1, now, iso ? 0 : seconds);
-    // Only a little structure-borne bass makes it through the isolation door.
+    const ctx = field.input.context, now = ctx.currentTime;
+    const loft = this.zone === 'loft';
+    const outside = this.zone === 'courtyard' || this.zone === 'guardhouse' || this.sceneMix === 'courtyard';
+    const iso = !loft && !outside && this.room === 'ISO-06';
+    const room = ROOMS[this.room];
+    const wet = outside ? 0 : loft ? 0.035 : room.send;
+    const lining = loft ? 'damped' : room.lining;
+    const fade = iso ? Math.min(seconds, 0.035) : seconds;
+    // Quench concrete already ringing on the other side of the isolation seal.
+    ramp(field.reflections.gain, iso ? 0.22 : 1, now, fade);
+    ramp(field.concreteSend.gain, lining === 'concrete' ? wet : 0, now, fade);
+    ramp(field.dampedSend.gain, lining === 'damped' ? wet : 0, now, fade);
+    ramp(field.ductSend.gain, lining === 'metal' ? wet : 0, now, fade);
+    ramp(field.damping.frequency, loft ? 840 : room.dampingHz, now, fade);
+    ramp(field.ambience.gain, iso || outside ? 0 : loft ? 0.035 : 1, now, fade);
+    ramp(field.pressure.gain, iso && this.sceneMix === 'game' ? 0.012 : 0, now, seconds);
     ramp(field.exteriorLevel.gain, iso ? 0.045 : 1, now, seconds);
-    ramp(field.exterior.frequency, iso ? 330 : Math.min(18000, field.input.context.sampleRate * 0.46), now, seconds);
-    ramp(this.body!.level.gain, this.sceneMix === 'game' ? (iso ? 1.32 : 1) : 0, now, seconds);
-    if (this.strings) ramp(this.strings.roomReturn.gain, this.stringTarget > 0 ? wet : 0, now, iso ? 0 : seconds);
+    ramp(field.exterior.frequency, iso ? 330 : Math.min(18000, ctx.sampleRate * 0.46), now, seconds);
+    ramp(this.body!.level.gain, this.sceneMix === 'game' ? (iso ? 1.25 : 1) : 0, now, seconds);
+    if (this.draft) ramp(this.draft.gain, this.room === 'DUCT-07' ? 0.066 : 0, now, seconds);
     if (this.generator) {
       const near = this.room === 'PWR-03', hall = this.room === 'COR-02';
       ramp(this.generator.wall.gain, near ? 1 : hall ? 0.43 : 0.12, now, seconds);
-      ramp(this.generator.muffle.frequency, near ? 240 : hall ? 139 : 84, now, seconds);
+      ramp(this.generator.muffle.frequency, near ? 320 : hall ? 139 : 84, now, seconds);
+      ramp(this.generator.sump.gain, near ? 0.23 : 0, now, seconds);
     }
   }
 
   updateListener(pos: Vector3, forward: Vector3, up?: Vector3): void {
+    if (![pos.x, pos.y, pos.z, forward.x, forward.y, forward.z, up?.x ?? 0, up?.y ?? 1, up?.z ?? 0]
+      .every(n => Number.isFinite(Math.fround(n)))) return;
     this.location[0] = pos.x; this.location[1] = pos.y; this.location[2] = pos.z;
     this.facing[0] = forward.x; this.facing[1] = forward.y; this.facing[2] = forward.z;
     this.up[0] = up?.x ?? 0; this.up[1] = up?.y ?? 1; this.up[2] = up?.z ?? 0;
@@ -650,15 +729,22 @@ export class SoundEngine {
     }
     this.expansion?.setListenerPose(this.location, this.facing);
     this.applyListener();
+    for (const emitter of this.emitters.values()) {
+      if (!emitter.occlusion) continue;
+      const cutoff = this.threatCutoff(emitter.at);
+      if (cutoff === emitter.cutoff) continue;
+      emitter.cutoff = cutoff;
+      approach(emitter.occlusion.frequency, cutoff, emitter.input.context.currentTime, 0.055);
+    }
   }
 
   private applyListener() {
     const listener = this.ctx?.listener;
     if (!listener) return;
     this.placeRearMouth(...this.location);
-    if (!listener.positionX) {
-      listener.setPosition(...this.location);
-      listener.setOrientation(...this.facing, ...this.up);
+    if (!listener.positionX || !listener.forwardX || !listener.upX) {
+      listener.setPosition?.(...this.location);
+      listener.setOrientation?.(...this.facing, ...this.up);
       return;
     }
     [listener.positionX.value, listener.positionY.value, listener.positionZ.value] = this.location;
@@ -670,7 +756,7 @@ export class SoundEngine {
     const mouth = this.rearMouth;
     if (!mouth) return;
     if (mouth.node.context.currentTime >= mouth.until) {
-      mouth.node.disconnect();
+      mouth.graph.disconnect();
       this.rearMouth = undefined;
       return;
     }
@@ -718,12 +804,7 @@ export class SoundEngine {
     const target = tense ? 0.035 + 0.048 * clamp((horror.dread - 45) / 55, 0, 1)
       + (horror.stalker?.active ? 0.031 : 0) + (horror.escapeAlarmActive ? 0.023 : 0) : 0;
     if (target === this.stringTarget || (target > 0 && this.stringTarget > 0 && Math.abs(target - this.stringTarget) < 0.003)) return;
-    const now = strings.level.context.currentTime;
-    if ((target > 0) !== (this.stringTarget > 0)) {
-      // Close the strings' own return too, including the tail of the last bow.
-      ramp(strings.roomReturn.gain, tense ? ROOM_SEND[this.room] : 0, now, tense ? 0.35 : 0.025);
-    }
-    ramp(strings.level.gain, target, now, tense ? 2.8 : 0.025);
+    ramp(strings.gain, target, strings.context.currentTime, tense ? 2.8 : 0.025);
     this.stringTarget = target;
   }
 
@@ -738,10 +819,10 @@ export class SoundEngine {
       ramp(level, powered ? 0.013 : 0, now, 0.012);
       if (powered) {
         const strike = now + 0.055 + Math.random() * 0.05;
-        level.linearRampToValueAtTime(0.002, strike);
-        level.linearRampToValueAtTime(0.017, strike + 0.026);
-        level.linearRampToValueAtTime(0.003, strike + 0.073);
-        level.linearRampToValueAtTime(0.0045, strike + 0.19);
+        scheduleValue(level, 0.002, strike, 'linear');
+        scheduleValue(level, 0.017, strike + 0.026, 'linear');
+        scheduleValue(level, 0.003, strike + 0.073, 'linear');
+        scheduleValue(level, 0.0045, strike + 0.19, 'linear');
       }
     }
   }
@@ -753,7 +834,10 @@ export class SoundEngine {
     const { motor, level, emergencyHum } = this.generator;
     const now = level.context.currentTime;
     // Pitch and firing cadence fall together as the flywheel loses momentum.
-    ramp(motor.playbackRate, active ? 0.14 : 1, now, active ? 2.65 : 1.05, true);
+    if (motor.playbackRate) {
+      const runningRate = this.zones && isPowerOverloaded(this.zones) ? 1.12 : 1;
+      ramp(motor.playbackRate, active ? 0.14 : runningRate, now, active ? 2.65 : 1.05, true);
+    }
     ramp(level.gain, active ? 0 : 0.31, now, active ? DIESEL_COAST_SEC : 0.72);
     ramp(emergencyHum.gain, active ? 0.024 : 0, now, active ? 0.10 : 0.22);
     this.tone(126, 0.21, 0.47, { at: DIESEL, endHz: 53, delay: 0.045 });
@@ -768,25 +852,31 @@ export class SoundEngine {
     this.setBlackout(horror.blackoutActive || (this.ctx?.currentTime ?? 0) < this.coastUntil);
     this.updateBallasts();
     const overload = !this.blackout && isPowerOverloaded(zones);
-    if (this.overloadHum && overload !== this.overloaded) {
+    if (overload !== this.overloaded) {
       this.overloaded = overload;
-      ramp(this.overloadHum.gain, overload ? .091 : 0, this.overloadHum.context.currentTime, .12);
+      if (this.generator && this.overloadHum) {
+        const now = this.overloadHum.context.currentTime;
+        ramp(this.overloadHum.gain, overload ? 0.064 : 0, now, 0.12);
+        ramp(this.generator.strain.gain, overload ? 0.043 : 0, now, 0.24);
+        const rate = this.generator.motor.playbackRate;
+        if (!this.blackout && rate) ramp(rate, overload ? 1.12 : 1, now, 0.56, true);
+        if (overload) this.burst(183, 0.19, 0.28, { at: DIESEL, q: 1.5, endHz: 93, attack: 0.018 });
+      }
     }
-    if (!this.isUnlocked()) return;
+    if (!this.field || !this.isUnlocked()) return;
     this.updateBody(horror);
     const tense = horror.stalker?.active === true || horror.dread > 45 || horror.escapeAlarmActive === true;
     this.updateStrings(horror, tense);
     const elapsed = Number.isFinite(dt) ? Math.max(0, dt) : 0;
+    if (this.zone !== 'none' || this.sceneMix !== 'game') return;
     if (this.room === 'COR-02') {
-      this.dripIn -= elapsed;
-      if (this.dripIn <= 0) {
-        this.waterDrop(0, 1);
-        if (Math.random() < 0.18) {
-          const gap = between(0.12, 0.29);
-          this.waterDrop(gap, between(0.48, 0.76));
-          this.dripIn = gap + between(8.7, 11.5);
-        } else this.dripIn = between(2.8, 11.5);
-      }
+      // The document timeline is the requestAnimationFrame clock driving the visible ripple.
+      const frameTime = globalThis.document?.timeline?.currentTime;
+      const time = (typeof frameTime === 'number' ? frameTime : performance.now()) / 1000;
+      const cycle = Math.floor((time - DRIP_IMPACT) / DRIP_PERIOD);
+      const age = time - (cycle * DRIP_PERIOD + DRIP_IMPACT);
+      if (this.lastDripCycle !== cycle && age < Math.min(0.12, elapsed + 0.016)) this.waterDrop(0, 1);
+      this.lastDripCycle = cycle;
     }
     const roomScare = (horror.pumpBlackoutSec ?? 0) > 0 || (horror.dormRattleSec ?? 0) > 0 || (horror.corridorLanternSec ?? 0) > 0;
     if (tense || this.blackout || roomScare || this.ctx!.currentTime < this.alarmUntil || this.room === 'ISO-06') {
@@ -801,8 +891,8 @@ export class SoundEngine {
   }
 
   private waterDrop(delay: number, weight: number) {
-    const at = scatter(PUDDLE, 0.26);
-    const top = between(985, 1450), bubble = between(Math.max(780, top * 0.74), top * 0.91);
+    const at = PUDDLE;
+    const top = between(1160, 1560), bubble = between(top * 0.71, top * 0.86);
     const opts = { at, ambient: true, delay };
     this.tone(bubble, between(0.047, 0.094), weight * between(0.063, 0.12), { ...opts, endHz: top, attack: 0.006 });
     this.burst(between(660, 1050), between(0.073, 0.16), weight * between(0.12, 0.24),
@@ -897,65 +987,86 @@ export class SoundEngine {
     }
   }
 
-  private emitterAt(at: Point, ambient = false): Emitter {
-    const key = (ambient ? 'air/' : '') + at.join(',');
+  private threatCutoff([x, y, z]: Point) {
+    const [lx, ly, lz] = this.location;
+    const distance = Math.hypot(x - lx, y - ly, z - lz);
+    const throughDoor = roomAt(x, z) !== this.room;
+    return 50 * Math.round((730 + (throughDoor ? 2650 : 6600) / (1 + 0.24 * distance)) / 50);
+  }
+
+  private emitterAt(at: Point, ambient = false, threat = false): Emitter {
+    const key = (ambient ? 'air/' : threat ? 'chen/' : '') + at.join(',');
     let emitter = this.emitters.get(key);
     if (!emitter) {
       const field = this.field!;
       const output = ambient ? field.ambience : roomAt(at[0], at[2]) === 'ISO-06' ? field.input : field.exterior;
-      emitter = { node: pan(output, at), key, voices: 0 };
+      const graph = new AudioGraph(), panner = graph.pan(output, at);
+      const cutoff = threat ? this.threatCutoff(at) : 0;
+      const occlusion = threat ? graph.filter(panner, 'lowpass', cutoff, 0.6) : undefined;
+      if (threat) { panner.refDistance = 1.35; panner.rolloffFactor = 1; }
+      emitter = { graph, input: occlusion ?? panner, cutoff, occlusion, at: [...at], key, voices: 0 };
       this.emitters.set(key, emitter);
     }
     emitter.voices++;
     return emitter;
   }
 
+  private track(source: AudioScheduledSourceNode, release: () => void, envelope?: GainNode) {
+    const finish = () => {
+      source.onended = null;
+      this.sources.delete(source);
+      release();
+    };
+    this.sources.set(source, { release: finish, envelope });
+    source.onended = finish;
+  }
+
   private pulse(hz: number, duration: number, level: number, noise: boolean,
     options: PulseOptions) {
     const ctx = this.ctx, output = options.output ?? this.field?.input;
-    if (!ctx || !output || ctx.state !== 'running' || level <= 0) return;
+    if (!ctx || !this.noise || !output || ctx.state !== 'running' || !Number.isFinite(level) || level <= 0) return;
     const at = ctx.currentTime + (options.delay ?? 0);
-    const emitter = options.at && this.emitterAt(options.at, options.ambient);
-    const env = gain(emitter?.node ?? output, 0);
+    const graph = new AudioGraph();
+    const emitter = options.at && this.emitterAt(options.at, options.ambient, options.threat);
+    const env = graph.gain(emitter?.input ?? output, 0);
     const attack = Math.min(duration * 0.8, options.attack ?? 0.003);
-    env.gain.setValueAtTime(0, at);
-    env.gain.linearRampToValueAtTime(level, at + attack);
-    if (options.hold) env.gain.linearRampToValueAtTime(level * 0.88, at + attack + options.hold);
+    scheduleValue(env.gain, 0, at);
+    scheduleValue(env.gain, level, at + attack, 'linear');
+    if (options.hold) scheduleValue(env.gain, level * 0.88, at + attack + options.hold, 'linear');
     const releaseEnd = at + duration - Math.min(0.006, 0.08 * duration);
-    env.gain.exponentialRampToValueAtTime(level * 0.008, releaseEnd);
-    env.gain.linearRampToValueAtTime(0, at + duration);
+    scheduleValue(env.gain, level * 0.008, releaseEnd, 'exp');
+    scheduleValue(env.gain, 0, at + duration, 'linear');
     let source: OscillatorNode | AudioBufferSourceNode;
     let filter: BiquadFilterNode | undefined;
     if (noise) {
-      const src = ctx.createBufferSource();
+      const src = graph.own(ctx.createBufferSource());
       src.buffer = this.noise!;
-      filter = filterNode(env, 'bandpass', hz, options.q ?? 0.7);
+      filter = graph.filter(env, 'bandpass', hz, options.q ?? 0.7);
       if (options.endHz) {
-        filter.frequency.setValueAtTime(hz, at);
-        filter.frequency.exponentialRampToValueAtTime(options.endHz, at + duration);
+        scheduleValue(filter.frequency, hz, at);
+        scheduleValue(filter.frequency, options.endHz, at + duration, 'exp');
       }
       src.connect(filter);
       src.start(at, between(0, this.noise!.duration - duration));
       source = src;
     } else {
-      if (options.lowpass) filter = filterNode(env, 'lowpass', options.lowpass, 0.55);
-      const osc = oscillator(filter ?? env, hz, options.shape);
-      osc.frequency.setValueAtTime(hz, at);
-      if (options.crestHz) osc.frequency.exponentialRampToValueAtTime(options.crestHz, at + attack);
-      osc.frequency.exponentialRampToValueAtTime(options.endHz ?? hz, at + duration);
+      if (options.lowpass) filter = graph.filter(env, 'lowpass', options.lowpass, 0.55);
+      const osc = graph.oscillator(filter ?? env, hz, options.shape);
+      scheduleValue(osc.frequency, hz, at);
+      if (options.crestHz) scheduleValue(osc.frequency, options.crestHz, at + attack, 'exp');
+      scheduleValue(osc.frequency, options.endHz ?? hz, at + duration, 'exp');
       osc.start(at);
       source = osc;
     }
-    this.voices.set(source, env);
-    source.onended = () => {
-      this.voices.delete(source);
-      source.disconnect(); filter?.disconnect(); env.disconnect();
+    this.track(source, () => {
+      graph.disconnect();
       if (emitter && --emitter.voices === 0) {
-        emitter.node.disconnect();
+        emitter.graph.disconnect();
         this.emitters.delete(emitter.key);
       }
-    };
-    source.stop(at + duration);
+      options.onEnd?.();
+    }, env);
+    source.stop?.(at + duration);
   }
 
   private tone(hz: number, duration: number, level: number, opts: PulseOptions = {}) {
@@ -979,34 +1090,36 @@ export class SoundEngine {
     this.nextBreathAt = Math.max(this.nextBreathAt, now + seconds);
     ramp(breath.gain, 0, now, 0.025);
     if (this.holdingBreath) return;
-    breath.gain.setValueAtTime(0, this.nextBreathAt);
-    breath.gain.linearRampToValueAtTime(1, this.nextBreathAt + 0.08);
+    scheduleValue(breath.gain, 0, this.nextBreathAt);
+    scheduleValue(breath.gain, 1, this.nextBreathAt + 0.08, 'linear');
   }
 
   playFootstep(surface: 'concrete' | 'grate', crouch: boolean, floor = 0): void {
-    const weight = (crouch ? 0.34 : 1) * between(0.76, 1.04);
-    const side = (this.leftBoot ? -1 : 1) * between(0.11, 0.17);
-    const heel = (this.leftBoot ? 88 : 93) * between(0.78, 1.22);
-    const grit = between(0.12, 0.92);
-    const roll = between(0.034, 0.084) + (crouch ? 0.023 : 0) + (this.leftBoot ? 0 : 0.009);
-    this.leftBoot = !this.leftBoot;
+    if (!this.isUnlocked() || !this.field || !Number.isFinite(Math.fround(floor))) return;
+    const { weight, side, pitch, grit, roll, attack, run } = this.boots.next(this.ctx!.currentTime, crouch);
+    const heel = (crouch ? 77 : 91 + 9 * run) * pitch;
     const length = Math.hypot(this.facing[0], this.facing[2]) || 1;
     const fx = this.facing[0] / length, fz = this.facing[2] / length;
     const at: Point = [this.location[0] - fz * side, floor + .07, this.location[2] + fx * side];
     const toe: Point = [at[0] + 0.18 * fx, floor + .035, at[2] + 0.18 * fz];
-    this.tone(heel, between(0.11, 0.18), 0.27 * weight,
-      { at, endHz: heel * between(0.39, 0.53), attack: crouch ? 0.021 : 0.009 });
-    this.burst(between(350, 610), between(0.068, 0.12), (0.46 - 0.33 * grit) * weight,
-      { at: toe, delay: roll, endHz: between(195, 310), attack: 0.008 });
+    this.tone(heel, 0.14 + 0.03 * grit, 0.27 * weight, { at, endHz: heel * 0.46, attack });
+    const edge = (crouch ? 0.7 : 1 + 0.18 * run) * pitch;
+    this.burst((420 + 110 * grit) * edge, 0.095, (0.39 - 0.18 * grit) * weight,
+      { at: toe, delay: roll, endHz: 245 * edge, attack });
     if (surface === 'grate') {
-      const bar = between(265, 390);
+      const bar = (302 + 25 * grit) * pitch;
       this.tone(bar, between(0.16, 0.29), 0.105 * weight, { at, shape: 'triangle', endHz: bar * 0.93 });
       this.tone(bar * 2.47, 0.14, 0.038 * weight, { at: toe, delay: roll + 0.012 });
     } else {
-      this.burst(between(740, 1530), between(0.057, 0.13), (0.08 + 0.37 * grit) * weight,
-        { at, delay: between(0.004, 0.021), endHz: between(460, 810) });
-      this.burst(between(970, 1710), between(0.021, 0.054), 0.16 * grit * weight,
-        { at: toe, delay: roll + between(0.012, 0.044) });
+      this.burst((1050 + 250 * grit) * edge, 0.068 + 0.04 * grit, (0.12 + 0.23 * grit) * weight,
+        { at, delay: attack, endHz: 630 * edge });
+      this.burst(1440 * edge, 0.036, 0.14 * grit * weight, { at: toe, delay: roll + 0.027 });
+      if (this.room === 'COR-02' && this.zone === 'none' && this.sceneMix === 'game'
+        && this.location[0] >= 9.2 && this.location[0] <= 11.2 && this.location[2] >= -0.3 && this.location[2] <= 0.7) {
+        // Water squeezed out under the sole, then a small bead lifting at the toe.
+        this.burst(1830 * edge, 0.095, 0.23 * weight, { at, attack, endHz: 870 * edge });
+        this.tone(690 * pitch, 0.056, 0.073 * weight, { at: toe, delay: roll, endHz: 1160 * pitch });
+      }
     }
   }
   playFlashlightClick(at?: Point): void {
@@ -1082,25 +1195,23 @@ export class SoundEngine {
     const ctx = this.ctx;
     if (!ctx || !this.field) return;
     const now = ctx.currentTime;
-    for (const [source, envelope] of this.voices) {
+    for (const [source, { envelope }] of this.sources) {
+      if (!envelope) continue;
       ramp(envelope.gain, 0, now, .025);
-      source.stop(now + .03);
+      source.stop?.(now + .03);
     }
     const stationLevel = mode === 'game' ? 1 : mode === 'ending' ? .12 : 0;
     ramp(this.field.bedLevel.gain, stationLevel, now, .22);
-    if (mode === 'courtyard') this.applyRoom(.22);
+    this.applyRoom(.22);
     if (this.strings) {
       this.stringTarget = 0;
-      ramp(this.strings.level.gain, 0, now, .12);
-      ramp(this.strings.roomReturn.gain, 0, now, .12);
+      ramp(this.strings.gain, 0, now, .12);
     }
-    if (mode === 'game') {
-      if (this.body) {
-        ramp(this.body.breathLevel.gain, 1, now, .09);
-        ramp(this.body.heart.frequency, 98, now, .12);
-      }
-      this.applyRoom(.08);
-    } else if (this.body) ramp(this.body.level.gain, 0, now, .11);
+    if (mode === 'game' && this.body) {
+      ramp(this.body.breathLevel.gain, 1, now, .09);
+      ramp(this.body.heart.frequency, 98, now, .12);
+    }
+    ramp(this.field.ambienceFilter.frequency, Math.min(18000, ctx.sampleRate * .46), now, .15);
     ramp(this.field.micFilter.frequency, Math.min(18000, ctx.sampleRate * .46), now, .09);
     ramp(this.field.micLevel.gain, 1, now, .09);
   }
@@ -1121,23 +1232,25 @@ export class SoundEngine {
           return .51 * low + .47 * mid + .36 * high + .08 * white;
         });
       }
-      const bus = gain(this.field.input, 0);
+      const graph = new AudioGraph(), bus = graph.gain(this.field.input, 0);
       // Separate, decorrelated drops on the near rail and the far concrete return.
       const buffer = this.rainBuffer;
+      let remaining = 2;
       const layers = [-1.72, 1.92].map((z, i) => {
-        const panner = pan(bus, [23.6 + i * 1.4, 2.9, z]);
+        const panner = graph.pan(bus, [23.6 + i * 1.4, 2.9, z]);
         panner.refDistance = 3.8;
-        const band = filterNode(panner, 'bandpass', i ? 2450 : 890, .53);
-        const source = ctx.createBufferSource();
+        const band = graph.filter(panner, 'bandpass', i ? 2450 : 890, .53);
+        const source = graph.own(ctx.createBufferSource());
         source.buffer = buffer;
         source.loop = true;
         source.connect(band);
         source.start(ctx.currentTime, i * 2.13);
-        return {source, band, panner};
+        this.track(source, () => { if (--remaining === 0) graph.disconnect(); });
+        return source;
       });
       this.rain = {level: bus, layers, nextTap: ctx.currentTime + .22};
     }
-    this.rain.level.gain.setTargetAtTime(level*.51,ctx.currentTime,.06);
+    approach(this.rain.level.gain, level * 0.51, ctx.currentTime, 0.06);
     if(ctx.currentTime>=this.rain.nextTap) {
       const at:Point=[between(22.3,25.4),between(1.4,1.85),between(-1.22,1.22)];
       this.burst(1830,.044,.21*level,{at,endHz:735});
@@ -1152,16 +1265,7 @@ export class SoundEngine {
     this.rain = undefined;
     const now = rain.level.context.currentTime;
     ramp(rain.level.gain, 0, now, .06);
-    let remaining = rain.layers.length;
-    for (const {source, band, panner} of rain.layers) {
-      source.onended = () => {
-        source.disconnect();
-        band.disconnect();
-        panner.disconnect();
-        if (--remaining === 0) rain.level.disconnect();
-      };
-      source.stop(now + .065);
-    }
+    for (const source of rain.layers) source.stop?.(now + .065);
   }
 
   playAirlockTrapSlam(at: Point = [18.76,.58,.44]): void {
@@ -1242,7 +1346,7 @@ export class SoundEngine {
 
   playHideEnter(style: 'locker' | 'bunk' | 'desk' = 'desk'): void {
     this.hideStyle = style;
-    if (!this.isUnlocked()) return;
+    if (!this.body || !this.isUnlocked()) return;
     const at = scatter(this.location, 0.29, 0.11);
     if (style === 'locker') {
       this.burst(between(440, 570), 0.58, 0.24, { at, attack: 0.11, hold: 0.13, q: 2.5, endHz: 288 });
@@ -1271,6 +1375,7 @@ export class SoundEngine {
     this.holdingBreath = true;
     if (!this.body || !this.isUnlocked()) return;
     const now = this.body.level.context.currentTime;
+    approach(this.field!.ambienceFilter.frequency, 1050, now, 0.095);
     ramp(this.body.breathLevel.gain, 0, now, 0.055);
     ramp(this.body.heart.frequency, 63, now, 0.16);
     this.breathStroke(true, 0.16, 0.075, { output: this.body.level });
@@ -1281,9 +1386,10 @@ export class SoundEngine {
     this.holdingBreath = false;
     if (!this.body || !this.isUnlocked()) return;
     const now = this.body.level.context.currentTime;
+    approach(this.field!.ambienceFilter.frequency, Math.min(18000, this.body.level.context.sampleRate * 0.46), now, 0.16);
     ramp(this.body.breathLevel.gain, 1, now, 0.12);
     ramp(this.body.heart.frequency, 98, now, 0.18);
-    this.breathStroke(false, 0.46, 0.105, { output: this.body.level });
+    this.breathStroke(false, 0.68, 0.082, { output: this.body.level });
     this.inhale = true;
     this.nextBreathAt = now + 0.75;
   }
@@ -1292,6 +1398,7 @@ export class SoundEngine {
     this.holdingBreath = false;
     if (!this.body || !this.isUnlocked()) return;
     const output = this.body.level, now = output.context.currentTime;
+    approach(this.field!.ambienceFilter.frequency, Math.min(18000, output.context.sampleRate * 0.46), now, 0.08);
     ramp(this.body.breathLevel.gain, 1, now, 0.12);
     ramp(this.body.heart.frequency, 98, now, 0.09);
     this.burst(980, 0.32, 0.37, { output, attack: 0.027, hold: 0.046, endHz: 1630 });
@@ -1334,23 +1441,25 @@ export class SoundEngine {
   }
   playUvHum(active: boolean): void {
     this.uvActive = active;
-    if (this.uv) this.uv.gain.setTargetAtTime(active ? 0.009 : 0, this.uv.context.currentTime, 0.06);
+    if (this.uv) approach(this.uv.gain, active ? 0.009 : 0, this.uv.context.currentTime, 0.06);
   }
 
-  private steelHit(at: Point, delay: number, weight: number, hz: number, tail: number) {
+  private steelHit(at: Point, delay: number, weight: number, hz: number, tail: number, threat = false) {
     const body = hz * between(0.966, 1.034);
-    this.tone(body, tail, 0.46 * weight, { at, delay, endHz: body * 0.87, attack: 0.009 });
-    this.tone(body * 2.71, tail * 0.76, 0.14 * weight, { at, delay, endHz: body * 2.64 });
-    this.tone(body * between(4.65, 5.13), tail * 0.41, 0.054 * weight, { at, delay });
-    this.burst(360 + body * 4.7, between(0.039, 0.077), 0.51 * weight, { at, delay });
+    const source = { at, delay, threat };
+    this.tone(body, tail, 0.46 * weight, { ...source, endHz: body * 0.87, attack: 0.009 });
+    this.tone(body * 2.71, tail * 0.76, 0.14 * weight, { ...source, endHz: body * 2.64 });
+    this.tone(body * between(4.65, 5.13), tail * 0.41, 0.054 * weight, source);
+    this.burst(360 + body * 4.7, between(0.039, 0.077), 0.51 * weight, source);
   }
 
-  private wetBoot(at: Point, delay: number, weight: number) {
+  private wetBoot(at: Point, delay: number, weight: number, threat = false) {
     const heel = between(77, 115);
-    this.tone(heel, between(0.18, 0.26), 0.48 * weight, { at, delay, attack: 0.012, endHz: between(35, 46) });
-    this.burst(between(365, 535), 0.15, between(0.40, 0.58) * weight, { at, delay, endHz: 220 });
+    const source = { at, delay, threat };
+    this.tone(heel, between(0.18, 0.26), 0.48 * weight, { ...source, attack: 0.012, endHz: between(35, 46) });
+    this.burst(between(365, 535), 0.15, between(0.40, 0.58) * weight, { ...source, endHz: 220 });
     this.burst(between(690, 1130), between(0.12, 0.20), 0.31 * weight,
-      { at, delay: delay + between(0.072, 0.15), attack: 0.023, endHz: 430 });
+      { ...source, delay: delay + between(0.072, 0.15), attack: 0.023, endHz: 430 });
   }
 
   private paperSlide(at: Point, weight: number) {
@@ -1370,13 +1479,27 @@ export class SoundEngine {
     }
   }
 
+  private hornSquelch(at: Point, closing: boolean, weight: number) {
+    const tail = closing ? 0.083 : 0.043;
+    this.burst(closing ? 890 : 2310, closing ? 0.11 : 0.082, 0.44 * weight,
+      { at, attack: 0.007, q: 1.4, endHz: closing ? 2240 : 760 });
+    // The phenolic diaphragm rings after the relay opens, even in a dead room.
+    this.burst(1320, 0.19, 0.21 * weight, { at, delay: tail, q: 4.2, endHz: 1250 });
+    this.tone(1810, 0.115, 0.032 * weight, { at, delay: tail, endHz: 1770 });
+  }
+
+  private handsetClick(at: Point, closing: boolean) {
+    this.burst(closing ? 690 : 820, 0.046, 0.32, { at, q: 2.7, endHz: 520 });
+    this.tone(closing ? 286 : 348, 0.067, 0.11, { at, endHz: 241, delay: 0.012 });
+  }
+
   playIntercomStart(channel: IntercomChannel, brief = false): void {
     if (channel === 'pa_intercom' && !this.chenPaLive) return;
     if (brief) {
       if (channel === 'pa_intercom') {
-        const at = PA[this.room];
-        this.burst(1980, 0.16, 0.21, { at, attack: 0.014, endHz: 760 });
-        this.tone(190, 0.055, 0.06, { at, endHz: 99 });
+        this.hornSquelch(PA[this.room], false, 0.46);
+      } else if (channel === 'duct_handset') {
+        this.handsetClick(HANDSET, false);
       } else {
         // Air reaches the isolation-side vent even with the handset off-hook.
         const at: Point = this.room === 'ISO-06' ? [4.58, 1.72, -9.8] : SLOT;
@@ -1385,26 +1508,23 @@ export class SoundEngine {
       return;
     }
     this.stopSpeech();
-    const at = this.intercomAt = channel === 'pa_intercom' ? PA[this.room] : channel === 'duct_handset' ? HANDSET : SLOT;
+    const at = channel === 'pa_intercom' ? PA[this.room] : channel === 'duct_handset' ? HANDSET : SLOT;
+    this.intercom = { channel, at };
     if (channel === 'slot_whisper') { this.paperSlide(at, 0.66); return; }
     if (channel === 'duct_handset') {
-      this.burst(610, 0.072, 0.58, { at, endHz: 390 });
-      this.tone(348, 0.085, 0.15, { at, endHz: 241, delay: 0.044 });
-      this.burst(1470, 0.12, 0.23, { at, delay: 0.068, endHz: 790 });
+      this.handsetClick(at, false);
       return;
     }
-    this.burst(2240, 0.025, 0.56, { at });
-    this.tone(207, 0.062, 0.23, { at, endHz: 94, delay: 0.013 });
-    this.burst(2460, 0.26, 0.55, { at, delay: 0.052, endHz: 760, q: 1.35 });
+    this.hornSquelch(at, false, 1);
     this.smokerCough({ at }, 0.49, 0.24);
   }
 
   playIntercomEnd(): void {
     this.stopSpeech();
-    const at = this.intercomAt ?? PA[this.room];
-    this.burst(930, 0.21, 0.47, { at, attack: 0.012, hold: 0.055, endHz: 2670 });
-    this.burst(2630, 0.025, 0.36, { at, delay: 0.205 });
-    this.intercomAt = undefined;
+    const { channel, at } = this.intercom ?? { channel: 'pa_intercom', at: PA[this.room] };
+    this.intercom = undefined;
+    if (channel === 'duct_handset') this.handsetClick(at, true);
+    else if (channel === 'pa_intercom' && this.chenPaLive) this.hornSquelch(at, true, 0.84);
   }
 
   setTtsEnabled(enabled: boolean): void {
@@ -1505,21 +1625,22 @@ export class SoundEngine {
         break;
       }
       case 'stalker_footsteps':
-        this.wetBoot(position ?? this.stalkerPosition ?? [playerPos.x, 0.1, playerPos.z + 1.2], 0, weight);
+        this.wetBoot(position ?? this.stalkerPosition ?? [playerPos.x, 0.1, playerPos.z + 1.2], 0, weight, true);
         break;
       case 'crowbar_scrape': {
         const at = position ?? this.stalkerPosition ?? [13.7, 0.75, -2.12];
-        this.burst(between(1060, 1560), 1.43, 0.61 * weight, { at, q: 2.2, attack: 0.14, hold: 0.57, endHz: 670 });
-        this.burst(between(1770, 2230), 0.81, 0.27 * weight, { at, q: 2.9, delay: 0.26, attack: 0.24, endHz: 1210 });
-        this.tone(391, 1.16, 0.13 * weight, { at, shape: 'triangle', attack: 0.19, endHz: 294 });
-        this.steelHit(at, 1.37, 0.40 * weight, 185, 0.21);
+        const source = { at, threat: true };
+        this.burst(between(1060, 1560), 1.43, 0.61 * weight, { ...source, q: 2.2, attack: 0.14, hold: 0.57, endHz: 670 });
+        this.burst(between(1770, 2230), 0.81, 0.27 * weight, { ...source, q: 2.9, delay: 0.26, attack: 0.24, endHz: 1210 });
+        this.tone(391, 1.16, 0.13 * weight, { ...source, shape: 'triangle', attack: 0.19, endHz: 294 });
+        this.steelHit(at, 1.37, 0.40 * weight, 185, 0.21, true);
         break;
       }
       case 'door_pounding': {
         const at = position ?? (event.roomId === 'DUCT-07' ? BULKHEAD : [14, 1.38, -2.18]);
         for (const [i, delay] of [0, 0.36, 0.87].entries()) {
-          this.steelHit(at, delay, (i === 2 ? 1.45 : 1.12) * weight, 94 - 6 * i, 0.61);
-          this.burst(286, 0.20, 0.63 * weight, { at, delay: delay + 0.02, endHz: 107 });
+          this.steelHit(at, delay, (i === 2 ? 1.45 : 1.12) * weight, 94 - 6 * i, 0.61, true);
+          this.burst(286, 0.20, 0.63 * weight, { at, threat: true, delay: delay + 0.02, endHz: 107 });
         }
         break;
       }
@@ -1553,20 +1674,21 @@ export class SoundEngine {
         this.burst(1190, 0.046, 0.32 * weight, { at: PUMP_BULB, delay: 0.021, endHz: 490 });
         const beds = this.field.bedLevel, now = beds.context.currentTime;
         ramp(beds.gain, 0, now, 0.056);
-        beds.gain.setValueAtTime(0, now + 1.48);
-        beds.gain.linearRampToValueAtTime(1, now + 2.6);
+        scheduleValue(beds.gain, 0, now + 1.48);
+        scheduleValue(beds.gain, 1, now + 2.6, 'linear');
         // Let the first concrete reflections answer the glass, then cut the
         // diesel's reverberant tail before the close breath breaks the silence.
         const tail = this.field.reflectionDuck.gain;
         ramp(tail, 1, now, 0.012);
-        tail.setValueAtTime(1, now + 0.038);
-        tail.linearRampToValueAtTime(0, now + 0.082);
-        tail.setValueAtTime(0, now + 0.31);
-        tail.linearRampToValueAtTime(1, now + 0.79);
+        scheduleValue(tail, 1, now + 0.038);
+        scheduleValue(tail, 0, now + 0.082, 'linear');
+        scheduleValue(tail, 0, now + 0.31);
+        scheduleValue(tail, 1, now + 0.79, 'linear');
 
         // Close, dry HRTF detail follows the ear through a turn during the gap.
-        const mouth = this.rearMouth?.node ?? pan(this.field.micFilter, this.location);
-        this.rearMouth = { node: mouth, side: Math.random() < 0.5 ? -0.17 : 0.17, until: now + 1.5 };
+        const graph = this.rearMouth?.graph ?? new AudioGraph();
+        const mouth = this.rearMouth?.node ?? graph.pan(this.field.micFilter, this.location);
+        this.rearMouth = { graph, node: mouth, side: Math.random() < 0.5 ? -0.17 : 0.17, until: now + 1.5 };
         this.placeRearMouth(playerPos.x, playerPos.y, playerPos.z);
         this.holdBreath(1.36);
         this.breathStroke(false, 0.49, 0.62 * weight, { output: mouth, delay: 0.28 });
@@ -1604,19 +1726,26 @@ export class SoundEngine {
     this.tone(108, 0.43, 1.08 * weight, { at, endHz: 36 });
     this.burst(260, 0.24, 0.86 * weight, { at, endHz: 120 });
     ramp(micLevel.gain, 0.18, now, 0.045);
-    micLevel.gain.setValueAtTime(0.18, now + 0.24);
-    micLevel.gain.linearRampToValueAtTime(1, now + 1.6);
+    scheduleValue(micLevel.gain, 0.18, now + 0.24);
+    scheduleValue(micLevel.gain, 1, now + 1.6, 'linear');
     ramp(micFilter.frequency, 450, now, 0.04);
-    micFilter.frequency.setValueAtTime(450, now + 0.25);
-    micFilter.frequency.exponentialRampToValueAtTime(Math.min(18000, ctx.sampleRate * 0.46), now + 1.6);
+    scheduleValue(micFilter.frequency, 450, now + 0.25);
+    scheduleValue(micFilter.frequency, Math.min(18000, ctx.sampleRate * 0.46), now + 1.6, 'exp');
 
     const output = this.mixBus!;
-    const overload = ctx.createWaveShaper();
-    overload.curve = new Float32Array([-0.90, -0.90, -0.88, -0.65, 0, 0.67, 0.87, 0.88, 0.88]);
-    overload.oversample = '2x';
-    overload.connect(filterNode(gain(output, 0.23 * weight), 'lowpass', 2450));
-    this.burst(730, 0.11, 2.8, { output: overload, attack: 0.007, hold: 0.02 });
-    this.tone(96, 0.13, 2.6, { output: overload, endHz: 39 });
+    const graph = new AudioGraph();
+    const band = graph.filter(graph.gain(output, 0.23 * weight), 'lowpass', 2450);
+    const overload = ctx.createWaveShaper?.();
+    if (overload) {
+      graph.own(overload);
+      overload.curve = new Float32Array([-0.90, -0.90, -0.88, -0.65, 0, 0.67, 0.87, 0.88, 0.88]);
+      overload.oversample = '2x';
+      overload.connect(band);
+    }
+    let remaining = 2;
+    const crushed = { output: overload ?? band, onEnd: () => { if (--remaining === 0) graph.disconnect(); } };
+    this.burst(730, 0.11, 2.8, { ...crushed, attack: 0.007, hold: 0.02 });
+    this.tone(96, 0.13, 2.6, { ...crushed, endHz: 39 });
     this.tone(1640, 1.64, 0.022 * weight, { output, endHz: 1290, attack: 0.10, hold: 0.22 });
   }
 
@@ -1634,13 +1763,17 @@ export class SoundEngine {
       recording = { format, buffer: recordTape(ctx, tape) };
       this.recordings.set(tape.id, recording);
     }
-    if (this.tape) this.releaseTransport(this.tape);
-    const speaker = pan(this.field.exterior, DECK);
-    const analyser = ctx.createAnalyser();
-    analyser.fftSize = 2048;
-    analyser.connect(speaker);
-    const head = filterNode(filterNode(analyser, 'lowpass', 3160), 'highpass', 86);
-    this.tape = { buffer: recording.buffer, mode: { ...mode }, head, speaker, analyser, start: 0, offset: 0, motion: [] };
+    const previous = this.tape;
+    const graph = new AudioGraph(), speaker = graph.pan(this.field.exterior, DECK);
+    const analyser = ctx.createAnalyser?.();
+    if (analyser) {
+      graph.own(analyser);
+      analyser.fftSize = 2048;
+      analyser.connect(speaker);
+    }
+    const head = graph.filter(graph.filter(analyser ?? speaker, 'lowpass', 3160), 'highpass', 86);
+    this.tape = { graph, buffer: recording.buffer, mode: { ...mode }, head, analyser, start: 0, offset: 0, motion: [] };
+    if (previous) this.releaseTransport(previous);
     this.transportClick();
     this.runTransport(this.tape, 0);
   }
@@ -1648,7 +1781,7 @@ export class SoundEngine {
   private runTransport(tape: Transport, offset: number) {
     const ctx = this.ctx!;
     const now = ctx.currentTime;
-    const src = ctx.createBufferSource();
+    const graph = new AudioGraph(), src = graph.own(ctx.createBufferSource());
     if (tape.mode.reverse && !tape.backwards) {
       const b = tape.buffer;
       tape.backwards = ctx.createBuffer(1, b.length, b.sampleRate);
@@ -1658,22 +1791,22 @@ export class SoundEngine {
     }
     src.buffer = tape.mode.reverse ? tape.backwards! : tape.buffer;
     const speed = tape.mode.speed === 'slow' ? 0.5 : 1;
-    src.playbackRate.value = speed;
+    if (src.playbackRate) src.playbackRate.value = speed;
     src.loop = true;
-    const env = gain(tape.head, 0);
+    const env = graph.gain(tape.head, 0);
     src.connect(env);
-    env.gain.setTargetAtTime(1, now, 0.004);
-    tape.motion = TAPE_MOTION.map(({ hz, depth }) => modulator(ctx, src.playbackRate, hz, speed * depth));
-    for (const lfo of tape.motion) lfo.start(now);
-    src.onended = () => {
-      src.disconnect();
-      env.disconnect();
-      if (this.tape !== tape && tape.source === src) {
-        tape.head.disconnect();
-        tape.analyser.disconnect();
-        tape.speaker.disconnect();
-      }
-    };
+    approach(env.gain, 1, now, 0.004);
+    tape.motion = (src.playbackRate ? TAPE_MOTION : []).map(({ hz, depth }) => {
+      const motion = new AudioGraph();
+      const lfo = motion.modulator(ctx, src.playbackRate, hz, speed * depth);
+      this.track(lfo, () => motion.disconnect());
+      lfo.start(now);
+      return lfo;
+    });
+    this.track(src, () => {
+      graph.disconnect();
+      if (this.tape !== tape && tape.source === src) tape.graph.disconnect();
+    });
     tape.source = src;
     tape.envelope = env;
     tape.start = now;
@@ -1682,10 +1815,10 @@ export class SoundEngine {
   }
 
   private releaseTransport(tape: Transport) {
-    const now = tape.analyser.context.currentTime;
-    tape.envelope?.gain.setTargetAtTime(0, now, 0.004);
-    tape.source?.stop(now + 0.026);
-    for (const lfo of tape.motion) lfo.stop(now + 0.026);
+    const now = tape.head.context.currentTime;
+    if (tape.envelope) approach(tape.envelope.gain, 0, now, 0.004);
+    tape.source?.stop?.(now + 0.026);
+    for (const lfo of tape.motion) lfo.stop?.(now + 0.026);
   }
 
   updateTapeMode(mode: TapePlaybackMode): void {
@@ -1707,15 +1840,16 @@ export class SoundEngine {
 
   stopTapePlayback(): void {
     if (!this.tape) return;
-    this.releaseTransport(this.tape);
+    const tape = this.tape;
     this.tape = undefined;
+    this.releaseTransport(tape);
     if (!this.disposed) this.transportClick(true);
   }
 
   /** Unsigned time-domain samples for the deck trace. Silence is centered at 128. */
   getTapeAnalyserData(out: Uint8Array): void {
     const analyser = this.tape?.analyser;
-    if (!analyser) { out.fill(128); return; }
+    if (!analyser?.getByteTimeDomainData) { out.fill(128); return; }
     // DOM declarations require an ArrayBuffer-backed view. A caller may also
     // supply a shared view or a plot wider than the analyser window.
     if (out.length > analyser.fftSize) out.fill(128, analyser.fftSize);
@@ -1732,39 +1866,45 @@ export class SoundEngine {
     if (this.disposed) return;
     this.disposed = true;
     this.expansion?.dispose();
-    this.expansionBus?.disconnect();
-    this.expansion = this.expansionBus = undefined;
-    this.stopRainAmbience();this.rainBuffer=undefined;this.voices.clear();
-    this.stopTapePlayback();
+    this.expansion = undefined;
+    this.rain = this.rainBuffer = undefined;
+    this.tape = undefined;
     this.stopSpeech();
-    for (const bed of this.beds) { bed.stop(); bed.disconnect(); }
+    const ctx = this.ctx;
+    // A suspended/closed context need never dispatch 'ended'. Reclaim even
+    // crossfading transports, retiring rain loops and cues scheduled in the future.
+    for (const [source, { release }] of this.sources) {
+      source.onended = null;
+      source.stop?.(ctx?.currentTime);
+      release();
+    }
+    for (const bed of this.beds) bed.stop?.(ctx?.currentTime);
     this.beds.length = 0;
     this.ballasts.length = 0;
     this.recordings.clear();
-    for (const emitter of this.emitters.values()) emitter.node.disconnect();
-    this.emitters.clear();
-    this.rearMouth?.node.disconnect();
+    this.rearMouth?.graph.disconnect();
     this.rearMouth = undefined;
-    this.mixBus?.disconnect();
-    this.masterGain?.disconnect();
-    const ctx = this.ctx;
+    this.buses.disconnect();
     this.ctx = undefined;
     this.masterGain = undefined;
     this.mixBus = undefined;
     this.field = undefined;
     this.body = undefined;
     this.generator = undefined;
+    this.draft = undefined;
     this.strings = undefined;
     this.uv = undefined;
     this.servo = this.overloadHum = undefined;
     this.noise = undefined;
-    if (ctx && ctx.state !== 'closed') void ctx.close().catch(() => {});
+    if (ctx && ctx.state !== 'closed') void ctx.close?.()?.catch(() => {});
   }
 }
 
 interface PulseOptions {
   at?: Point;
   ambient?: boolean;
+  threat?: boolean;
+  onEnd?: () => void;
   output?: AudioNode;
   delay?: number;
   attack?: number;
