@@ -24,37 +24,37 @@ const indexCards = [
   {
     id: 'true_dawn_escape', tier: 'underground', badge: '地下线 · 生还',
     lockedHint: '落闸前，再听一次管子里的回声。',
-    summary: '许明把王磊的带子揣进灰夹克，摇开主闸。等他回头，沈岚已经赤脚越过水沟，进了林子。',
+    summary: '地表主闸由内侧开启。小窗递出的王磊录音带一盒，许明收入灰夹克里袋。跨过门槛时，记录仪收进了雨声。',
   },
   {
     id: 'bad_freed_killer', tier: 'underground', badge: '地下线 · 失陷',
     lockedHint: '广播里交代的最后一道手续，谁来签收？',
-    summary: '夹廊只放进一个人。陈默替许明理好灰夹克的衣领，等白雾漫过蓝票，才向井口报了这个月的数。',
+    summary: '夹廊内侧先落锁。镜头近处是许明的半张蓝票，白雾从票角漫上来。井口电话接通后，陈默报了这个月的数。',
   },
   {
     id: 'secret_seal_both', tier: 'underground', badge: '地下线 · 双闸反锁',
     lockedHint: '把两份说法都留在纸上，再作决定。',
-    summary: '两道闸分别落锁。许明独自走进晨雨，把派工底联、井下物证和两个人的声音交上报案桌。',
+    summary: '两道闸先后落锁。许明的记录仪收进门后两个人的应答。到出口只听见一双鞋上台阶，所携物证随人出井。',
   },
   {
     id: 'bad_killed_underground', tier: 'underground', badge: '地下线 · 遇害',
     lockedHint: '灯灭以后，听清门外那串脚步。',
-    summary: '许明第二次被抓住时，记录仪从夹克上跌落。最后一段交班录音里，陈默只报了衣服和口袋里的蓝票。',
+    summary: '第二次被攥住时，记录仪脱离许明的衣襟。末段画面贴近地面，陈默蹲下来扶正镜头。从这里往后，带上再没有许明的声音。',
   },
   {
     id: 'act5_full_reckoning', tier: 'surface', badge: '第五幕 · 隐藏真结局',
     lockedHint: '在井口之外还有未结清的账。',
-    summary: '山口的雨停了。接警员在引擎盖上压平派工底联，把顾承安、陈默和沈岚的名字逐一写进物证登记簿。',
+    summary: '山口三号柜的派工底联已入卷。民警在车前盖上压住吸墨纸，照经手栏抄下顾承安的全名。陈默、沈岚另列两行。',
   },
   {
     id: 'act5_dawn_witness', tier: 'surface', badge: '第五幕 · 生还证人',
     lockedHint: '带在身上的东西，天亮还要交给人看。',
-    summary: '网门外有人叫出许明的全名。王磊的带盒在他里袋捂了一夜，还干着。许明在笔录上留下自己的电话号码。',
+    summary: '许明在网门内等到接警的人。灰夹克已经湿透，里袋那盒王磊的带子还干着。笔录末行的联系电话由许明本人填写。',
   },
   {
     id: 'act5_hushed_disappearance', tier: 'surface', badge: '第五幕 · 灭口/妥协',
     lockedHint: '夜班过去，留心是谁替你填回执。',
-    summary: '面包车的滑门合上了。次日的事故簿把原因记作雨天路滑，许明的领物栏里由别人画了一个圈。',
+    summary: '面包车在雨中关上滑门。次日山路事故簿记“雨天路滑”。许明名下的领物栏只有一个圈，代领人未署名。',
   },
 ] as const;
 
@@ -93,51 +93,51 @@ export interface ForensicTimelineEvent {
 
 export const FORENSIC_TIMELINE: readonly ForensicTimelineEvent[] = [
   {
-    id: 'unsent-letter', timestamp: '2000–2001', title: '衣柜里没寄出的家书',
-    summary: '周海把“白纸”用活人试镇静剂的事写给秀珍。信纸末尾，他嘱咐她，若有人说是瓦斯泄漏，就把这封信拿出来。',
+    id: 'unsent-letter', timestamp: '2000–2001', title: '未寄家书一封',
+    summary: '周海写给秀珍，十一月十四日换被不用等他。信里记了拿活人试镇静剂的事。若站里报瓦斯泄漏，他要她拿出这封信。信还在衣柜里。',
     documentedBy: evidence => evidence.has('DOC-LETTER'),
   },
   {
     id: 'pump-watch', timestamp: '2001-11-14 23:12', title: '周海的腕表停走',
-    summary: '旧泵房格栅下，吸入器还拴在袖口。饭盒上刻着周海的名字，腕表指针停在十一点十二分。',
+    summary: '泵房格栅下见一截腕骨，腕表停在 23:12。袖口系着吸入器。旁边的饭盒刻有“周海”，盒底另刻一个“爸”字。',
     documentedBy: (evidence, archive) => evidence.has('ITEM-ZHOU-REMAINS') || evidence.has('CLUE-ZHOU-DEAD')
       || archive.solvedContradictions.includes('dead-zhou'),
   },
   {
-    id: 'last-night-shift', timestamp: '2001-11-14 23:18', title: '观察窗倒影与同夜录音',
-    summary: '拍立得映出沈岚给04号小梅扣紧皮带。同夜的值班带里，林博士质问陈默为什么反锁泵房，随后是撬棍声和眼镜落地的两声轻响。',
+    id: 'last-night-shift', timestamp: '2001-11-14 23:18', title: '观察窗留影与当夜值班带',
+    summary: '相纸标时 23:18。观察窗映出沈岚的胸牌，她正给04号小梅扣皮带。同夜值班带里，林博士喊周海的药还在兜里。撬棍响过，眼镜落地弹了两下。',
     documentedBy: evidence => evidence.has('CLUE-PHOTO-REFLECTION') && evidence.has('CLUE-2001-TAPE'),
   },
   {
-    id: 'september-receipt', timestamp: '2004-09-11', title: '赵建国交车',
-    summary: '赵建国把车留在山口，只求打个电话，让家里知道车停在哪儿。',
+    id: 'september-receipt', timestamp: '2004-09-11', title: '九月的收车记录',
+    summary: '赵建国把车交在山口。三短一长的喇叭响过，他向陈师傅借电话，只想告诉家里车停在哪儿。',
     documentedBy: evidence => evidence.has('DOC-ZHAO-NOTES') || evidence.has('CLUE-ZHAO-VOICE'),
   },
   {
-    id: 'october-shift', timestamp: '2004-10-19', title: '王磊下井',
-    summary: '十月十九日下井的外包工名叫王磊。这个日期既写在黄帽的帽签上，也留在了他自己的口述里。',
+    id: 'october-shift', timestamp: '2004-10-19', title: '十月夜班到岗',
+    summary: '到岗人王磊，外包工，下井日期核作 10/19。返程那一格没有日子可填，仍留空。',
     documentedBy: evidence => evidence.has('ITEM-HARDHAT') || evidence.has('CLUE-WANG-TAPE'),
   },
   {
-    id: 'chair-rubbing', timestamp: '2004-10-20', title: '隔离椅底的落款',
-    summary: '王磊用钉子把字刻到椅脚底下，末行指向检修道北端的一块松板。拓片背面留着他的名字和日期。',
+    id: 'chair-rubbing', timestamp: '2004-10-20', title: '椅底刻字拓片',
+    summary: '隔离椅底取拓一张。刻字指向检修道北墙的松板，落款“王磊，10.20”。末笔过了椅底，刻在椅脚上。',
     documentedBy: evidence => evidence.has('DOC-SCRATCH') || evidence.has('CLUE-SCRATCH-STASH'),
   },
   {
-    id: 'night-clearance', timestamp: '2004-11-14 23:00', title: '许明独自到站',
-    summary: '夜班派工单上只填了许明一个人。灰夹克跨进主闸，身后的门栓从外面插上了。',
+    id: 'night-clearance', timestamp: '2004-11-14 23:00', title: '十一月夜班到岗',
+    summary: '2004年11月14日夜班清场一人，姓名许明，衣着灰夹克。进门时手机已由派工人收走，身上只留半张蓝票。',
     documentedBy: (evidence, archive) => evidence.has('DOC-ORDER') || evidence.has('DOC-EXP-LOG')
       || evidence.has('DOC-GU-STUB') || archive.unlockedEndings.length > 0,
   },
   {
-    id: 'monitor-desk', timestamp: '2004-11-15 04:12', title: '北阁监控夹层',
-    summary: '北阁桌上的监视器还亮着。一格画面朝向井口，一格收进山路上的车灯，屏角的数字走到 04:12。',
+    id: 'monitor-desk', timestamp: '2004-11-15 04:12', title: '北阁监视桌',
+    summary: '留影标时 04:12。北阁监视桌左侧放着烟缸，活页夹末页洇着茶圈。铁网后支着一张行军床，烟盒压在枕角。',
     documentedBy: (evidence, archive) => archive.loftVisited || evidence.has('DOC-LOFT-LOG')
       || evidence.has('DOC-ZHAO-NOTES') || evidence.has('DOC-GU-DISPATCH') || evidence.has('TAPE-ZHAO'),
   },
   {
-    id: 'gate-counterfoil', timestamp: '2004-11-15 04:xx', title: '山口交接底联',
-    summary: '山口值班亭留着同一本接人、收袋的底账。经手栏签着顾承安，最后一笔蓝墨水扎透了复写纸。',
+    id: 'gate-counterfoil', timestamp: '2004-11-15 04:xx', title: '三号柜派工底联',
+    summary: '山口值班亭第三格存底联一张，经手人顾承安。接人、收袋记在同一本簿上。签名末笔穿过复写纸，底下的吸墨纸也留了一个“安”字。',
     documentedBy: (evidence, archive) => evidence.has('DOC-GU-STUB') || archive.unlockedEndings.includes('act5_full_reckoning'),
   },
 ];
