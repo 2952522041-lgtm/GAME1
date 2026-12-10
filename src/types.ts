@@ -129,6 +129,8 @@ export type ArtifactVisualKind =
   | 'scratch_plate'
   | 'ledger';
 
+export type ArtifactSide = 'front' | 'back';
+
 export interface DocumentSpec {
   id: DocumentId;
   title: string;
@@ -285,6 +287,7 @@ export interface GameState {
   battery: number; // 0..100
   zones: Record<PowerZoneId, boolean>;
   discoveredDocuments: DocumentId[];
+  viewedDocumentBacks: DocumentId[];
   uvScannedDocuments: DocumentId[];
   collectedTapes: TapeId[];
   decodedTapes: TapeId[];

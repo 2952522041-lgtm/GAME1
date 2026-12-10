@@ -365,8 +365,8 @@ export class FlashlightViewmodel {
     const depth = 0.455 - 0.014 * rest - 0.020 * run - 0.125 * this.wall - 0.10 * this.recoil.x;
     const fov = Math.tan(camera.fov * Math.PI / 360) / (camera.zoom * Math.tan(68 * Math.PI / 360));
     const frame = depth / 0.455 * fov;
-    const x = 0.253 * Math.min(1.14, camera.aspect / 1.67) - 0.033 * run - 0.016 * this.wall;
-    const y = -0.211 - 0.018 * rest - 0.015 * run - 0.006 * crouch - 0.005 * this.wall;
+    const x = 0.240 * Math.min(1.14, camera.aspect / 1.67) - 0.033 * run - 0.016 * this.wall;
+    const y = -0.181 - 0.018 * rest - 0.015 * run - 0.006 * crouch - 0.005 * this.wall;
     this.root.position.set(x * frame + 0.40 * side - 0.050 * motion.wristYaw,
       y * frame + 0.48 * heel + 0.0024 * motion.breath + 0.045 * motion.wristPitch, -depth);
     this.root.rotation.set(0.094 - 0.205 * rest - 0.18 * run - 0.13 * this.wall + motion.wristPitch

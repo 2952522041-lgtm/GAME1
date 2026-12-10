@@ -46,7 +46,7 @@ export interface BunkerWorld {
   updateHorrorVisuals(horror: HorrorState, playerPos: THREE.Vector3, playerForward: THREE.Vector3,
     flashlightMode: FlashlightMode, dt: number, nowSec: number, shiftElapsedSec?: number): void;
   renderCctvConsoleFrame(renderer: THREE.WebGLRenderer, source: CctvSource, state: MonitorState,
-    screen: CctvScreen, signal: AbortSignal): Promise<void>;
+    screen: CctvScreen): void;
   setDormLockerOpened(opened: boolean): void;
   setArchiveCabinetOpened(opened: boolean): void;
   setSecretStashOpened(opened: boolean): void;
@@ -282,6 +282,9 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
   const collected = new Set<string>();
   const random = seededRandom(20041114);
   const concrete = createConcretePBR(), slab = createConcreteFloorPBR(), tile = createIndustrialTilePBR();
+  const controlTile = tile.clone();
+  controlTile.name = 'Grimed watch-office tile';
+  controlTile.color.setHex(0x98a2a1);
   const steel = createRustedSteelPBR(), alloy = createBrushedMetalPBR(0xc6c7bb);
   const olive = createBrushedMetalPBR(0x858c72), brass = createBrushedMetalPBR(0xc3a16c);
   const wood = createWoodDeskPBR(), grate = createGratePBR();
@@ -549,7 +552,8 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
         floor(grate,-2.15,2.15,n,s); floor(grate,2.15,e,n,-9.02);
         collider(-3.575,-7.5,2.85,7,'West walkway edge');
         collider(3.575,-6.51,2.85,5.02,'East walkway edge');
-      } else floor(id === 'CR-01' || id === 'DOR-04' || id === 'ARC-05' ? tile : slab,w,e,n,s);
+      } else if (id === 'CR-01') floor(controlTile,w,e,n,s);
+      else floor(id === 'DOR-04' || id === 'ARC-05' ? tile : slab,w,e,n,s);
     }
     wall('z',-5,-11,4,3.6); wall('x',4,-5,5,3.2);
     wall('x',-11,-5,5,3.6);
@@ -890,6 +894,20 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
       cable(desk,rubber,points,.008,66);
     }
     const seat=grounded(room,'Swivel chair',-2.95,-1.90,.64,.57,.57);
+    const scuffs=painted(256,256,g=>{
+      const r=seededRandom(1704);
+      const stain=g.createRadialGradient(127,114,16,127,114,116);
+      stain.addColorStop(0,'#34342b66');stain.addColorStop(.65,'#35372d33');stain.addColorStop(1,'#35372d00');
+      g.fillStyle=stain;g.fillRect(0,0,256,256);
+      for(let i=0;i<72;i++) {
+        const a=r()*tau;
+        g.beginPath();g.arc(127+(r()-.5)*48,114+(r()-.5)*59,25+r()*59,a,a+.09+r()*.62);
+        g.strokeStyle=i%3?'#28292355':'#48493a44';g.lineWidth=.6+r()*2.1;g.stroke();
+      }
+    });
+    const marks=plane(room,new THREE.MeshStandardMaterial({map:scuffs,transparent:true,depthWrite:false,
+      roughness:1}),-2.95,.004,-1.96,1.92,2.18);
+    marks.rotation.x=-halfPi;
     rod(seat,alloy,[0,.10,0],[0,.51,0],.049);
     for(let i=0;i<5;i++) {
       const x=.28*Math.cos(i*tau/5),z=.28*Math.sin(i*tau/5);
@@ -1644,23 +1662,33 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
 
   function buildShenViewport(room:Parent) {
     const port=group(room,'Barred inspection viewport',15.50,1.585,-5.825,-halfPi);
-    box(port,black,0,-.16,-1.24,1.46,1.48,.08);
-    for(const x of [-.454,.454]) box(port,steel,x,0,-.54,.039,.455,1.33);
-    for(const y of [-.220,.220]) box(port,steel,0,y,-.54,.935,.033,1.33);
+    // Local -Z runs east into the chamber. Only the short lip belongs to the grille.
+    const lining=new THREE.MeshPhysicalMaterial({color:0x080a09,roughness:.99,metalness:0,
+      specularIntensity:0,envMapIntensity:0});
+    const cavity=group(port,'Charcoal-lined inspection chamber');
+    box(cavity,lining,0,-.32,-2.65,1.64,2.76,.08).name='Inspection chamber back wall';
+    for(const x of [-.80,.80]) box(cavity,lining,x,-.32,-1.36,.06,2.76,2.62);
+    for(const y of [-1.68,1.04]) box(cavity,lining,0,y,-1.36,1.64,.06,2.62);
+    cavity.traverse(part=>{part.receiveShadow=false;});
+    const collar=matte(0x302d26,.96,.16);
+    for(const x of [-.454,.454]) box(port,collar,x,0,0,.039,.455,.22);
+    for(const y of [-.220,.220]) box(port,collar,0,y,0,.935,.033,.22);
     const bars=group(port,'Welded grille');
     for(let i=0;i<6;i++) rod(bars,steel,[-.36+i*.144,-.212,.089],[-.36+i*.144,.212,.089],.0205);
     const figure=group(port,'Occupant of the maintenance recess');
     const shen=buildHuman('Shen Lan behind the grille',true,figure,true);
     shen.actor.visible=true;shen.actor.scale.set(.92,.99,.95);
-    shen.actor.position.set(-.057,-1.51,-.415);
+    // Her sightline falls between the two middle bars when approached head-on.
+    shen.actor.position.set(.012,-1.51,-.415);
     for(const arm of shen.arms) arm.hand.visible=false;
     const reachBar=armReach(shen,1), reachSlot=armReach(shen,0);
-    const skin=matte(0xa0836d,.83), nails=matte(0x9d8b79,.59);
+    const skin=new THREE.MeshPhysicalMaterial({color:0x78695d,map:hideMap,roughness:.92,specularIntensity:.14});
+    const nails=matte(0x62554b,.92);
     const hand=group(figure,'Right hand on the grille',.216,-.054,.089);
     oval(hand,skin,-.032,-.008,-.039,.040,.053,.022).rotation.z=-.21;
     const fingerJoints:THREE.Group[]=[];
     for(let i=0;i<4;i++) {
-      const y=.028-i*.020, r=.0083-i*.00045, dz=i===3?-.003:0;
+      const y=.022-i*.0163, r=.0083-i*.00045, dz=i===3?-.003:0;
       const joint=group(hand,'Proximal finger joint',-.013,y,-.033+dz);
       const knuckle=group(joint,'Middle finger joint',.035,0,.003);
       const tip=group(knuckle,'Distal finger joint',.010,-.001,.024);
@@ -1668,8 +1696,9 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
       oval(knuckle,skin,0,0,0,r*1.14,r*1.09,r*1.12);
       rod(knuckle,skin,[0,0,0],[.010,-.001,.024],r);
       oval(tip,skin,0,0,0,r,r,r);
-      cable(tip,skin,[[0,0,0],[-.002,-.001,.023],[-.017,-.003,.036-i*.002]],r*.91);
-      oval(tip,nails,-.011,-.001,.035-i*.002,.0065,.0047,.0025).rotation.y=-.45;
+      cable(tip,skin,[[0,0,0],[-.002,-.001,.020],[-.013,-.003,.033-i*.001]],r*.91);
+      oval(tip,skin,-.013,-.003,.033-i*.001,r*.91,r*.89,r*.77);
+      oval(tip,nails,-.010,-.002,.036-i*.001,.0059,.0045,.0021).rotation.y=-.52;
       fingerJoints.push(knuckle,tip);
     }
     cable(hand,skin,[[-.051,-.040,-.046],[-.053,-.013,-.019],[-.037,.008,.009],[-.032,.021,.021]],.0103);
@@ -1687,8 +1716,9 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
     const passingHand=group(figure,'Left hand under the cassette',-.29,-.163,-.44);
     oval(passingHand,skin,0,0,-.018,.033,.018,.052);
     for(let i=0;i<4;i++) oval(passingHand,skin,-.022+i*.014,-.005,.027,.0065,.008,.027-i*.002);
-    const rim=new THREE.PointLight(0x91a8ad,.25,.91,2);
-    rim.position.set(-.29,.20,-.39);port.add(rim);
+    for(const part of [shen.head,hand,passingHand]) part.traverse(node=>{node.castShadow=false;});
+    const rim=new THREE.PointLight(0x91a8ad,.24,1.12,2);
+    rim.position.set(-.28,.21,-.23);port.add(rim);
     const cool=new THREE.Color(0x91a8ad),warm=new THREE.Color(0xd2ac77);
     const wrist=new THREE.Vector3();
     let state:ShenViewportState={activeDialogueId:null,bulkheadChoice:'none',shenTrust:0};
@@ -1725,7 +1755,8 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
       const leave=mode==='release'?smoothstep(age,2.45,3.42):1;
       passingHand.position.set(-.288,-.167-.16*leave,cassette.position.z-.075-.25*leave-.32*pose.withdraw);
       reachSlot(passingHand.localToWorld(wrist.set(0,-.012,-.053)));
-      rim.color.lerpColors(cool,warm,pose.relief);rim.intensity=.16+.19*pose.near+.39*pose.relief-.13*pose.withdraw;
+      rim.color.lerpColors(cool,warm,pose.relief);
+      rim.intensity=(.19+.26*pose.near+.32*pose.relief)*(1-.93*pose.withdraw);
     }
     return {update,set(value:ShenViewportState){state=value;},restore(){settled=true;},
       setPresent(present:boolean){figure.visible=present;},
@@ -1953,59 +1984,126 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
     const pores=painted(160,160,g=>{
       const r=seededRandom(4097),img=g.createImageData(160,160);
       for(let i=0;i<img.data.length;i+=4) {
-        const s=(r()+r()-1)*24;
-        img.data[i]=203+s;img.data[i+1]=181+s;img.data[i+2]=163+s;img.data[i+3]=255;
+        const s=(r()+r()-1)*10;
+        img.data[i]=193+s;img.data[i+1]=185+s;img.data[i+2]=175+s;img.data[i+3]=255;
       }
       g.putImageData(img,0,0);
     });
-    const skin=matte(0xb59883,.82);skin.map=skin.bumpMap=pores;skin.bumpScale=.00065;
-    const lip=matte(0x88675d,.79), crease=matte(0x514239,.96), pupil=matte(0x221e1c,.28);
-    const hair=matte(0x292925,.87);hair.bumpMap=clothMap;hair.bumpScale=.00075;
-    const cornea=new THREE.MeshPhysicalMaterial({color:0x877d6c,roughness:.38,clearcoat:.57,clearcoatRoughness:.16});
-    const iris=matte(0x362e27,.28);
-    // Chin, mandibular angle, cheekbones and temples in horizontal sections.
-    mesh(head,coatGeometry([[-.092,.018,.026,.037],[-.084,.040,.048,.029],[-.062,.056,.061,.024],
-      [-.033,.074,.074,.013],[-.005,.082,.083,.011],[.027,.089,.086,.012],
-      [.052,.091,.082,.012],[.076,.087,.080,.012],[.099,.089,.087,.008],
-      [.13,.086,.082,.004],[.16,.073,.072,-.001],[.180,.051,.056,-.006],[.19,.004,.010,-.006]],.004),skin);
+    const skin=new THREE.MeshPhysicalMaterial({color:0x786b60,map:pores,bumpMap:pores,bumpScale:.00012,
+      roughness:.92,specularIntensity:.16});
+    const lip=matte(0x54413a,.93), crease=matte(0x392e29,.96);
+    const hair=matte(0x312c27,.92);
+    const strands=painted(192,192,g=>{
+      const random=seededRandom(714);
+      g.fillStyle='#988f82';g.fillRect(0,0,192,192);
+      for(let i=0;i<310;i++) {
+        const x=random()*216-12;
+        g.beginPath();g.moveTo(x,0);g.quadraticCurveTo(x-10,106,x+4,192);
+        g.strokeStyle=i%4?'#39332d65':'#c8beb35c';g.lineWidth=.4+random();g.stroke();
+      }
+    });
+    hair.map=hair.bumpMap=strands;hair.bumpScale=.00026;
+    const eyeMap=painted(128,48,g=>{
+      g.fillStyle='#938779';g.fillRect(0,0,128,48);
+      const iris=g.createRadialGradient(64,23,0,64,23,20);
+      iris.addColorStop(0,'#171614');iris.addColorStop(.39,'#201d19');
+      iris.addColorStop(.47,'#544639');iris.addColorStop(.83,'#483b30');iris.addColorStop(1,'#302e27');
+      g.fillStyle=iris;g.beginPath();g.arc(64,23,20,0,tau);g.fill();
+      const lid=g.createLinearGradient(0,0,0,48);
+      lid.addColorStop(0,'#271d16af');lid.addColorStop(.48,'#32292118');lid.addColorStop(1,'#614d411a');
+      g.fillStyle=lid;g.fillRect(0,0,128,48);
+    });
+    const cornea=new THREE.MeshPhysicalMaterial({map:eyeMap,color:0xb1a9a0,roughness:.49,
+      specularIntensity:.28,clearcoat:.11,clearcoatRoughness:.42});
+    const gauss=(u:number,v:number)=>Math.exp(-u*u-v*v);
+    const widthAt=(y:number)=>.063+.029*smoothstep(y,-.082,.013)+.007*smoothstep(y,.093,.17);
+    const mouthY=(x:number)=>-.028-.0032*(x/.024)**2-.0011*gauss(x/.006,0)+.0011*Math.sin(x*88);
+    function depth(x:number,y:number,nz:number) {
+      const ax=Math.abs(x), jaw=smoothstep(y,-.088,.009), crown=smoothstep(y,.093,.17);
+      const surface=.010+.031*(1-jaw)-.014*crown+nz*(.079+.009*jaw+.008*crown);
+      const fold=mouthY(x), lipMask=Math.exp(-((x/.023)**4));
+      // The bridge, alae, philtrum and lips share the cheek surface all the way to the chin.
+      const relief=.009*gauss((ax-.034)/.028,(y-.082)/.012)-.014*gauss((ax-.034)/.024,(y-.061)/.014)
+        +.012*gauss((ax-.052)/.029,(y-.027)/.023)-.004*gauss((ax-.064)/.022,(y+.009)/.023)
+        +.019*gauss(x/.014,(y-.047)/.039)+.028*gauss(x/.0165,(y-.013)/.014)
+        +.013*gauss((ax-.013)/.009,(y-.007)/.008)-.004*gauss(x/.004,(y+.011)/.01)
+        +.012*gauss(x/.033,(y+.026)/.024)+.006*gauss(x/.029,(y+.069)/.015)
+        +lipMask*(.004*gauss(0,(y-fold-.0038)/.0041)+.0048*gauss(0,(y-fold+.0048)/.0045));
+      return surface+Math.max(0,nz)*relief;
+    }
+    function faceZ(x:number,y:number) {
+      return depth(x,y,Math.sqrt(Math.max(0,1-(x/widthAt(y))**2-((y-.049)/.141)**2)));
+    }
+    const skull=new THREE.SphereGeometry(1,112,96), vertices=skull.attributes.position;
+    const colors:number[]=[];
+    for(let i=0;i<vertices.count;i++) {
+      const nx=vertices.getX(i), ny=vertices.getY(i), nz=vertices.getZ(i);
+      const y=.049+.141*ny, x=nx*widthAt(y), ax=Math.abs(x), front=Math.max(0,nz);
+      vertices.setXYZ(i,x,y,depth(x,y,nz));
+      const orbit=gauss((ax-.034)/.024,(y-.057)/.014);
+      const brow=gauss((ax-.035)/.021,(y-.081-.004*Math.sin((ax-.021)*78))/.0035);
+      const ala=gauss((ax-.012)/.0048,(y-.003)/.0036);
+      const lips=Math.exp(-((x/.023)**4)-((y-mouthY(x))/.0067)**2)*front;
+      const stain=(.69+.20*smoothstep(-x,-.07,.07))*(1-front*(.39*orbit+.58*brow+.50*ala));
+      colors.push(stain*(1-.12*lips),stain*(.99-.38*lips),stain*(.97-.32*lips));
+    }
+    skull.setAttribute('color',new THREE.Float32BufferAttribute(colors,3));
+    skull.computeVertexNormals();
+    const complexion=skin.clone();complexion.vertexColors=true;
+    mesh(head,skull,complexion);
+    mesh(head,coatGeometry([[-.135,.045,.041,-.002],[-.103,.044,.040,.003],
+      [-.075,.049,.043,.006],[-.048,.053,.044,.010]],0),skin);
     for(const side of [-1,1]) {
       oval(head,skin,side*.085,.033,-.002,.014,.029,.016);
       oval(head,lip,side*.096,.035,.001,.004,.016,.009);
-      const eye=group(head,'Recessed eye',side*.036,.061,.085,-side*.29);
-      oval(eye,crease,0,.001,0,.024,.0095,.0065);
-      oval(eye,cornea,0,0,.005,.0198,.0066,.0065);
-      oval(eye,iris,-side*.001,0,.0108,.0057,.0058,.0021);
-      oval(eye,pupil,-side*.001,0,.0127,.0028,.0034,.001);
-      cable(eye,skin,[[-.021,-.001,.005],[-.011,.0058,.009],[.002,.0079,.011],[.014,.0046,.008],[.021,0,.004]],.0034);
-      cable(eye,skin,[[-.021,-.001,.004],[0,-.0062,.010],[.020,-.001,.006]],.0021);
-      oval(eye,skin,0,.013,-.001,.028,.011,.010).rotation.z=side*.12;
-      cable(eye,hair,[[-side*.020,.020,.009],[side*.003,.025,.009],[side*.021,.021,.004]],.0028);
+      const cx=side*.034, cy=.061, cz=faceZ(cx,cy), eye=group(head,'Recessed eye',cx,cy,cz);
+      const sclera=new THREE.PlaneGeometry(1,1,22,8), pos=sclera.attributes.position, uv=sclera.attributes.uv;
+      const upper:XYZ[]=[],lower:XYZ[]=[];
+      for(let i=0;i<pos.count;i++) {
+        const t=uv.getX(i)*2-1, v=uv.getY(i), aperture=1-t*t, x=t*.0165;
+        const y=side*t*.0017+aperture*(v*.0094-.0041);
+        const z=faceZ(cx+x,cy+y)-cz+.00065+.0038*aperture*Math.sin(v*Math.PI);
+        pos.setXYZ(i,x,y,z);
+        if(v===1) upper.push([x,y,z]); else if(v===0) lower.push([x,y,z]);
+      }
+      sclera.computeVertexNormals();mesh(eye,sclera,cornea);
+      cable(eye,crease,upper,.00085);cable(eye,lip,lower,.00065);
     }
-    oval(head,skin,-.001,.035,.096,.010,.034,.016).rotation.x=-.25;
-    oval(head,skin,-.001,.009,.114,.014,.012,.013);
-    for(const side of [-1,1]) {
-      oval(head,skin,side*.014,.005,.105,.009,.007,.009);
-      oval(head,crease,side*.011,.001,.111,.004,.002,.003);
+    const vermilion=new THREE.PlaneGeometry(1,1,32,10), mouth=vermilion.attributes.position;
+    const lipTone:number[]=[];
+    for(let i=0;i<mouth.count;i++) {
+      const t=vermilion.attributes.uv.getX(i)*2-1,v=vermilion.attributes.uv.getY(i)*2-1;
+      const x=.023*t, taper=1-t*t, upper=.0043+.0023*gauss((Math.abs(t)-.28)/.22,0);
+      const y=mouthY(x)+taper*v*(v>0?upper:.0061);
+      mouth.setXYZ(i,x,y,faceZ(x,y)+.00042+.0014*taper*Math.sin(Math.abs(v)*Math.PI));
+      const edge=Math.abs(v)**2, seam=taper*gauss(v/.17,0);
+      lipTone.push(.62+.14*edge-.28*seam,.40+.29*edge-.22*seam,.39+.26*edge-.22*seam);
     }
-    cable(head,lip,[[-.024,-.027,.084],[-.009,-.023,.092],[0,-.025,.094],[.010,-.023,.092],[.023,-.026,.085]],.0032);
-    oval(head,lip,.001,-.031,.090,.016,.004,.0039);
+    vermilion.setAttribute('color',new THREE.Float32BufferAttribute(lipTone,3));
+    vermilion.computeVertexNormals();mesh(head,vermilion,complexion);
     // A swept, close-to-the-skull hairline leaves the brow and both ears exposed.
-    const scalp=new THREE.PlaneGeometry(1,1,40,18), pos=scalp.attributes.position,uv=scalp.attributes.uv;
+    const scalp=new THREE.PlaneGeometry(1,1,80,32), pos=scalp.attributes.position,uv=scalp.attributes.uv;
     for(let i=0;i<pos.count;i++) {
       const a=tau*uv.getX(i), front=(1+Math.cos(a))*.5;
-      const end=2.54-1.29*front**2+.09*Math.sin(a*3+.5)*front;
-      const b=.012+uv.getY(i)*end, strand=1+.012*Math.sin(a*19+b*2.1);
-      pos.setXYZ(i,.099*strand*Math.sin(a)*Math.sin(b),.057+.139*Math.cos(b),-.007+.110*Math.cos(a)*Math.sin(b));
+      const end=2.44-1.37*front**1.44+front*(.105*Math.sin(a*2+.5)+.031*Math.sin(9*a));
+      const b=.002+uv.getY(i)*end, swept=a+.13*Math.sin(b*1.4), strand=1+.012*Math.sin(a*19+b*2.1);
+      pos.setXYZ(i,.100*strand*Math.sin(swept)*Math.sin(b),.057+.142*Math.cos(b),-.007+.112*Math.cos(swept)*Math.sin(b));
     }
     scalp.computeVertexNormals();hair.side=THREE.DoubleSide;mesh(head,scalp,hair);
     oval(head,hair,.014,.002,-.106,.063,.055,.049);
-    for(const s of [-1,1]) cable(head,hair,[[s*.075,.123,.052],[s*.088,.088,.030],[s*.093,.043,.016],[s*.084,.010,.022]],.004);
+    for(const s of [-1,1]) for(let i=0;i<3;i++) {
+      const offset=i*.004;
+      cable(head,hair,[[s*(.070+offset),.136,.056-offset],[s*.086,.092,.041-offset],
+        [s*(.092-offset),.048,.029-offset],[s*(.084-offset),.015-i*.007,.024]],.0033-i*.00055);
+    }
   }
 
   function buildHuman(name:string,patrol:boolean,parent:Parent=root,shen=false) {
     const actor=group(parent,name);
     const body=group(actor,'Body weight');
-    const coat=matte(patrol?0x343a33:0x252c29,.85), folds=matte(0x42483c,.88);
+    const coat=shen ? new THREE.MeshPhysicalMaterial({color:0x303732,roughness:.96,specularIntensity:.12})
+      : matte(patrol?0x343a33:0x252c29,.85);
+    const folds=shen?matte(0x383e35,.92):matte(0x42483c,.88);
     const trousers=matte(0x393e34,.96), boots=matte(0x393630,.78), skin=matte(0x806653,.96);
     const dark=matte(0x262a25,.83);
     for(const m of [coat,folds,trousers]) {m.map=m.bumpMap=clothMap; m.bumpScale=.0018;}
@@ -2026,11 +2124,10 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
     pocket.rotation.y=-.25;
     box(pocket,folds,0,.042,.012,.111,.032,.009).rotation.z=.027;
     box(torso,boots,.012,.443,.175,.012,.042,.008).rotation.z=-.18;
-    const head=group(torso,'Bowed head',-.012,.620,.076);
+    const head=group(torso,'Bowed head',-.012,shen ? .636 : .620,.076);
     head.rotation.x=.13;
     if (shen) {
-      coat.color.setHex(0x424944); folds.color.setHex(0x50574d);
-      mesh(torso,coatGeometry([[.51,.124,.10,.05],[.58,.083,.073,.066],[.62,.072,.070,.072]],.023),folds);
+      mesh(torso,coatGeometry([[.51,.124,.10,.05],[.55,.088,.074,.058],[.572,.066,.054,.060]],.023),folds);
       for(const side of [-1,1]) {
         const lapel=cushion(torso,coat,side*.067,.520,.151,.089,.113,.019,.009);
         lapel.rotation.z=-side*.54;
@@ -2206,9 +2303,17 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
     for (const sx of [-.50, .50]) for (const sz of [-.50, .50]) {
       rod(loft, alloy, [sx, -.058, sz], [sx, .004, sz], .014);
     }
+    // Worn luminous paint sits in the underside of the stationary frame.
+    const marker=matte(0x929477,.94);
+    marker.emissive.setHex(0x96a580);marker.emissiveIntensity=.26;
+    for(const side of [-1,1]) for(const end of [-1,1]) {
+      box(loft,marker,side*.391,-.054,end*.493,.145,.004,.018);
+      box(loft,marker,side*.493,-.054,end*.391,.018,.004,.145);
+    }
+    const legend=createSignageTexture('N-LOFT', '北阁检修口', 'MAINTENANCE', '#ac925b');
     const stencil = plane(loft, new THREE.MeshStandardMaterial({
-      map: createSignageTexture('N-LOFT', '北阁检修口', 'MAINTENANCE', '#ac925b'),
-      roughness: .68, metalness: .16,
+      map:legend,emissiveMap:legend,emissive:0xc3c9a1,emissiveIntensity:.19,
+      roughness: .86, metalness: .08,
     }), .72, -.006, 0, .80, .25);
     stencil.rotation.set(halfPi, 0, -halfPi);
     // Fixed upper shaft rungs bolted to the north inner shaft wall.
@@ -2780,8 +2885,7 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
   }
   let patrolling=false, disposed=false;
 
-  // Historical fields have their own actors, hinges and lighting. Nothing a player
-  // moves tonight can enter the recording, even during an asynchronous readback.
+  // Historical fields have their own actors, hinges and lighting.
   function buildRecordings() {
     const reel=new THREE.Scene();
     reel.background=new THREE.Color(0x232a26);
@@ -2879,30 +2983,27 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
     return {reel,camera,pose};
   }
   let recordings:ReturnType<typeof buildRecordings> | undefined;
-  let consoleTarget:THREE.WebGLRenderTarget | undefined, reading=false;
+  let consoleTarget:THREE.WebGLRenderTarget | undefined;
   const fieldPixels=new Uint8Array(CCTV_WIDTH*CCTV_HEIGHT*4);
-  async function renderCctvConsoleFrame(renderer:THREE.WebGLRenderer,source:CctvSource,state:MonitorState,
-    screen:CctvScreen,signal:AbortSignal) {
-    if(disposed || signal.aborted) return;
+  function renderCctvConsoleFrame(renderer:THREE.WebGLRenderer,source:CctvSource,state:MonitorState,screen:CctvScreen) {
+    if(disposed) return;
     if(source.mode==='archive' && source.clip.image==='snow') {screen.draw(null,source,state); return;}
-    if(reading) return;
-    reading=true;
-    try {
-      consoleTarget??=new THREE.WebGLRenderTarget(CCTV_WIDTH,CCTV_HEIGHT,{generateMipmaps:false});
-      let fieldScene=scene, camera:THREE.PerspectiveCamera;
-      if(source.mode==='live') {
-        const mount=control.mounts[source.channel];
-        camera=mount.camera;
-        camera.rotation.y=mount.baseYaw-clampCctvPan(source.pan);
-      } else {
-        recordings??=buildRecordings();
-        recordings.pose(source.clip.image,source.playhead);
-        fieldScene=recordings.reel; camera=recordings.camera;
-      }
-      captureCamera(renderer,fieldScene,camera,consoleTarget,control.bank,source.mode==='live');
-      await renderer.readRenderTargetPixelsAsync(consoleTarget,0,0,CCTV_WIDTH,CCTV_HEIGHT,fieldPixels);
-      if(!disposed && !signal.aborted) screen.draw(fieldPixels,source,state);
-    } finally {reading=false;}
+    consoleTarget??=new THREE.WebGLRenderTarget(CCTV_WIDTH,CCTV_HEIGHT,{generateMipmaps:false});
+    let fieldScene=scene, camera:THREE.PerspectiveCamera;
+    if(source.mode==='live') {
+      const mount=control.mounts[source.channel];
+      camera=mount.camera;
+      camera.rotation.y=mount.baseYaw-clampCctvPan(source.pan);
+    } else {
+      recordings??=buildRecordings();
+      recordings.pose(source.clip.image,source.playhead);
+      fieldScene=recordings.reel; camera=recordings.camera;
+    }
+    captureCamera(renderer,fieldScene,camera,consoleTarget,control.bank,source.mode==='live');
+    // The console replaces the main view. Read its small, rate-limited field in this
+    // paint so a pending GPU fence can never strand a newly selected input on snow.
+    renderer.readRenderTargetPixels(consoleTarget,0,0,CCTV_WIDTH,CCTV_HEIGHT,fieldPixels);
+    screen.draw(fieldPixels,source,state);
   }
   function moveInterlocks(dt:number) {
     for(const [i,lock] of duct.locks.entries()) {

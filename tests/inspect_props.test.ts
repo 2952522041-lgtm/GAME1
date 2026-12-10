@@ -2,6 +2,11 @@ import * as THREE from 'three';
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import { DOCUMENTS, TAPES } from '../src/data/storyData';
 import { buildArtifactModel, buildEvidenceModel, InspectViewer } from '../src/graphics/inspectViewer';
+import { GameApp } from '../src/game/GameApp';
+import { createInitialGameState, discoverDocument, inspectDocumentBack, uvScanDocument } from '../src/systems/storyEngine';
+import type { ArtifactSide, DocumentId } from '../src/types';
+import { OverlayManager } from '../src/ui/overlays';
+import { ViewNode } from './helpers/viewNode';
 import {
   artifactUvLines, createArtifactReliefTexture, createArtifactTexture, createArtifactUvTexture,
   createBloodDragPBR, createConcretePBR, createConcreteFloorPBR, createIndustrialTilePBR,
@@ -29,7 +34,7 @@ vi.mock('three', async importOriginal => {
   };
 });
 
-class TestCanvas extends EventTarget {
+class TestCanvas extends ViewNode {
   width = 300;
   height = 150;
   clientWidth = 600;
@@ -92,10 +97,9 @@ class RecordingContext {
 }
 
 beforeAll(()=>{
-  vi.stubGlobal('document',{createElement:(kind:string)=>{
-    if (kind!=='canvas') throw new Error('Unexpected element '+kind);
-    return new TestCanvas();
-  }});
+  vi.stubGlobal('document',Object.assign(new EventTarget(), {
+    createElement:(kind:string)=>kind==='canvas' ? new TestCanvas(kind) : new ViewNode(kind),
+  }));
   vi.stubGlobal('window',{devicePixelRatio:1});
   vi.stubGlobal('CanvasRenderingContext2D',RecordingContext);
   vi.stubGlobal('Path2D',class { moveTo() {} lineTo() {} closePath() {} });
@@ -209,6 +213,12 @@ describe('metre-scale inspection evidence',()=>{
     const point=base.localToWorld(new THREE.Vector3(0,0,-.1));
     const hit=new THREE.Raycaster(point,new THREE.Vector3(0,0,1)).intersectObject(root)[0];
     expect(hit.object.name).toBe(base.name);
+    const tin=root.getObjectByName('Engraved lunchbox')!;
+    const direction=new THREE.Vector3(0,0,-1).transformDirection(tin.matrixWorld);
+    for(const x of [.038,.047,.056]) for(const y of [.017,.022,.027]) {
+      const above=tin.localToWorld(new THREE.Vector3(x,y,.1));
+      expect(new THREE.Raycaster(above,direction).intersectObject(tin)[0].object.name).toBe('Pressed lunchbox lid');
+    }
     disposeMeshResources(root);
   });
 
@@ -332,6 +342,61 @@ describe('procedural surface ownership',()=>{
 function event(canvas:TestCanvas,type:string,fields:Record<string,number|string>) {
   canvas.dispatchEvent(Object.assign(new Event(type,{cancelable:true}),fields));
 }
+
+it('keeps the transcript in step with the physical faces, flip button, UV button and U key', () => {
+  let frame: FrameRequestCallback | undefined, now = performance.now();
+  vi.stubGlobal('requestAnimationFrame', (fn:FrameRequestCallback) => { frame=fn; return 1; });
+  vi.stubGlobal('cancelAnimationFrame', () => { frame=undefined; });
+  const keys=Object.assign(new EventTarget(),{devicePixelRatio:1});
+  vi.stubGlobal('window',keys);
+  const advance=() => { for(let i=0;i<80;i++) frame!(now+=1000/60); };
+  let state={...createInitialGameState(),archiveCabinetUnlocked:true};
+  const modal=new ViewNode(), ui:OverlayManager=Object.create(OverlayManager.prototype);
+  Object.assign(ui,{modalLayer:modal,activeOverlay:'inspect',cb:{
+    onInspectBack:(id:DocumentId) => state=inspectDocumentBack(state,id),
+    onInspectUvReveal:(id:DocumentId,side:ArtifactSide) => state=uvScanDocument(state,id,side),
+    onInspectUvToggle() {},
+  }});
+  const app:GameApp=Object.create(GameApp.prototype), listeners=new AbortController();
+  Object.assign(app,{ui,state,renderer:{domElement:new EventTarget()},listeners});
+  app['bindEvents']();
+  const pressU=(repeat=false) => keys.dispatchEvent(Object.assign(new Event('keydown',{cancelable:true}),{code:'KeyU',repeat}));
+  const open=(id:DocumentId) => {
+    ui['cleanupTransientModal'](); modal.innerHTML='';
+    state=discoverDocument(state,id);
+    Object.assign(ui,{inspectTarget:id,inspectUvOn:false,lastState:state});
+    ui['renderInspectModal'](state);
+  };
+  const transcript=() => modal.querySelector('.js-inspect-transcript').text;
+  try {
+    const remains=DOCUMENTS['ITEM-ZHOU-REMAINS'], photo=DOCUMENTS['DOC-PHOTO'], hat=DOCUMENTS['ITEM-HARDHAT'];
+    open(remains.id);
+    expect(transcript()).toContain('尚未翻看背面'); expect(transcript()).not.toContain(remains.backText[0]);
+    const canvas=modal.querySelector('.inspect-canvas') as TestCanvas;
+    event(canvas,'pointerdown',{button:0,pointerId:1,clientX:70,clientY:220});
+    event(canvas,'pointermove',{pointerId:1,clientX:410,clientY:220}); advance();
+    expect(transcript()).toContain(remains.backText[0]);
+    open(remains.id); expect(transcript()).toContain(remains.backText[0]);
+
+    open(hat.id);
+    modal.querySelector('.js-uv-btn').click();
+    expect(transcript()).toContain('365nm 已开启'); expect(transcript()).toContain('请翻至背面照射紫外灯');
+    advance(); expect(state.uvScannedDocuments).toEqual([]); expect(transcript()).not.toContain(hat.uvBackText![0]);
+    modal.querySelectorAll('button').find(b=>b.text==='翻转背面')!.click();
+    expect(transcript()).toContain(hat.backText[0]); advance();
+    expect(transcript()).toContain(hat.uvBackText![0]); expect(state.uvScannedDocuments).toContain(hat.id);
+    pressU(); expect(transcript()).toContain('365nm 已关闭'); expect(transcript()).toContain(hat.uvBackText![0]);
+
+    open(photo.id);
+    expect(transcript()).not.toContain(photo.backText[0]);
+    pressU(); pressU(true);
+    expect(modal.querySelector('.js-uv-btn').getAttribute('aria-pressed')).toBe('true');
+    expect(transcript()).toContain('365nm 已开启'); expect(transcript()).toContain('正在照射');
+    advance(); expect(transcript()).toContain(photo.uvFrontText![0]);
+    expect(transcript()).not.toContain(photo.backText[0]);
+    open(photo.id); expect(transcript()).toContain(photo.backText[0]);
+  } finally { listeners.abort(); ui['cleanupTransientModal'](); }
+});
 
 it('rakes, fades the UV exposure on the visible face, pinches within the frustum and releases the studio',()=>{
   const canvas=new TestCanvas(), reveal=vi.fn();

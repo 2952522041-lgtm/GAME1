@@ -6,6 +6,13 @@ export type CctvSource =
   | { mode: 'archive'; clip: CctvClip; playhead: number };
 export type MonitorState = Pick<GameState, 'elapsedSec' | 'horror' | 'bulkheadChoice'>;
 
+const osdFont = 'bold 14px "Courier New", "Noto Sans Mono CJK SC", "Microsoft YaHei", monospace';
+
+function osdText(g: CanvasRenderingContext2D, text: string, x: number, y: number): void {
+  g.strokeText(text, x, y);
+  g.fillText(text, x, y);
+}
+
 // Input is a linear RGBA8 render target. The gain curve lifts the unlit side rooms.
 const phosphor = Uint8Array.from({ length: 256 }, (_, i) => 10 + 230 * (i / 255) ** .43);
 export function writeCctvPhosphor(rgba: Uint8Array, out: Uint8ClampedArray, width: number, height: number): void {
@@ -13,9 +20,9 @@ export function writeCctvPhosphor(rgba: Uint8Array, out: Uint8ClampedArray, widt
     let src = (height - 1 - y) * width * 4;
     for (let x = 0; x < width; x++, src += 4, dst += 4) {
       const light = phosphor[(54 * rgba[src] + 183 * rgba[src + 1] + 19 * rgba[src + 2]) >> 8];
-      out[dst] = light * .85;
+      out[dst] = light * .76;
       out[dst + 1] = light;
-      out[dst + 2] = light * .91;
+      out[dst + 2] = light * .82;
       out[dst + 3] = 255;
     }
   }
@@ -61,13 +68,6 @@ export class CctvScreen {
     this.vignette.addColorStop(0, 'transparent');
     this.vignette.addColorStop(.76, 'rgba(3,12,8,.15)');
     this.vignette.addColorStop(1, 'rgba(1,6,4,.83)');
-    this.clear();
-  }
-
-  clear(): void {
-    this.g.fillStyle = '#121b16';
-    this.g.fillRect(0, 0, W, H);
-    this.noise(.25);
   }
 
   private noise(opacity: number): void {
@@ -98,23 +98,24 @@ export class CctvScreen {
         g.drawImage(this.field.canvas, 0, y, W, slip, dx + Math.sin(time * 41) * slip, y, W, slip);
       }
     }
-    this.noise(rgba ? .038 + .18 * glitch : .81);
+    this.noise(rgba ? .024 + .065 * glitch : .81);
     g.fillStyle = 'rgba(213,232,218,.065)';
     g.fillRect(0, (time * 67) % (H + 8) - 8, W, rgba ? 3 : 8);
     g.drawImage(this.scanlines, 0, 0);
     g.fillStyle = this.vignette; g.fillRect(0, 0, W, H);
     g.save();
-    g.font = 'bold 14px "Courier New", monospace';
+    g.font = osdFont;
     g.textBaseline = 'top'; g.shadowColor = '#0c1611'; g.shadowBlur = 3;
+    g.strokeStyle = '#15231b'; g.lineWidth = 2; g.lineJoin = 'round';
     g.fillStyle = '#c2d4c5';
-    g.fillText(channel.code + '  ' + channel.title, 18, 15);
+    osdText(g, channel.code + ' · ' + channel.title + (archive ? ' // ARCHIVE' : ' // LIVE'), 18, 15);
     g.textAlign = 'right';
-    g.fillText(archive ? '回放 ▸' : Math.floor(time * 2) % 2 ? 'REC  ' : 'REC ●', W - 18, 15);
+    osdText(g, archive ? '回放 ▸' : Math.floor(time * 2) % 2 ? 'REC  ' : 'REC ●', W - 18, 15);
     if (!archive && state.bulkheadChoice !== 'SEAL_CHEN' && state.bulkheadChoice !== 'SEAL_BOTH')
-      g.fillText('北阁联机监看', W - 18, H - 30);
+      osdText(g, '北阁联机监看', W - 18, H - 30);
     g.textAlign = 'left';
     if (archive) {
-      g.font = '14px "SimSun", serif';
+      g.font = '14px "SimSun", "Noto Serif CJK SC", "Microsoft YaHei", serif';
       const lines = [''];
       for (const glyph of source.clip.caption) {
         const row = lines.length - 1;
@@ -125,11 +126,11 @@ export class CctvScreen {
       g.fillStyle = 'rgba(9,18,12,.77)'; g.fillRect(12, top - 4, W - 24, lines.length * 18 + 7);
       g.fillStyle = '#d1dcce';
       lines.forEach((line, i) => g.fillText(line, 19, top + i * 18));
-      g.font = 'bold 14px "Courier New", monospace';
+      g.font = osdFont;
     }
     const stamp = archive ? source.clip.stamp.slice(0, -2)
       + String(Number(source.clip.stamp.slice(-2)) + Math.floor(time)).padStart(2, '0') : stationClock(time);
-    g.fillText(stamp, 18, H - 30);
+    osdText(g, stamp, 18, H - 30);
     g.restore();
   }
 }

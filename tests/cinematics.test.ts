@@ -1,5 +1,7 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import * as THREE from 'three';
+import type { CctvScreen } from '../src/graphics/cctvScreen';
+import { CCTV_CHANNELS, CCTV_INPUTS, CCTV_WIDTH, CCTV_HEIGHT, getCctvArchiveClip } from '../src/systems/cctv';
 import { ENDING_SECONDS, EXIT_STAIRS, crossedEndingCues, fallSightline, sampleEnding, sampleShenViewport,
   stairHeight, type CameraPose, type CinematicEnding, type ShenViewportState } from '../src/graphics/endingChoreography';
 import { buildBunkerWorld, type BunkerWorld } from '../src/graphics/worldBuilder';
@@ -241,6 +243,57 @@ describe('staging in the bunker', () => {
     world.updateHorrorVisuals(state.horror,camera.position,camera.getWorldDirection(new THREE.Vector3()),'off',1/30,seconds);
     scene.updateMatrixWorld(true);
   }
+
+  it('reads the selected bunker camera target into the console in the same field and restores the renderer', () => {
+    let target:THREE.WebGLRenderTarget|null=null;
+    const bank=named('cctv_desk'), original=new THREE.WebGLRenderTarget(2,2);
+    target=original;
+    const render=vi.fn((_scene:THREE.Scene,_camera:THREE.Camera)=>{
+      expect(target).toMatchObject({width:CCTV_WIDTH,height:CCTV_HEIGHT});
+      expect(bank.visible).toBe(false);
+    });
+    const read=vi.fn((_target:THREE.WebGLRenderTarget,_x:number,_y:number,_w:number,_h:number,out:Uint8Array)=>{
+      out.set([38,96,187,255]);
+    });
+    const renderer={xr:{enabled:false},shadowMap:{autoUpdate:true,needsUpdate:false},autoClear:true,
+      getRenderTarget:()=>target,getActiveCubeFace:()=>0,getActiveMipmapLevel:()=>0,
+      setRenderTarget:(t:THREE.WebGLRenderTarget)=>{target=t;},render,readRenderTargetPixels:read};
+    const screen={draw:vi.fn()};
+    for(const channel of CCTV_INPUTS) {
+      const source={mode:'live' as const,channel,pan:.16};
+      const mount=named(CCTV_CHANNELS[channel].code), neutral=mount.rotation.y;
+      world.renderCctvConsoleFrame(renderer as unknown as THREE.WebGLRenderer,source,state,screen as unknown as CctvScreen);
+      expect(render.mock.lastCall).toEqual([scene,mount]); expect(mount.rotation.y).toBeCloseTo(neutral-.16);
+      expect(read.mock.lastCall!.slice(1,5)).toEqual([0,0,CCTV_WIDTH,CCTV_HEIGHT]);
+      const [field,selected]=screen.draw.mock.lastCall!;
+      expect([...field.slice(0,4)]).toEqual([38,96,187,255]); expect(selected).toEqual(source);
+      expect(target).toBe(original); expect(bank.visible).toBe(true);
+    }
+    const play={mode:'archive' as const,clip:getCctvArchiveClip(3,[]),playhead:0};
+    world.renderCctvConsoleFrame(renderer as unknown as THREE.WebGLRenderer,play,state,screen as unknown as CctvScreen);
+    expect(render.mock.lastCall![0]).not.toBe(scene); expect(screen.draw.mock.lastCall![0]).toBeInstanceOf(Uint8Array);
+    original.dispose();
+  });
+
+  it('keeps the chamber behind the grille matte, deep and free of hand and face shadow projections', () => {
+    const back=named('Inspection chamber back wall') as THREE.Mesh<THREE.BoxGeometry,THREE.MeshPhysicalMaterial>;
+    expect(back.position.z).toBeLessThan(-2);
+    expect(back.receiveShadow).toBe(false);
+    expect(back.material).toMatchObject({roughness:.99,metalness:0,specularIntensity:0});
+    const head=named('Shen Lan behind the grille').getObjectByName('Bowed head')!;
+    for(const part of [head,named('Right hand on the grille'),named('Left hand under the cassette')]) {
+      part.traverse(node=>{if(node instanceof THREE.Mesh) expect(node.castShadow).toBe(false);});
+    }
+    const bars=named('Welded grille'), visitor=new THREE.Vector3(14.74,1.65,-5.825);
+    bars.updateWorldMatrix(true,true);
+    const eyes=head.children.filter(part=>part.name==='Recessed eye');
+    expect(eyes).toHaveLength(2);
+    for(const eye of eyes) {
+      const toEye=eye.getWorldPosition(new THREE.Vector3()).sub(visitor);
+      const ray=new THREE.Raycaster(visitor,toEye.clone().normalize(),0,toEye.length());
+      expect(ray.intersectObject(bars)).toHaveLength(0);
+    }
+  });
 
   it('blocks the exterior at rest, admits real light and moving rain on opening, then reseals', () => {
     const sky=named('Rain at the mountain shaft'),dawn=named('Mountain dawn through EXIT-00') as THREE.DirectionalLight;

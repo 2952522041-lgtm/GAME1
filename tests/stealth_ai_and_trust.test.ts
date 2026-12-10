@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
-import { CONTRADICTIONS } from '../src/data/storyData';
+import { ViewNode } from './helpers/viewNode';
+import { CONTRADICTIONS, CORE_TRUTHS } from '../src/data/storyData';
 import { GameApp, HidingBreath } from '../src/game/GameApp';
 import { buildBunkerWorld, type BunkerWorld, type HidingSpotPose } from '../src/graphics/worldBuilder';
 import {
@@ -431,37 +432,6 @@ describe('breathing under cover', () => {
 
 // These panels only need text, classes, scroll offsets and click handlers.
 // Exercise the production render and delivery methods without a WebGL context.
-class ViewNode {
-  className = '';
-  scrollTop = 0;
-  style: Record<string, string> = {};
-  children: ViewNode[] = [];
-  textContent = '';
-  hidden = false;
-  private listeners = new Map<string, () => void>();
-  private attributes = new Map<string, string>();
-  classList = {
-    contains: (key: string) => this.className.split(' ').includes(key),
-    toggle: (key: string, on: boolean) => {
-      const keys = new Set(this.className.split(' ').filter(Boolean));
-      if (on) keys.add(key); else keys.delete(key);
-      this.className = [...keys].join(' ');
-    },
-    add: (key: string) => this.classList.toggle(key, true),
-    remove: (key: string) => this.classList.toggle(key, false),
-  };
-  append(...children: ViewNode[]) { this.children.push(...children); }
-  set innerHTML(value: string) { this.children = []; this.textContent = value; }
-  setAttribute(key: string, value: string) { this.attributes.set(key, value); }
-  addEventListener(type: string, fn: () => void) { this.listeners.set(type, fn); }
-  click() { this.listeners.get('click')?.(); }
-  querySelectorAll(selector: string): ViewNode[] {
-    return this.children.flatMap(child => [
-      ...(child.classList.contains(selector.slice(1)) ? [child] : []), ...child.querySelectorAll(selector),
-    ]);
-  }
-  querySelector(selector: string) { return this.querySelectorAll(selector)[0]; }
-}
 function panel() {
   vi.stubGlobal('document', { createElement: () => new ViewNode() });
   vi.stubGlobal('window', { matchMedia: () => ({ matches: true }), setTimeout, clearTimeout });
@@ -474,6 +444,33 @@ function panel() {
 
 describe('reactive captions, field notes and debrief', () => {
   afterEach(() => { vi.useRealTimers(); vi.unstubAllGlobals(); });
+
+  it('redacts all eight case-board headings and reveals each title and conclusion only at its own milestone', () => {
+    const { ui, modal } = panel();
+    Object.assign(ui, { activeOverlay: 'case_board', caseTab: 'evidence' });
+    const state = createInitialGameState();
+    ui['renderModal'](state);
+    expect(modal.querySelectorAll('.truth-pill-title').map(n => n.text)).toEqual([
+      '核心疑点 I · 广播里的“周海”', '核心疑点 II · 夜班外包记录', '核心疑点 III · 观察窗后的看守',
+    ]);
+    expect(modal.querySelectorAll('.contradiction-pending').map(n => n.children[0].text)).toEqual(
+      ['待核验疑点 01', '待核验疑点 02', '待核验疑点 03', '待核验疑点 04', '待核验疑点 05']);
+    for (const truth of CORE_TRUTHS) {
+      expect(modal.text).not.toContain(truth.title); expect(modal.text).not.toContain(truth.summary);
+    }
+    for (const link of CONTRADICTIONS) {
+      expect(modal.text).not.toContain(link.title); expect(modal.text).not.toContain(link.conclusion);
+      const solved = { ...state, discoveredEvidence: [link.evidenceA, link.evidenceB], solvedContradictions: [link.id] };
+      ui['renderModal'](solved);
+      expect(modal.querySelectorAll('.contradiction-solved').map(n => n.children[0].text)).toEqual(['✓ ' + link.title]);
+      expect(modal.text).toContain(link.conclusion);
+      for (const truth of CORE_TRUTHS) {
+        expect(modal.text.includes(truth.title)).toBe(truth.isUnlocked(solved));
+        expect(modal.text.includes(truth.summary)).toBe(truth.isUnlocked(solved));
+      }
+      ui['renderModal'](state);
+    }
+  });
 
   it('delivers a room entry, an evidence follow-up and an isolated whisper without interrupting play', () => {
     vi.useFakeTimers();

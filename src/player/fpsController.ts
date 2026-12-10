@@ -168,6 +168,7 @@ export class FpsController {
   private readonly lamp = new THREE.Group();
   private readonly spot = new THREE.SpotLight(WHITE, 0, 23, WHITE_ANGLE, 0.30, 2);
   private readonly fill = new THREE.SpotLight(WHITE, 0, 8, 0.68, 0.96, 2);
+  private readonly cuffBounce = new THREE.PointLight(0xe2d8c9, 0, .9, 2);
   private readonly cone = makeCone();
   private readonly beamDirection = new THREE.Vector3();
   private readonly orientation = new THREE.Quaternion();
@@ -193,6 +194,10 @@ export class FpsController {
     this.spot.target.position.set(0, 0, -1);
     this.fill.target = this.spot.target;
     this.viewmodel.emitter.add(this.spot, this.spot.target, this.fill, this.cone);
+    this.cuffBounce.name = 'Reflected light on jacket cuff';
+    this.cuffBounce.position.set(-.13, .14, .085);
+    this.cuffBounce.layers.set(VIEWMODEL_LAYER);
+    this.viewmodel.body.add(this.cuffBounce);
     this.lamp.add(this.viewmodel.root);
     scene.add(this.lamp);
     this.setPose([0, EYE, 2.2], 0, 0);
@@ -643,6 +648,7 @@ export class FpsController {
   private updateLight(elapsed: number, threat: number): void {
     const dt = Math.min(elapsed, MAX_FRAME_TIME);
     this.updateHand(dt);
+    this.cuffBounce.intensity = .32 * this.handFit ** 2;
 
     const mode = this.flashlightMode;
     this.battery = clamp(this.battery + elapsed * (mode === 'off' ? 0.14 : mode === 'uv' ? -0.48 : -0.29), 0, 100);
@@ -715,6 +721,7 @@ export class FpsController {
     if (!this.hadViewmodelLayer) this.camera.layers.disable(VIEWMODEL_LAYER);
     this.spot.dispose();
     this.fill.dispose();
+    this.cuffBounce.dispose();
     this.cone.geometry.dispose();
     this.cone.material.dispose();
   }

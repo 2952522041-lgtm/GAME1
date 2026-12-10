@@ -3,7 +3,7 @@ import {
   type StoryDialogueChoice,
 } from '../data/storyData';
 import type {
-  BulkheadChoice, DocumentId, EvidenceId, GameState, KeyItemId, PowerZoneId, StalkerState, StoryAct,
+  ArtifactSide, BulkheadChoice, DocumentId, EvidenceId, GameState, KeyItemId, PowerZoneId, StalkerState, StoryAct,
   TapeId, TapePlaybackMode,
 } from '../types';
 
@@ -30,7 +30,7 @@ export function createInitialGameState(): GameState {
       ZONE_CORRIDOR: POWER_ZONES.ZONE_CORRIDOR.defaultOn, ZONE_DORM_ARC: POWER_ZONES.ZONE_DORM_ARC.defaultOn,
       ZONE_ISO: POWER_ZONES.ZONE_ISO.defaultOn, ZONE_EXIT_VALVE: POWER_ZONES.ZONE_EXIT_VALVE.defaultOn,
     },
-    discoveredDocuments: [], uvScannedDocuments: [], collectedTapes: [], decodedTapes: [], keyItems: [],
+    discoveredDocuments: [], viewedDocumentBacks: [], uvScannedDocuments: [], collectedTapes: [], decodedTapes: [], keyItems: [],
     discoveredEvidence: [], solvedContradictions: [], dormLockerUnlocked: false, archiveCabinetUnlocked: false,
     secretStashOpened: false, wheelMountedOnExit: false, bulkheadChoice: 'none', chenTrust: 0, shenTrust: 0,
     seenDialogues: [], activeDialogueId: null, hintLevelsUnlocked: {}, ending: 'none', notes: '',
@@ -118,17 +118,29 @@ export function discoverDocument(state: GameState, docId: DocumentId): GameState
 
 export function inspectDocumentBack(state: GameState, docId: DocumentId): GameState {
   if (state.ending !== 'none' || !state.discoveredDocuments.includes(docId)) return state;
-  const next = withEvidence(state, ...DOCUMENTS[docId].backUnlocksEvidence ?? []);
+  const backs = add(state.viewedDocumentBacks, docId);
+  const next = withEvidence(backs === state.viewedDocumentBacks ? state : { ...state, viewedDocumentBacks: backs },
+    ...DOCUMENTS[docId].backUnlocksEvidence ?? []);
   // The inspector shows the same passage as turning the sheet over during a call.
   if (docId === 'DOC-ORDER' && !state.seenDialogues.includes(ORDER_BACK_READING_ID)) {
     return { ...next, seenDialogues: [...next.seenDialogues, ORDER_BACK_READING_ID] };
   }
   return next;
 }
-export function uvScanDocument(state: GameState, docId: DocumentId): GameState {
+export function isDocumentBackKnown(state: GameState, docId: DocumentId): boolean {
+  const doc = DOCUMENTS[docId];
+  return state.viewedDocumentBacks.includes(docId)
+    || !!doc.backUnlocksEvidence?.some(id => state.discoveredEvidence.includes(id))
+    || (docId === 'DOC-ORDER' && state.seenDialogues.includes(ORDER_BACK_READING_ID))
+    || (!!doc.uvBackText?.length && !doc.uvFrontText?.length && state.uvScannedDocuments.includes(docId));
+}
+
+export function uvScanDocument(state: GameState, docId: DocumentId, side?: ArtifactSide): GameState {
   if (state.ending !== 'none' || !state.discoveredDocuments.includes(docId) || state.uvScannedDocuments.includes(docId)) return state;
+  const doc = DOCUMENTS[docId];
+  if (!(side !== 'back' && doc.uvFrontText?.length) && !(side !== 'front' && doc.uvBackText?.length)) return state;
   return withEvidence({ ...state, uvScannedDocuments: add(state.uvScannedDocuments, docId) },
-    ...DOCUMENTS[docId].uvUnlocksEvidence ?? []);
+    ...doc.uvUnlocksEvidence ?? []);
 }
 export function discoverBloodTrail(state: GameState): GameState {
   if (state.ending !== 'none' || state.horror.bloodTrailDiscovered) return state;

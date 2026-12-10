@@ -219,6 +219,11 @@ describe('first-person integration', () => {
   it('hides the physical model immediately on camera handoff, including live CCTV during exploration', () => {
     const { player, camera, body, spot, frame } = playerRig();
     const cctv = new THREE.PerspectiveCamera();
+    const bounce = body.getObjectByName('Reflected light on jacket cuff') as THREE.PointLight;
+    expect(bounce.distance).toBe(.9);
+    expect(bounce.intensity).toBeGreaterThan(0);
+    expect(camera.layers.test(bounce.layers)).toBe(true);
+    expect(cctv.layers.test(bounce.layers)).toBe(false);
     body.traverse(node => {
       if (node instanceof THREE.Mesh) {
         expect(camera.layers.test(node.layers)).toBe(true);
@@ -303,6 +308,8 @@ describe('first-person integration', () => {
     }
     const tucked = grip.scale.x;
     expect(tucked).toBeLessThan(0.95);
+    const bounce = body.getObjectByName('Reflected light on jacket cuff') as THREE.PointLight;
+    const tuckedLight = bounce.intensity;
     front.active = jamb.active = false;
     player.update(0);
     expect(grip.scale.x).toBeCloseTo(tucked, 7);
@@ -310,6 +317,12 @@ describe('first-person integration', () => {
     expect(grip.scale.x).to.be.within(tucked, 0.99);
     frame(90);
     expect(grip.scale.x).toBe(1);
+    expect(bounce.intensity * tucked ** 2).toBeCloseTo(tuckedLight, 7);
+    front.active = true;
+    player.setPose([0, 1.65, 0], 0, 0);
+    expect(bounce.intensity).toBeLessThan(.32);
+    player.setPose([0, 1.65, 8], 0, 0);
+    expect(bounce.intensity).toBeCloseTo(.32, 7);
   });
 
   it('shares the boot rhythm with the hand, tucks at a sprint, steadies in a crouch and follows the wrist on a turn', async () => {

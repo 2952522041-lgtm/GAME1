@@ -1,6 +1,6 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
-import type { DocumentSpec, TapeSpec } from '../types';
+import type { ArtifactSide as Side, DocumentSpec, TapeSpec } from '../types';
 import {
   artifactUvLines, createArtifactReliefTexture, createArtifactTexture, createArtifactUvTexture,
   createPaperPBR, createValvePaintPBR, createTapeLabelTexture, createTapeSpineTexture, disposeMeshResources,
@@ -8,7 +8,6 @@ import {
 } from './textures';
 
 type Evidence = DocumentSpec | TapeSpec | 'wheel';
-type Side = 'front' | 'back';
 export interface EvidenceModel {
   object: THREE.Group;
   center: THREE.Vector3;
@@ -714,7 +713,10 @@ function lunchbox(parent:THREE.Group,front:THREE.MeshStandardMaterial,back:THREE
   solid(box,tin,[back,steel,steel],0,0,.020).name='Engraved lunchbox underside';
   const seam=new THREE.MeshStandardMaterial({color:0x504a3b,roughness:.90});
   solid(box,molding(roundedRect(w+.0008,h+.0008,corner),.0032,.00075),seam,0,0,.0391);
-  solid(box,molding(roundedRect(w,h,corner),.005,.00145),bead,0,0,.0409);
+  // Roll only the perimeter. A solid cap here breaks through the pressed-in dent.
+  const lip=roundedRect(w,h,corner);
+  lip.holes.push(roundedRect(w-.007,h-.007,corner-.0035));
+  solid(box,molding(lip,.0048,.0008),bead,0,0,.0405);
   const lid=surfaceGrid(62,42,(u,v)=>{
     const y=(v-.5)*h, dy=Math.max(0,Math.abs(y)-h/2+corner);
     const half=w/2-corner+Math.sqrt(Math.max(0,corner**2-dy**2)), x=(2*u-1)*half;
@@ -727,7 +729,7 @@ function lunchbox(parent:THREE.Group,front:THREE.MeshStandardMaterial,back:THREE
   });
   const engraving=new THREE.MeshPhysicalMaterial({map:front.map,roughness:1,metalness:1,metalnessMap:front.bumpMap,
     roughnessMap:front.bumpMap,bumpMap:front.bumpMap,bumpScale:.00035,clearcoat:.26,clearcoatRoughness:.51});
-  solid(box,atlasRegion(lid,'lid'),engraving);
+  solid(box,atlasRegion(lid,'lid'),engraving).name='Pressed lunchbox lid';
   for (const sign of [-1,1]) {
     const x=sign*(w*.5+.0006);
     wire(box,[[x,-.012,.038],[x+sign*.002,-.012,.028],[x+sign*.002,.012,.028],[x,.012,.038]],.0011,bead);
@@ -820,6 +822,7 @@ function wristwatch(parent:THREE.Group,atlas:THREE.Texture) {
 function personalEffects(object:THREE.Group,spec:DocumentSpec,ink:EvidenceModel['ink']) {
   const steel=brushed(0xaaa99c), paper=createPaperPBR();
   const front=printedSide(spec,'front',paper,ink), back=printedSide(spec,'back',steel,ink);
+  front.bumpScale=.00009;
   lunchbox(object,front,back,steel); inhaler(object,front.map!); wristwatch(object,front.map!);
   const w=.165,h=.043, card=roundedRect(w,h,.0009);
   card.holes.push(bore(-w/2+.0046,h/2-.0048,.0016));
@@ -906,9 +909,9 @@ export function buildEvidenceModel(spec: Evidence): EvidenceModel {
 }
 
 const beamAngle = .56, uvAngle = .34;
-const warmKey = new THREE.Color(0xffead0), uvKey = new THREE.Color(0x5a438f);
-const coldRim = new THREE.Color(0xaacddd), uvRim = new THREE.Color(0x817b9e);
-const sky = new THREE.Color(0xc0ceca), uvSky = new THREE.Color(0x777890);
+const warmKey = new THREE.Color(0xffead0), uvKey = new THREE.Color(0x8760df);
+const coldRim = new THREE.Color(0xaacddd), uvRim = new THREE.Color(0x8b8bd7);
+const sky = new THREE.Color(0xc0ceca), uvSky = new THREE.Color(0x9985cb);
 
 function beamDust() {
   const positions = [], phases = [], random = seededRandom(36507);
@@ -960,6 +963,10 @@ export class InspectViewer {
   readonly scene = new THREE.Scene();
   readonly camera = new THREE.PerspectiveCamera(33, 1, .005, 4);
   onUvRevealed?: (side: Side) => void;
+  onSideViewed?: (side: Side) => void;
+  private side: Side = 'front';
+  get visibleSide() { return this.side; }
+  hasUvExposure(side: Side) { return this.revealed.has(side); }
 
   private readonly pivot = new THREE.Group();
   private readonly key = new THREE.SpotLight(0xffe6c5, 1, 0, beamAngle, .64, 2);
@@ -1074,6 +1081,7 @@ export class InspectViewer {
     next.object.position.sub(next.center);
     this.pivot.add(next.object);
     this.revealed.clear();
+    this.side = 'front';
     const document = spec !== 'wheel' && 'frontText' in spec ? spec : undefined;
     this.facePitch = document?.kind === 'hardhat' ? -.92 : 0;
     this.pitch = this.facePitch || (document ? -.11 : -.25);
@@ -1231,6 +1239,12 @@ export class InspectViewer {
     }
     this.pivot.rotation.set(this.pitch, this.yaw, 0, 'YXZ');
     if (Math.abs(lastYaw-this.yaw)+Math.abs(lastPitch-this.pitch)>.00018) this.key.shadow.needsUpdate=true;
+    // A small dead band keeps an edge-on sheet from toggling the transcript on each drag sample.
+    const facing = Math.cos(this.pitch) * Math.cos(this.yaw);
+    if ((this.side === 'front' && facing < -.14) || (this.side === 'back' && facing > .14)) {
+      this.side = facing > 0 ? 'front' : 'back';
+      this.onSideViewed?.(this.side);
+    }
   }
 
   private illuminate(dt: number) {
@@ -1251,12 +1265,12 @@ export class InspectViewer {
     this.uvLamp.value.copy(this.key.position).applyMatrix4(this.camera.matrixWorldInverse);
     this.uvAxis.value.subVectors(this.key.target.position,this.key.position).transformDirection(this.camera.matrixWorldInverse);
     this.key.color.copy(warmKey).lerp(uvKey, g);
-    this.key.intensity = this.span ** 2 * lerp(8.0, 2.0, g);
+    this.key.intensity = this.span ** 2 * lerp(8.0, 4.6, g);
     this.rim.color.copy(coldRim).lerp(uvRim, g);
-    this.rim.intensity = lerp(1.18, .42, g);
+    this.rim.intensity = lerp(1.18, .65, g);
     this.fill.color.copy(sky).lerp(uvSky, g);
-    this.fill.intensity = lerp(.54, .26, g);
-    this.scene.environmentIntensity = lerp(.32, .035, g);
+    this.fill.intensity = lerp(.54, .40, g);
+    this.scene.environmentIntensity = lerp(.32, .06, g);
     this.dust.material.uniforms.uvMix.value = g;
     this.dust.material.uniforms.time.value += dt;
 
@@ -1325,6 +1339,7 @@ export class InspectViewer {
     this.pivot.clear();
     this.model = undefined;
     this.onUvRevealed = undefined;
+    this.onSideViewed = undefined;
     this.scene.clear();
     this.renderer.dispose();
     this.renderer.forceContextLoss();

@@ -7,7 +7,7 @@ import type { BulkheadChoice, EvidenceId, GameState, HorrorEvent, RoomId, TapePl
 import {
   advanceStoryAct, applyTapeDecode, attemptExitEscape, canSealBoth, chooseBulkheadSeal, chooseDialogueOption,
   collectKeyItem, collectTape, createInitialGameState, discoverBloodTrail, discoverDocument, evaluateTapePlayback,
-  getActiveZoneCount, getAvailableDialogueChoices, inspectDocumentBack, isPowerOverloaded, isZonePowered,
+  getActiveZoneCount, getAvailableDialogueChoices, inspectDocumentBack, isDocumentBackKnown, isPowerOverloaded, isZonePowered,
   mountExitWheel, startDialogue, togglePowerZone, tryLinkContradiction, tryOpenSecretStash,
   tryUnlockArchiveCabinet, tryUnlockDormLocker, unlockNextHintTier, uvScanDocument,
 } from '../src/systems/storyEngine';
@@ -874,6 +874,22 @@ function replaceField(s: GameState, path: string, replacement: unknown): string 
 afterEach(() => vi.unstubAllGlobals());
 
 describe('durable V2 saves', () => {
+  it('remembers an ordinary flipped item and recovers prior evidence from a V2 slot without flip history', () => {
+    const store=memoryStorage();
+    let state=discoverDocument(createInitialGameState(),'ITEM-ZHOU-REMAINS');
+    state=inspectDocumentBack(state,'ITEM-ZHOU-REMAINS');
+    expect(saveGameState(state)).toBe(true);
+    expect(loadGameState()!.viewedDocumentBacks).toEqual(['ITEM-ZHOU-REMAINS']);
+    state=discoverDocument(tryUnlockArchiveCabinet(state,'0419'),'DOC-PHOTO');
+    const legacy=JSON.parse(JSON.stringify(inspectDocumentBack(state,'DOC-PHOTO')));
+    delete legacy.viewedDocumentBacks;
+    store.setItem(SAVE_KEY,JSON.stringify(legacy));
+    const restored=loadGameState()!;
+    expect(restored.viewedDocumentBacks).toEqual([]);
+    expect(isDocumentBackKnown(restored,'DOC-PHOTO')).toBe(true);
+    expect(isDocumentBackKnown(restored,'ITEM-ZHOU-REMAINS')).toBe(false);
+    expect(uvScanDocument(restored,'DOC-PHOTO','back')).toBe(restored);
+  });
   it('loads original V2 slots, deduces existing proof, and starts the right remaining encounter', () => {
     const store = memoryStorage();
     const cover = input('DOR-04', { inHidingSpot: true });

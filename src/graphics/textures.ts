@@ -1,6 +1,6 @@
 import { stationClock } from '../systems/cctv';
 import * as THREE from 'three';
-import type { DocumentSpec, TapeSpec } from '../types';
+import type { ArtifactSide, DocumentSpec, TapeSpec } from '../types';
 import concreteWallAlbedo from '../assets/textures/concrete_wall_albedo.jpg';
 import concreteWallNormal from '../assets/textures/concrete_wall_normal.jpg';
 import concreteWallRough from '../assets/textures/concrete_wall_rough.jpg';
@@ -1326,7 +1326,6 @@ export function disposeMeshResources(root:THREE.Object3D) {
   for(const geo of geometries)geo.dispose();
 }
 
-type ArtifactSide = 'front' | 'back';
 const scriptFont = '"STXingkai", "FZShuti", "Kaiti SC", "KaiTi", "STKaiti", "AR PL UKai CN", "Noto Serif CJK SC", serif';
 const songFont = '"SimSun", "Songti SC", "Noto Serif CJK SC", serif';
 
@@ -1844,9 +1843,10 @@ export const photoBadgeUv = {
 function reflectionBadge(g: Ink, exposed: boolean, name: string) {
   g.save(); g.translate(badgeOnFilm.x,badgeOnFilm.y); g.rotate(.12);
   if (exposed) {
-    g.shadowColor='#748ded'; g.shadowBlur=4;
-    border(g,-1,0,47,19,'#7a9cce',.9);
-    print(g,name,3,16,17,'#caffec',songFont,'700',40);
+    g.shadowColor='#9078ff'; g.shadowBlur=2;
+    border(g,-1,0,47,19,'#7d80d1',.9);
+    g.shadowBlur=.7;
+    print(g,name,3,16,19,'#98f5ff',songFont,'700',40);
   } else {
     g.fillStyle='#7c8274'; g.fillRect(0,0,46,19);
     g.fillStyle='#70776d'; g.fillRect(2,3,36,12);
@@ -2119,11 +2119,11 @@ function remainsPrint(g: Ink,spec:DocumentSpec,side:ArtifactSide,r:Random) {
     print(g,'吸入用　　批号 0107',19,96,19,'#e1dfcb',songFont);
   });
   region(g,remainsRegions.tag,(w,h)=>{
-    g.fillStyle='#d5c9a9'; g.fillRect(0,0,w,h); border(g,9,9,w-18,h-18,'#89795c',1);
-    print(g,'职工医务室　／　领药联',31,58,39,'#79504a',songFont,'700');
+    g.fillStyle='#ded4bb'; g.fillRect(0,0,w,h); border(g,9,9,w-18,h-18,'#89795c',1);
+    print(g,'职工医务室　／　领药联',31,58,40,'#583936',songFont,'700');
     stroke(g,[[32,77],[w-34,77]],'#a47b6c',2);
-    handwriting(g,['周海　　 沙丁胺醇气雾剂　壹支'],33,88,w-133,65,44,'#414b4b',r);
-    print(g,'二〇〇一年十一月十四日　／　'+spec.roomId,35,211,30,'#635e50',songFont);
+    handwriting(g,['周海　　 沙丁胺醇气雾剂　壹支'],33,85,w-133,81,49,'#233337',r);
+    print(g,'二〇〇一年十一月十四日　／　'+spec.roomId,35,212,33,'#3c3c32',songFont,'600',w-180);
     seal(g,'七号站职工医务室',w-95,166,58,r);
   });
   printGrain(g,w,h,.39);

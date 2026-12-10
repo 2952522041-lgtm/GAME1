@@ -19,10 +19,12 @@ import {
   evaluateTapePlayback,
   getActiveZoneCount,
   getAvailableDialogueChoices,
+  isDocumentBackKnown,
   isPowerOverloaded,
   isZonePowered,
 } from '../systems/storyEngine';
 import type {
+  ArtifactSide,
   BulkheadChoice,
   DocumentId,
   EvidenceId,
@@ -55,11 +57,11 @@ export interface OverlayCallbacks {
   onCloseOverlay: () => void;
   onOpenCaseBoard: () => void;
   onOpenInspect: (target: InspectTarget, returnToBoard?: boolean) => void;
-  onInspectBack: (docId: DocumentId) => void;
-  onInspectUvReveal: (docId: DocumentId) => void;
+  onInspectBack: (docId: DocumentId) => GameState;
+  onInspectUvReveal: (docId: DocumentId, side: ArtifactSide) => GameState;
   onInspectUvToggle: (enabled: boolean) => void;
   onToggleZone: (zoneId: PowerZoneId) => void;
-  onCctvFrame: (source: CctvSource, state: MonitorState, screen: CctvScreen, signal: AbortSignal) => Promise<void>;
+  onCctvFrame: (source: CctvSource, state: MonitorState, screen: CctvScreen) => void;
   onCctvSwitch: () => void;
   onCctvServo: (active: boolean) => void;
   onStartTape: (tapeId: TapeId, mode: TapePlaybackMode) => void;
@@ -101,6 +103,11 @@ const ENDING_META: Record<Exclude<GameState['ending'], 'none'>, { kicker: string
 };
 
 const TOTAL_EVIDENCE = Object.keys(EVIDENCE_CATALOG).length;
+const LOCKED_TRUTH_TITLES: Record<string, string> = {
+  chen_fake: '核心疑点 I · 广播里的“周海”',
+  monthly_trap: '核心疑点 II · 夜班外包记录',
+  shen_guilt: '核心疑点 III · 观察窗后的看守',
+};
 
 function el<K extends keyof HTMLElementTagNameMap>(
   tag: K,
@@ -138,7 +145,6 @@ class CctvMonitor {
   private readonly held = new Map<string, number>();
   private targetPan = 0;
   private moving = false;
-  private fields = new AbortController();
   private mode: 'live' | 'archive' = 'live';
   private channel: CctvIndex = 0;
   private recording: CctvIndex = 3;
@@ -146,9 +152,9 @@ class CctvMonitor {
   private lastField = -1;
   private clip;
 
-  constructor(private readonly cb: OverlayCallbacks, private readonly evidence: readonly EvidenceId[],
+  constructor(private readonly cb: OverlayCallbacks, private state: GameState,
     private readonly pans: number[]) {
-    this.clip = getCctvArchiveClip(this.recording, evidence);
+    this.clip = getCctvArchiveClip(this.recording, state.discoveredEvidence);
     this.targetPan = pans[this.channel];
     const face = el('section', 'cctv-console');
     face.setAttribute('role', 'dialog');
@@ -203,7 +209,7 @@ class CctvMonitor {
     this.caption.textContent = live ? '' : this.clip.caption;
     for (const i of CCTV_INPUTS) {
       const key = this.selector.children[i] as HTMLButtonElement;
-      const clip = getCctvArchiveClip(i, this.evidence);
+      const clip = getCctvArchiveClip(i, this.state.discoveredEvidence);
       key.children[1].textContent = live ? CCTV_CHANNELS[i].title : clip.stamp;
       key.children[2].textContent = CCTV_CHANNELS[live ? i : clip.channel].code;
       key.setAttribute('aria-pressed', String(i === (live ? this.channel : this.recording)));
@@ -215,17 +221,15 @@ class CctvMonitor {
 
   private select(mode: 'live' | 'archive', index: CctvIndex): void {
     if (this.mode === mode && index === (mode === 'live' ? this.channel : this.recording)) return;
-    this.fields.abort();
-    this.fields = new AbortController();
     this.stopPan();
     this.mode = mode;
     if (mode === 'live') this.channel = index;
-    else { this.recording = index; this.clip = getCctvArchiveClip(index, this.evidence); }
+    else { this.recording = index; this.clip = getCctvArchiveClip(index, this.state.discoveredEvidence); }
     this.targetPan = this.pans[this.channel];
     this.playhead = 0; this.lastField = -1;
-    this.screen.clear();
     this.cb.onCctvSwitch();
     this.labelControls();
+    this.update(this.state, 0, performance.now() / 1000);
   }
 
   private nudge(dir: number): void { this.targetPan = clampCctvPan(this.targetPan + dir * .045); }
@@ -251,7 +255,8 @@ class CctvMonitor {
     if (down) this.pressPan(code, dir); else this.held.delete(code);
     return true;
   }
-  update(state: MonitorState, dt: number, now: number): void {
+  update(state: GameState, dt: number, now: number): void {
+    this.state = state;
     let dir = 0;
     for (const value of this.held.values()) dir += value;
     this.targetPan = clampCctvPan(this.targetPan + Math.sign(dir) * dt * .47);
@@ -265,12 +270,9 @@ class CctvMonitor {
     this.lastField = field;
     const source: CctvSource = this.mode === 'live' ? { mode: 'live', channel: this.channel, pan: this.pans[this.channel] }
       : { mode: 'archive', clip: this.clip, playhead: this.playhead };
-    const signal = this.fields.signal;
-    void this.cb.onCctvFrame(source, state, this.screen, signal).catch(() => {
-      if (!signal.aborted) this.screen.draw(null, source, state);
-    });
+    this.cb.onCctvFrame(source, state, this.screen);
   }
-  dispose(): void { this.fields.abort(); this.stopPan(); }
+  dispose(): void { this.stopPan(); }
 }
 
 export class OverlayManager {
@@ -320,6 +322,7 @@ export class OverlayManager {
   private inspectTarget: InspectTarget | null = null;
   private inspectReturnBoard = false;
   private inspectUvOn = false;
+  private inspectBackRevealed = false;
   private inspectViewer: InspectViewer | null = null;
   private cctv: CctvMonitor | null = null;
   private readonly cctvPans = [0, 0, 0, 0];
@@ -604,8 +607,10 @@ export class OverlayManager {
     const btn = this.modalLayer.querySelector('.js-uv-btn');
     if (btn) {
       btn.classList.toggle('is-on', this.inspectUvOn);
+      btn.setAttribute('aria-pressed', String(this.inspectUvOn));
       btn.textContent = this.inspectUvOn ? '紫外灯 365nm：已开启 (U)' : '切换 365nm 紫外灯 (U)';
     }
+    if (this.lastState) this.updateInspectTranscript(this.lastState);
   }
 
   handleDialogueHotkeys(code: string, state: GameState): boolean {
@@ -831,8 +836,9 @@ export class OverlayManager {
         this.renderInspectModal(state);
         break;
       case 'cctv_monitor':
-        this.cctv ??= new CctvMonitor(this.cb, state.discoveredEvidence, this.cctvPans);
+        this.cctv ??= new CctvMonitor(this.cb, state, this.cctvPans);
         this.modalLayer.append(this.cctv.root);
+        this.cctv.update(state, 0, performance.now() / 1000);
         this.cctv.root.querySelector<HTMLButtonElement>('.cctv-key[aria-pressed="true"]')?.focus({preventScroll:true});
         break;
       case 'breaker':
@@ -901,14 +907,16 @@ export class OverlayManager {
       ['WASD', '移动（Shift 疾跑 / C 静音蹲伏）'],
       ['鼠标 / 拖拽', '转动视角（支持指针锁定或左键拖拽）'],
       ['F / U', '白光手电 / 365nm 紫外检漏灯'],
-      ['E', '检视实物、钻入掩体躲藏、按住摇闸、操作设备'],
+      ['E', '检视实物、躲入掩体、按住摇闸、', '操作设备'],
       ['空格', '在藏身处按住屏息，松开换气'],
       ['Tab', '打开案件卷宗、人物档案与拆谎台'],
       ['1 - 5', '对讲机对话分支快速回应'],
       ['Esc', '关闭界面 / 暂停与音量设置'],
     ];
-    for (const [k, v] of items) {
-      grid.append(el('kbd', '', k), el('span', '', v));
+    for (const [k, v, finalAction] of items) {
+      const detail = el('span', '', v);
+      if (finalAction) detail.append(el('span', 'keep-phrase', finalAction));
+      grid.append(el('kbd', '', k), detail);
     }
     right.append(grid, el('div', 'title-audio-tip', '建议佩戴耳机游玩。所有空间音效、管道敲击、呼吸与磁带均实时合成。'));
 
@@ -922,6 +930,12 @@ export class OverlayManager {
     const isTape = !isWheel && this.inspectTarget in TAPES;
     const doc = !isWheel && !isTape ? DOCUMENTS[this.inspectTarget as DocumentId] : null;
     const tape = isTape ? TAPES[this.inspectTarget as TapeId] : null;
+    this.inspectBackRevealed = !!doc && isDocumentBackKnown(state, doc.id);
+    const revealBack = () => {
+      if (!doc || this.inspectBackRevealed) return;
+      this.inspectBackRevealed = true;
+      this.lastState = this.cb.onInspectBack(doc.id);
+    };
 
     const backdrop = el('div', 'modal-backdrop');
     const shell = el('div', 'modal-shell');
@@ -953,8 +967,10 @@ export class OverlayManager {
     const flipBtn = el('button', 'btn', '翻转背面');
     flipBtn.type = 'button';
     flipBtn.addEventListener('click', () => {
-      this.inspectViewer?.flip();
-      if (doc) this.cb.onInspectBack(doc.id);
+      const side = this.inspectViewer?.visibleSide === 'front' ? 'back' : 'front';
+      this.inspectViewer?.flip(side);
+      if (side === 'back') revealBack();
+      this.updateInspectTranscript(this.lastState ?? state);
     });
     const uvBtn = el(
       'button',
@@ -962,6 +978,7 @@ export class OverlayManager {
       this.inspectUvOn ? '紫外灯 365nm：已开启 (U)' : '切换 365nm 紫外灯 (U)',
     );
     uvBtn.type = 'button';
+    uvBtn.setAttribute('aria-pressed', String(this.inspectUvOn));
     uvBtn.addEventListener('click', () => this.toggleInspectUv());
     leftBtns.append(flipBtn, uvBtn);
     bar.append(leftBtns, el('span', 'hud-meta', '拖动 360° 旋转 · 滚轮缩放'));
@@ -976,9 +993,15 @@ export class OverlayManager {
 
     this.updateInspectTranscript(state);
 
-    this.inspectViewer = new InspectViewer(canvas, () => {
-      if (doc) this.cb.onInspectUvReveal(doc.id);
+    this.inspectViewer = new InspectViewer(canvas, side => {
+      if (doc) this.lastState = this.cb.onInspectUvReveal(doc.id, side);
+      this.updateInspectTranscript(this.lastState ?? state);
     });
+    this.inspectViewer.onSideViewed = side => {
+      flipBtn.textContent = side === 'front' ? '翻转背面' : '翻回正面';
+      if (side === 'back') revealBack();
+      this.updateInspectTranscript(this.lastState ?? state);
+    };
     if (isWheel) this.inspectViewer.setItem('wheel');
     else if (tape) this.inspectViewer.setItem(tape);
     else if (doc) this.inspectViewer.setItem(doc);
@@ -989,6 +1012,7 @@ export class OverlayManager {
   private updateInspectTranscript(state: GameState): void {
     const host = this.modalLayer.querySelector('.js-inspect-transcript');
     if (!host || !this.inspectTarget) return;
+    const wasRedacted = !!host.querySelector('.back-redacted');
     host.innerHTML = '';
 
     if (this.inspectTarget === 'wheel') {
@@ -1028,22 +1052,33 @@ export class OverlayManager {
 
     if (doc.backText.length > 0) {
       const backSec = el('div', 'doc-section');
-      backSec.append(el('div', 'doc-section-label', '背面细节（点击「翻转背面」细查）'));
-      for (const line of doc.backText) backSec.append(el('p', '', line));
+      backSec.append(el('div', 'doc-section-label', '背面细节'));
+      if (this.inspectBackRevealed) {
+        if (wasRedacted) backSec.classList.add('back-newly-read');
+        for (const line of doc.backText) backSec.append(el('p', '', line));
+      } else {
+        backSec.append(el('p', 'back-redacted', '尚未翻看背面。点击「翻转背面」或拖动模型细查。'));
+      }
       host.append(backSec);
     }
 
     const hasUv = Boolean(doc.uvFrontText?.length || doc.uvBackText?.length);
     if (hasUv) {
-      const scanned = state.uvScannedDocuments.includes(doc.id);
-      const uvSec = el('div', `doc-section${scanned ? ' is-uv' : ''}`);
-      uvSec.append(el('div', 'doc-section-label', scanned ? '365nm 紫外荧光显影' : '紫外显影区（未照射）'));
-      if (scanned) {
-        for (const line of [...(doc.uvFrontText ?? []), ...(doc.uvBackText ?? [])]) {
-          uvSec.append(el('p', '', line));
-        }
+      const side = this.inspectViewer?.visibleSide ?? 'front';
+      const visibleInk = side === 'front' ? doc.uvFrontText : doc.uvBackText;
+      const recorded = state.uvScannedDocuments.includes(doc.id);
+      const exposed = (face: ArtifactSide) => recorded || this.inspectViewer?.hasUvExposure(face);
+      const uvSec = el('div', `doc-section${this.inspectUvOn ? ' is-uv' : ''}`);
+      uvSec.append(el('div', 'doc-section-label', '紫外显影区 · 365nm ' + (this.inspectUvOn ? '已开启' : '已关闭')));
+      if (this.inspectUvOn && !visibleInk?.length) {
+        uvSec.append(el('p', '', side === 'front' ? '请翻至背面照射紫外灯。' : '请翻至正面照射紫外灯。'));
+      } else if (this.inspectUvOn) {
+        const lines = exposed(side) ? visibleInk! : ['正在照射。将灯斑对准字迹。'];
+        for (const line of lines) uvSec.append(el('p', '', line));
       } else {
-        uvSec.append(el('p', '', '表面似乎有荧光粉笔或旧检验液的暗痕。点击左侧「切换 365nm 紫外灯」并翻转旋转查看。'));
+        const notes = [...(exposed('front') ? doc.uvFrontText ?? [] : []), ...(exposed('back') ? doc.uvBackText ?? [] : [])];
+        if (notes.length) uvSec.append(el('p', '', '显影记录'), ...notes.map(line => el('p', '', line)));
+        else uvSec.append(el('p', '', '开启紫外灯，检查物证两面。'));
       }
       host.append(uvSec);
     }
@@ -1452,7 +1487,7 @@ export class OverlayManager {
 
   private renderCaseBoardModal(state: GameState): void {
     const backdrop = el('div', 'modal-backdrop');
-    const shell = el('div', 'modal-shell');
+    const shell = el('div', this.caseTab === 'evidence' ? 'modal-shell case-evidence' : 'modal-shell');
     const header = el('div', 'modal-header');
     const tg = el('div', 'modal-title-group');
     tg.append(
@@ -1519,8 +1554,8 @@ export class OverlayManager {
         const done = truth.isUnlocked(state);
         const pill = el('div', `truth-pill${done ? ' is-done' : ''}`);
         pill.append(
-          el('div', 'truth-pill-title', `${done ? '✓ 已查明' : '○ 未查明'} · ${truth.title}`),
-          el('div', 'truth-pill-desc', done ? truth.summary : '继续搜查各室证物与录音，拼出这段真相。'),
+          el('div', 'truth-pill-title', done ? `✓ 已查明 · ${truth.title}` : LOCKED_TRUTH_TITLES[truth.id] ?? '待查疑点'),
+          el('div', 'truth-pill-desc', done ? truth.summary : '未查明 · 待补证物与录音。'),
         );
         truthStrip.append(pill);
       }
@@ -1615,9 +1650,11 @@ export class OverlayManager {
       }
 
       const center = el('div', 'case-pane');
+      const instructions = el('div', 'hud-meta', '成对证物会自动归档。选取两条线索可');
+      instructions.append(el('span', 'keep-phrase', '手动核对。'));
       center.append(
         el('div', 'case-pane-title', `「戳穿谎言」核心破绽 (${state.solvedContradictions.length}/${CONTRADICTIONS.length})`),
-        el('div', 'hud-meta', '收齐成对关键证物时会自动记入破绽；也可在此手动复核比对。'),
+        instructions,
       );
       const linker = el('div', 'linker-box');
       const slotA = el('div', 'linker-slot');
@@ -1651,7 +1688,7 @@ export class OverlayManager {
       linkActions.append(compareBtn, clearBtn);
       center.append(linker, linkActions);
 
-      for (const c of CONTRADICTIONS) {
+      for (const [index, c] of CONTRADICTIONS.entries()) {
         const solved = state.solvedContradictions.includes(c.id);
         const hasA = state.discoveredEvidence.includes(c.evidenceA);
         const bCandidates: EvidenceId[] = [c.evidenceB, ...(c.alternateEvidenceB ? [c.alternateEvidenceB] : [])];
@@ -1678,7 +1715,7 @@ export class OverlayManager {
             : ownedB
               ? EVIDENCE_CATALOG[ownedB].title
               : null;
-          box.append(el('h4', '', `? 未查明疑点：${c.title}`));
+          box.append(el('h4', '', '待核验疑点 ' + String(index + 1).padStart(2, '0')));
           if (ownedCount === 2) {
             box.append(el('p', '', '两条关联物证均已收齐，点击左侧卡片选入槽位即可戳穿。'));
           } else {
@@ -1688,7 +1725,7 @@ export class OverlayManager {
                 '',
                 ownedTitle
                   ? `已掌握 1/2 条线索：已持有「${ownedTitle}」，还缺另 1 条对照物证。`
-                  : '已掌握 0/2 条线索：尚未收齐这对相互矛盾的物证。',
+                  : '线索 0/2 · 比对站内记录与实物。',
               ),
               el('div', 'contradiction-missing', `缺失线索所在区域：${[...missingRooms].join(' / ')}`),
             );
@@ -1700,6 +1737,7 @@ export class OverlayManager {
       const right = el('div', 'case-pane');
       right.append(el('div', 'case-pane-title', '随身备忘录'));
       const notes = el('textarea', 'notes-area');
+      notes.setAttribute('aria-label', '随身备忘录');
       notes.placeholder = '记下密码、怀疑对象、或话里的漏洞……';
       notes.value = state.notes;
       notes.addEventListener('input', () => this.cb.onNotesChange(notes.value));

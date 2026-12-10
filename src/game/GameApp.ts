@@ -34,6 +34,7 @@ import {
   uvScanDocument,
 } from '../systems/storyEngine';
 import type {
+  ArtifactSide,
   BulkheadChoice,
   DocumentId,
   EvidenceId,
@@ -190,10 +191,10 @@ export class GameApp {
       onOpenCaseBoard: () => this.openOverlay('case_board'),
       onOpenInspect: (target, returnToBoard) => this.openInspect(target, returnToBoard),
       onInspectBack: (docId) => this.handleInspectBack(docId),
-      onInspectUvReveal: (docId) => this.handleInspectUvReveal(docId),
+      onInspectUvReveal: (docId, side) => this.handleInspectUvReveal(docId, side),
       onInspectUvToggle: (enabled) => this.sound.playUvHum(enabled),
       onToggleZone: (zoneId) => this.handleToggleZone(zoneId),
-      onCctvFrame: (source, state, screen, signal) => this.world.renderCctvConsoleFrame(this.renderer, source, state, screen, signal),
+      onCctvFrame: (source, state, screen) => this.world.renderCctvConsoleFrame(this.renderer, source, state, screen),
       onCctvSwitch: () => this.sound.playCctvSwitch(),
       onCctvServo: active => this.sound.playCctvServo(active),
       onStartTape: (tapeId, mode) => this.handleStartTape(tapeId, mode),
@@ -372,7 +373,7 @@ export class GameApp {
 
       if (e.code === 'KeyU' && this.ui.current === 'inspect') {
         e.preventDefault();
-        this.ui.toggleInspectUv();
+        if (!e.repeat) this.ui.toggleInspectUv();
         return;
       }
 
@@ -516,10 +517,10 @@ export class GameApp {
     this.releaseCrank();
     this.releaseBreath();
     this.roomCalloutPending = true;
-    this.ui.show(overlay, this.state);
     this.player.setEnabled(
       overlay === 'none' && !this.hidingSpot && this.state.started && !this.endingSeq && this.state.ending === 'none',
     );
+    this.ui.show(overlay, this.state);
     if (overlay === 'none') {
       this.maybeTriggerDialogueAudio();
       if (leavingCctv && this.relockAfterCctv) void this.player.requestPointerLock().catch(() => {});
@@ -951,28 +952,27 @@ export class GameApp {
     }
   }
 
-  private handleInspectBack(docId: DocumentId): void {
-    const prev = this.state.discoveredEvidence.length;
-    const prevSolved = this.state.solvedContradictions;
+  private handleInspectBack(docId: DocumentId): GameState {
+    const prev = this.state;
     this.state = inspectDocumentBack(this.state, docId);
-    if (this.state.discoveredEvidence.length > prev) {
+    if (this.state.discoveredEvidence.length > prev.discoveredEvidence.length) {
       this.ui.toast('翻看背面发现关键隐情，已记入案件卷宗！', 'crimson');
-      this.announceAutoDeductions(prevSolved);
-      this.persist();
+      this.announceAutoDeductions(prev.solvedContradictions);
     }
-    this.ui.refresh(this.state);
+    if (prev !== this.state) this.persist();
+    return this.state;
   }
 
-  private handleInspectUvReveal(docId: DocumentId): void {
+  private handleInspectUvReveal(docId: DocumentId, side: ArtifactSide): GameState {
     const prev = this.state.uvScannedDocuments.length;
     const prevSolved = this.state.solvedContradictions;
-    this.state = uvScanDocument(this.state, docId);
+    this.state = uvScanDocument(this.state, docId, side);
     if (this.state.uvScannedDocuments.length > prev) {
       this.ui.toast('365nm 紫外荧光显影成功！隐藏字迹已记入卷宗。', 'uv');
       this.announceAutoDeductions(prevSolved);
       this.persist();
     }
-    this.ui.refresh(this.state);
+    return this.state;
   }
 
   private handleToggleZone(zoneId: PowerZoneId): void {

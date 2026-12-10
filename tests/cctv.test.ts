@@ -1,11 +1,14 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import { createCanvas } from '@napi-rs/canvas';
 import { PerspectiveCamera, Vector3 } from 'three';
-import { writeCctvPhosphor } from '../src/graphics/cctvScreen';
-import { CCTV_CHANNELS, CCTV_INPUTS, CCTV_PAN_LIMIT, cctvInterruption, cctvObservation,
+import { CctvScreen, writeCctvPhosphor, type CctvSource } from '../src/graphics/cctvScreen';
+import { CCTV_CHANNELS, CCTV_INPUTS, CCTV_WIDTH as W, CCTV_HEIGHT as H, CCTV_PAN_LIMIT, cctvInterruption, cctvObservation,
   clampCctvPan, getCctvArchiveClip, stationClock } from '../src/systems/cctv';
 import { stepHorrorDirector } from '../src/systems/horrorDirector';
 import { collectTape, createInitialGameState, discoverDocument, togglePowerZone } from '../src/systems/storyEngine';
 import type { EvidenceId } from '../src/types';
+import { OverlayManager, type OverlayCallbacks } from '../src/ui/overlays';
+import { ViewNode } from './helpers/viewNode';
 
 describe('the four fragments on the watch desk', () => {
   it('offers only the arrival on a fresh shift, with the other three subjects absent from both picture and caption', () => {
@@ -83,6 +86,68 @@ describe('live watch', () => {
     for (let i=0; i<out.length; i+=4) {
       expect(out[i+1]).toBeGreaterThan(out[i]); expect(out[i+1]).toBeGreaterThan(out[i+2]); expect(out[i+3]).toBe(255);
     }
+  });
+
+  it('paints an upright scene and OSD on the mounted canvas on entry, every input switch and pan', () => {
+    vi.stubGlobal('document', { createElement: (tag: string) => tag === 'canvas'
+      ? Object.assign(createCanvas(1, 1), { setAttribute() {} }) : new ViewNode(tag) });
+    try {
+      const state = createInitialGameState(), modal = new ViewNode();
+      const ui: OverlayManager = Object.create(OverlayManager.prototype);
+      const sources: CctvSource[] = [], fields: CctvScreen[] = [];
+      const pixels = new Uint8Array(W * H * 4);
+      // A bright doorway at the upper left of a dark room, in WebGL bottom-up row order.
+      for (let row = H - 135; row < H - 75; row++) {
+        pixels.fill(146, (row * W + 85) * 4, (row * W + 165) * 4);
+      }
+      const osd = vi.fn();
+      const frame: OverlayCallbacks['onCctvFrame'] = (source, s, screen) => {
+        if (!fields.length) {
+          const g = screen.canvas.getContext('2d')!;
+          const print = g.fillText.bind(g);
+          g.fillText = (word, x, y) => { osd(word); print(word, x, y); };
+        }
+        fields.push(screen); sources.push(source);
+        screen.draw(source.mode === 'archive' && source.clip.image === 'snow' ? null : pixels, source, s);
+      };
+      Object.assign(ui, { activeOverlay: 'cctv_monitor', modalLayer: modal, caseScroll: new Map(),
+        renderedModalKey: '', cctvPans: [0,0,0,0], cb: { onCctvFrame: frame, onCctvSwitch() {}, onCctvServo() {} } });
+      ui['renderModal'](state);
+      expect(sources).toEqual([{ mode: 'live', channel: 0, pan: 0 }]);
+      const canvas = fields[0].canvas, g = canvas.getContext('2d')!;
+      expect(modal.querySelector('.cctv-bezel').children[0]).toBe(canvas);
+      const green = (x: number, y: number, w: number, h: number) =>
+        g.getImageData(x,y,w,h).data.filter((_,i) => i % 4 === 1);
+      const mean = (x: number, y: number) => green(x,y,20,20).reduce((sum,v) => sum + v, 0) / 400;
+      const checkLive = () => {
+        expect(mean(98,94) - mean(98,H-114)).toBeGreaterThan(100);
+        expect(mean(98,94) - mean(W-118,94)).toBeGreaterThan(100);
+        expect(green(18,15,190,20).filter(v => v > 155).length).toBeGreaterThan(100);
+        expect(green(18,H-30,175,19).filter(v => v > 155).length).toBeGreaterThan(100);
+      };
+      checkLive();
+      expect(osd).toHaveBeenCalledWith('CAM-01 · 中央主廊 // LIVE');
+      expect(osd).toHaveBeenCalledWith('2004-11-14 23:02:00');
+      for (const channel of CCTV_INPUTS.slice(1)) {
+        ui.handleCctvKey('Digit' + (channel+1), true);
+        expect(sources.at(-1)).toMatchObject({ mode:'live', channel });
+        expect(osd).toHaveBeenCalledWith(CCTV_CHANNELS[channel].code + ' · ' + CCTV_CHANNELS[channel].title + ' // LIVE');
+      }
+      const [live, archive] = modal.querySelector('.cctv-modes').children;
+      archive.click();
+      ui.handleCctvKey('Digit1', true);
+      expect(sources.at(-1)).toMatchObject({mode:'archive', clip:{image:'snow'}});
+      expect(Math.abs(mean(98,94) - mean(98,H-114))).toBeLessThan(20);
+      live.click();
+      checkLive();
+      expect(sources.at(-1)).toMatchObject({mode:'live', channel:3});
+      ui.handleCctvKey('KeyD', true);
+      ui.updateCctvMonitor({...state,elapsedSec:71}, .1, performance.now()/1000+1);
+      expect(sources.at(-1)).toMatchObject({pan:expect.any(Number)});
+      expect((sources.at(-1) as Extract<CctvSource,{mode:'live'}>).pan).toBeGreaterThan(0);
+      expect(osd).toHaveBeenCalledWith('2004-11-14 23:03:11');
+      expect(new Set(fields).size).toBe(1);
+    } finally { vi.unstubAllGlobals(); }
   });
 
   it('uses the shift clock, including the midnight rollover', () => {

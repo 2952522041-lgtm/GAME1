@@ -68,7 +68,8 @@ function validSchema(v: unknown): v is GameState {
     && numberIn(v.elapsedSec, 0, Number.MAX_SAFE_INTEGER / 1000) && integer(v.act, 1, 4) && member(v.currentRoom, rooms)
     && point(v.playerPos) && numberIn(v.playerYaw) && numberIn(v.playerPitch) && numberIn(v.battery, 0, 100)
     && member(v.flashlightMode, ['off', 'white', 'uv']) && shape(v.zones, template.zones) && flags(v.zones, ...Object.keys(template.zones))
-    && ids(v.discoveredDocuments, documents) && ids(v.uvScannedDocuments, v.discoveredDocuments)
+    && ids(v.discoveredDocuments, documents) && ids(v.viewedDocumentBacks, v.discoveredDocuments)
+    && ids(v.uvScannedDocuments, v.discoveredDocuments)
     && ids(v.collectedTapes, tapes) && ids(v.decodedTapes, v.collectedTapes) && ids(v.keyItems, keys)
     && ids(v.discoveredEvidence, evidence) && ids(v.solvedContradictions, contradictions)
     && member(v.bulkheadChoice, ['none', 'SEAL_SHEN', 'SEAL_CHEN', 'SEAL_BOTH'])
@@ -187,6 +188,8 @@ export function loadGameState(): GameState | null {
     if (raw === null) return null;
     let value: unknown;
     try { value = JSON.parse(raw); } catch { /* An interrupted or malformed slot is recoverable. */ }
+    // Earlier V2 slots kept only the clue, scan or dialogue associated with a flip.
+    if (record(value) && !Object.hasOwn(value, 'viewedDocumentBacks')) value.viewedDocumentBacks = [];
     if (validState(value)) return restoreV2(value);
     if (store.getItem(SAVE_KEY) === raw) store.removeItem(SAVE_KEY);
   } catch { /* Storage can be disabled by the browser. */ }
