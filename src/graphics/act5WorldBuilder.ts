@@ -8,7 +8,7 @@ import { getAct5Cover, getVanPatrolPose, type Act5State } from '../systems/act5E
 import type { InteractableDef } from '../types';
 import { ACT5_ENDING_DURATIONS, samplePatrolBeacons, type Act5EndingFrame } from './act5Choreography';
 import { EXIT_STAIRS } from './endingChoreography';
-import { buildGuardhouseCabinet, buildMountainPine, buildPickupVan, buildSurfaceDriver, buildYardBreakerBox } from './expansionAssets';
+import { buildDutyStool, buildGuardhouseCabinet, buildMountainPine, buildPickupVan, buildSurfaceDriver, buildYardBreakerBox } from './expansionAssets';
 import { buildFeaturePhoneProp, buildGuStubLedgerProp, ExpansionGroup, expansionGeometry } from './expansionProps';
 import { createExpansionFinish, createGateSignageTexture } from './expansionTextures';
 import { createConcreteFloorPBR, createConcretePBR, createWoodDeskPBR, seededRandom } from './textures';
@@ -38,7 +38,7 @@ const yard = EXPANSION_ROOM_BOUNDS['SUR-08'], gate = EXPANSION_ROOM_BOUNDS['GATE
 const deck = gate.minY, halfPi = Math.PI / 2, tau = 2 * Math.PI;
 const stairFoot = 19.8, stairHead = 22.8, stairSide = 1.38, landingEnd = 25.12;
 const doorNorth = -1.8, doorSouth = -.2, windowX = 35.94;
-const meeting: ExpansionPoint = [25.48, deck, -1.31];
+const meeting: ExpansionPoint = [25.66, deck, -1.31];
 const porchSocket = new THREE.Vector3(34.57, deck + 2.71, -.34);
 type XYZ = [number, number, number];
 type Solid = (id: string, minX: number, maxX: number, minZ: number, maxZ: number) => void;
@@ -59,7 +59,7 @@ function getGroundHeight(x: number, z: number) {
 const pools = [
   { x: W.yard_puddle.position[0], z: W.yard_puddle.position[2], rx: .92, rz: .48 },
   { x: 25.78, z: 1.05, rx: .86, rz: .31 }, { x: 28.24, z: -2.10, rx: 1.07, rz: .23 },
-  { x: 33.60, z: -.65, rx: .37, rz: .72 }, { x: 24.25, z: 6.85, rx: .62, rz: .36 },
+  { x: 29.32, z: .96, rx: .42, rz: .62 }, { x: 24.25, z: 6.85, rx: .62, rz: .36 },
   { x: 30.85, z: 2.38, rx: 1.24, rz: .41 },
 ];
 function rutDistance(x: number, z: number) {
@@ -150,7 +150,10 @@ function setMountainReflections(root: THREE.Group) {
   root.traverse(o => {
     if (!(o instanceof THREE.Mesh)) return;
     for (const m of Array.isArray(o.material) ? o.material : [o.material]) {
-      if (m instanceof THREE.MeshStandardMaterial) { m.envMap = map; m.envMapIntensity = .75; }
+      if (m instanceof THREE.MeshStandardMaterial && m.envMap !== map) {
+        m.envMap = map;
+        m.envMapIntensity *= .75;
+      }
     }
   });
 }
@@ -199,9 +202,9 @@ function buildYardFloor(root: THREE.Group) {
   }
   root.add(shale);
 
-  const water = new THREE.MeshPhysicalMaterial({ color: 0x61635a, ior: 1.33,
-    roughness: .20, clearcoat: .42, clearcoatRoughness: .24, alphaMap: puddleShore(),
-    transparent: true, opacity: .54, depthWrite: false });
+  const water = new THREE.MeshPhysicalMaterial({ color: 0x47565c, ior: 1.333,
+    roughness: .11, clearcoat: .78, clearcoatRoughness: .13, envMapIntensity: 3.8, alphaMap: puddleShore(),
+    transparent: true, opacity: .74, depthWrite: false });
   const clock = { value: 0 }, rainfall = { value: 1 };
   water.onBeforeCompile = shader => {
     shader.uniforms.poolClock = clock; shader.uniforms.rainfall = rainfall;
@@ -209,7 +212,8 @@ function buildYardFloor(root: THREE.Group) {
       '#include <begin_vertex>\n poolXZ=(modelMatrix*vec4(position,1.)).xz;');
     shader.fragmentShader = 'varying vec2 poolXZ; uniform float poolClock,rainfall;\n' + shader.fragmentShader
       .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
-        roughnessFactor = mix(.56, roughnessFactor, diffuseColor.a / opacity);`)
+        float waterDepth = diffuseColor.a / opacity;
+        roughnessFactor = mix(.53, roughnessFactor, waterDepth);`)
       .replace('#include <normal_fragment_maps>', `
       #include <normal_fragment_maps>
       vec2 grid=poolXZ*5.8, cell=floor(grid);
@@ -217,8 +221,11 @@ function buildYardFloor(root: THREE.Group) {
       vec2 q=fract(grid)-.5-.28*(seed-.5);
       float r=length(q), age=fract(.91*poolClock+seed.x), wave=r-.52*age;
       float ring=sin(104.*wave)*exp(-560.*wave*wave)*(1.-age)*(1.-smoothstep(.28,.47,r));
-      vec2 ripple=.17*rainfall*ring*q/max(r,.015)+.022*sin(grid.yx*1.7+poolClock*.6);
-      normal=normalize(normal+mat3(viewMatrix)*vec3(ripple.x,0.,ripple.y));`)
+      vec2 ripple=waterDepth*(.29*rainfall*ring*q/max(r,.015)+.031*sin(grid.yx*1.7+poolClock*.6));
+      normal=normalize(normal+mat3(viewMatrix)*vec3(ripple.x,0.,ripple.y));
+      // Gravel shows through the film between reflected sky and lamp glints.
+      float grazing=1.-saturate(dot(normal,normalize(vViewPosition)));
+      diffuseColor.a*=.43+.57*pow(grazing,3.);`)
       .replace('#include <clearcoat_normal_fragment_begin>', `#include <clearcoat_normal_fragment_begin>
       #ifdef USE_CLEARCOAT
         clearcoatNormal = normal;
@@ -491,6 +498,46 @@ function runoffPrint(seed: number) {
     transparent:true,depthWrite:false,roughness:.95});
 }
 
+function contactInk(shape: 'sole' | 'paper') {
+  const size = 64, pixels = new Uint8Array(size*size*4);
+  for (let y=0, i=0; y<size; y++) for (let x=0; x<size; x++, i+=4) {
+    const u = (x+.5)*2/size-1, v = (y+.5)*2/size-1;
+    const distance = shape === 'paper' ? Math.max(Math.abs(u), Math.abs(v)) : Math.hypot(u,v);
+    const shade = 255*(1-smoothstep(distance, shape === 'paper' ? .79 : .17, 1));
+    pixels.set([shade,shade,shade,255],i);
+  }
+  return new THREE.MeshBasicMaterial({ color: 0x101519, transparent: true, depthWrite: false,
+    opacity: shape === 'paper' ? .44 : .64, alphaMap: dataMap('Contact penumbra · '+shape,pixels,size,size) });
+}
+
+function buildEntryMat(shack: THREE.Group, edging: THREE.Material) {
+  const length = 3.20, width = 1.30;
+  const mat = group(shack, 'Ribbed rubber entry mat', 35.14+length/2, deck, -1);
+  box(mat, 'Bevelled rubber border', length,.012,width,edging,0,.006,0,.005).castShadow = false;
+  const w=384, h=160, ink=new Uint8Array(w*h*4), relief=new Uint8Array(ink.length), random=seededRandom(914);
+  // Alternating impressions leave wet tread blocks on the tops of the rubber ribs.
+  const tracks = [[.34,-.12,.15],[.92,.11,-.08],[1.54,-.09,.10],[2.19,.13,-.14],[2.82,-.11,.18]];
+  for (let y=0,i=0; y<h; y++) for (let x=0; x<w; x++,i+=4) {
+    const along=(x+.5)*length/w, across=((y+.5)/h-.5)*width;
+    const rib=smoothstep(Math.cos(along*tau/.034),-.74,.40);
+    let wet=0;
+    for (const [cx,cz,skew] of tracks) {
+      const u=along-cx, v=across-cz-u*skew;
+      const heel=((u+.091)/.043)**2+(v/.044)**2, toe=((u-.050)/.091)**2+(v/.054)**2;
+      wet=Math.max(wet,(1-smoothstep(Math.min(heel,toe),.58,1))*smoothstep(Math.cos((u+.52*Math.abs(v))*245),-.63,.12));
+    }
+    wet *= (.97-.09*along)*(.73+.27*rib);
+    const value=29+14*rib+random()*4-21*wet;
+    ink.set([value-2,value+1,value,255],i);
+    relief.set([73+104*rib,229-116*wet,0,255],i);
+  }
+  const rubber=dataMap('Rib height and damp tread roughness',relief,w,h);
+  const tread=new THREE.MeshPhysicalMaterial({ map:dataMap('Wet boot tracks on rubber',ink,w,h,true),
+    bumpMap:rubber,bumpScale:.0016,roughnessMap:rubber,roughness:.98,specularIntensity:.38 });
+  const surface=plaque(mat,'Tracked rubber tread',length-.043,width-.043,tread,0,.0125,0);
+  surface.rotation.x=-halfPi;
+}
+
 function buildGatehouse(root: THREE.Group, stock: Stock, solid: Solid, register: Register) {
   const shack = group(root, 'GATE-09 · 山口值班亭');
   const shell = group(shack, 'Guardhouse envelope');
@@ -550,6 +597,7 @@ color: 0x8da8a7, roughness: .22, metalness: .15, clearcoat: .92,
   for (const z of [doorNorth - .028, doorSouth + .028]) box(shack, 'Galvanised jamb', .086, 2.23, .056, stock.zinc, 35, deck + 1.115, z);
   box(shack, 'West door head', .088, .069, 1.72, stock.zinc, 35, deck + 2.24, -1);
   box(shack, 'Flush threshold', .24, .024, 1.60, stock.zinc, 35, deck - .011, -1);
+  buildEntryMat(shack, stock.dark);
   for (const side of [-1, 1]) {
     const reach = 3.78, rise = ridge - eave;
     const sheet = corrugated(shack, 'Pitched corrugated roof', 6.89, Math.hypot(reach, rise), stock.sheet, 37.91, (ridge + eave) / 2, mid + side * reach / 2);
@@ -598,6 +646,10 @@ color: 0x8da8a7, roughness: .22, metalness: .15, clearcoat: .92,
   for (const y of [.41, .67]) box(desk, 'Drawer pull', .19, .023, .026, stock.zinc, .55, y, .268);
   const deskBounds = new THREE.Box3().setFromObject(desk);
   solid('Duty desk', deskBounds.min.x, deskBounds.max.x, deskBounds.min.z, deskBounds.max.z);
+  const stool = buildDutyStool(stock.timber);
+  stool.position.set(39.58, deck, -3.56); stool.rotation.y = .31; shack.add(stool);
+  const seat = new THREE.Box3().setFromObject(stool, true);
+  solid('Duty stool', seat.min.x, seat.max.x, seat.min.z, seat.max.z);
   const phone = group(desk, 'Magneto landline', .40, .873, .12);
   phone.rotation.y = -.55;
   register(phone, 'act5_gate_phone', 'intercom_chen', 'gate_phone', '接听或摇通值班电话');
@@ -627,6 +679,9 @@ color: 0x8da8a7, roughness: .22, metalness: .15, clearcoat: .92,
   const repairs = dutyPaper('外线交接', ['山口值班亭　手摇外线', '雨天先查墙外接线盒', '交班前试铃　　王']);
   const notice = plaque(shack, 'Weathered line service notice', .64, .48, imprint(repairs), 40.973, deck + 1.58, -1.86);
   notice.rotation.set(0, -halfPi, .023, 'YXZ');
+  const shadow = plaque(shack, 'Pinned notice shadow', .697, .537, contactInk('paper'), 40.982, notice.position.y-.014, notice.position.z+.012);
+  shadow.quaternion.copy(notice.quaternion);
+  for (const x of [-.267,.267]) oval(notice, 'Notice pin', .008,.008,.004, stock.iron, x,.211,.002);
   plaque(shack, 'Runoff behind the duty calendar', 1.61, 1.36, runoffPrint(911), 38.44, deck+1.23, gate.minZ+.018);
   plaque(shack, 'Runoff at the east seam', .96, 1.87, runoffPrint(1019), gate.maxX-.018, deck+1.24, -.71).rotation.y=-halfPi;
 
@@ -774,8 +829,8 @@ function buildRainFigure(root: THREE.Group) {
   const coat = createExpansionFinish('cloth', 0x404e52, .44), cuffs = createExpansionFinish('cloth', 0x465153, .35);
   coat.specularIntensity = cuffs.specularIntensity = .36;
   const pants = createExpansionFinish('cloth', 0x454744, .60);
+  const bootLeather = createExpansionFinish('rubber', 0x44403a, .24);
   const skin = new THREE.MeshPhysicalMaterial({ color: 0x806b5e, roughness: .84, specularIntensity: .20, clearcoat: .05, clearcoatRoughness: .55 });
-  const muddySkin = new THREE.MeshPhysicalMaterial({ color: 0x504a40, roughness: .91, specularIntensity: .12 });
   const hair = new THREE.MeshPhysicalMaterial({ color: 0x151719, roughness: .74, clearcoat: .12, clearcoatRoughness: .43 });
   const lips = new THREE.MeshStandardMaterial({ color: 0x66504b, roughness: .72 });
   const torso = group(actor, 'Soaked coat and shoulders');
@@ -790,8 +845,18 @@ function buildRainFigure(root: THREE.Group) {
   coatGeo.computeVertexNormals(); coat.side = THREE.DoubleSide;
   mesh(torso, 'Waterlogged coat with gathered hem', coatGeo, coat);
   wire(torso, 'Front placket', [[.018, .51, .16], [.021, .75, .149], [.025, 1.08, .134], [.044, 1.25, .133], [.063, 1.38, .087]], .007, cuffs);
+  const collar = coat.clone();
+  collar.color.setHex(0x39464a); collar.clearcoat = .12; collar.specularIntensity = .21;
   for (const s of [-1, 1]) {
-    wire(torso, 'Turned collar', [[s * .118, 1.34, .093], [s * .084, 1.415, .061], [s * .030, 1.29, .139]], .015, cuffs);
+    const lapel = new THREE.PlaneGeometry(1,1,3,8), { position, uv } = lapel.attributes;
+    for (let i=0; i<position.count; i++) {
+      const t=1-uv.getY(i), across=uv.getX(i)-.5, fold=Math.sin(Math.PI*t);
+      position.setXYZ(i, s*(.096-.057*t+.013*fold+across*(.048-.030*t)),
+        1.398-(s>0 ? .122 : .104)*t+across*.025,
+        .055+.083*t+.020*fold+.008*Math.cos(across*Math.PI)*fold);
+    }
+    lapel.computeVertexNormals();
+    mesh(torso, 'Turned collar', lapel, collar);
     wire(torso, 'Pocket welt', [[s * .099, .823, .132], [s * .128, .857, .111], [s * .149, .893, .090]], .006, cuffs);
     wire(torso, 'Shoulder seam', [[s * .079, 1.395, .02], [s * .146, 1.366, .041], [s * .193, 1.323, .031]], .003, cuffs);
   }
@@ -851,12 +916,25 @@ function buildRainFigure(root: THREE.Group) {
     wire(head, 'Wet strand', [[s * (.056 + i * .008), .094, .066], [s * (.077 + i * .005), .035, .065],
     [s * (.079 + i * .006), -.055, .056], [s * (.068 + i * .008), -.109 - i * .009, .045]], .0017 + i * .0005, hair);
   }
-  const hips: THREE.Group[] = [], arms: THREE.Group[] = [];
+  const hipY = .782, penumbra = contactInk('sole'), arms: THREE.Group[] = [];
+  const legs: { hip: THREE.Group; boot: THREE.Group; shadow: THREE.Mesh; side: number }[] = [];
   for (const s of [-1, 1]) {
-    const hip = group(actor, 'Walking leg', s * .081, .782, s * .053); hips.push(hip);
-    rod(hip, 'Trouser leg', [0, 0, 0], [s * .005, -.568, .009], .074, .048, pants, 16);
-    rod(hip, 'Bare wet ankle', [s * .005, -.554, .008], [s * .009, -.733, .014], .038, .028, muddySkin, 16);
-    oval(hip, 'Bare foot', .038, .037, .093, muddySkin, s * .009, -.745, .046).rotation.y = s * .13;
+    const hip = group(actor, 'Walking leg', s*.078, hipY, 0);
+    const soleZ = s<0 ? .095 : -.079, ankleX = s<0 ? -.044 : .012;
+    const knee: XYZ = [ankleX*.61, -.355, s<0 ? .153 : .013];
+    rod(hip, 'Trouser thigh', [0,0,0], knee, .078,.059,pants,16);
+    oval(hip, 'Bent trouser knee', .059,.063,.059, pants, ...knee);
+    rod(hip, 'Tapered trouser calf', knee, [ankleX,-.642,soleZ], .058,.041,pants,16);
+    const boot = group(hip,'Mud-stained ankle boot', ankleX,-hipY,soleZ);
+    boot.rotation.y = s<0 ? -.22 : .065;
+    box(boot,'Shen boot sole',.103,.025,.218,bootLeather,0,.0125,.034,.010);
+    oval(boot,'Creased boot vamp',.049,.047,.103,bootLeather,0,.060,.034);
+    rod(boot,'Soft ankle upper',[0,.060,-.017],[0,.172,-.006],.046,.049,bootLeather,16);
+    const shadow = plaque(actor,'Shen boot contact shadow',.246,.36,penumbra,
+      hip.position.x+ankleX+.034*Math.sin(boot.rotation.y),.006,soleZ+.034);
+    shadow.rotation.set(-halfPi,0,boot.rotation.y);
+    shadow.renderOrder=2; shadow.raycast=()=>{};
+    legs.push({hip,boot,shadow,side:s});
     const arm = group(torso, 'Coat sleeve', s * .162, 1.321, .002); arms.push(arm);
     // The sleeve head rolls from the collar over the deltoid, then hangs off the upper arm.
     const rings = [[-.24,.052],[-.15,.057],[-.068,.066],[-.022,.073],[.009,.070],[.032,.057],[.047,.033],[.051,0]];
@@ -885,10 +963,18 @@ function buildRainFigure(root: THREE.Group) {
 actor, head, pose(stride: number, opacity: number) {
       fade(opacity);
       rim.intensity = 3.6 * opacity;
-      hips.forEach((hip, i) => { hip.rotation.x = (i ? 1 : -1) * .32 * stride; });
+      for (const { hip, boot, shadow, side } of legs) {
+        const swing=side*.31*stride, lift=.070*Math.max(0,side*stride);
+        const sin=Math.sin(swing), cos=Math.cos(swing);
+        hip.rotation.x=swing; boot.rotation.x=-swing;
+        // Rotate around the hip, then plant the supporting sole at gravel height.
+        hip.position.y=hipY*cos+boot.position.z*sin+lift;
+        shadow.position.z=boot.position.z*cos-hipY*sin+.034*Math.cos(boot.rotation.y);
+        shadow.scale.setScalar(1+lift*1.7);
+      }
       arms.forEach((arm, i) => { arm.rotation.x = (i ? -1 : 1) * .18 * stride - (i ? .24 : .065); });
       torso.rotation.set(.083, -.17, -.042 + .013 * stride);
-      torso.position.set(-.010, -.016 * Math.abs(stride), -.048);
+      torso.position.set(.028, -.016 * Math.abs(stride), -.048);
     }
 };
 }
@@ -912,7 +998,7 @@ function buildMountainRim(root: THREE.Group, stock: Stock, solid: Solid) {
   bank(-10, 19, -stairSide, stairSide);
   bank(35, 53, -10, gate.minZ); bank(35, 53, gate.maxZ, 10); bank(41, 53, gate.minZ, gate.maxZ);
   const sites = [[20.65, -10.78, 6.3], [25.14, -11.24, 7.8], [30.20, -12.5, 6.6], [36.67, -10.85, 8.2],
-  [42.91, -7.5, 7.4], [44.73, -1.14, 8.6], [43.61, 6.06, 6.3], [37.45, 10.94, 7.6], [29.55, 11.61, 6.7],
+  [42.91, -7.5, 7.4], [44.73, -1.14, 8.6], [43.61, 6.06, 6.3], [38.25, 16.15, 7.6], [29.55, 14.65, 6.7],
   [22.08, 10.98, 7.3], [30.99, -5.65, 5.6], [23.19, -7.66, 5.1]];
   const trees = sites.map(([x, z, height], i) => {
     const tree = buildMountainPine(7409 + i * 317, height);
@@ -971,9 +1057,14 @@ side: THREE.BackSide, depthWrite: false, fog: false,
       void main(){
         vec3 d=normalize(direction); float t=smoothstep(-.025,.87,d.y);
         float cloud=.91+.075*sin(18.*d.y+3.4*d.z+sin(8.*d.x))+.025*sin(41.*d.y-7.*d.x);
-        float east=smoothstep(-.32,.92,d.x)*(1.-smoothstep(.08,.53,d.y));
-        vec3 horizonLight=mix(vec3(.43,.57,.71),vec3(.83,.68,.51),east);
-        vec3 sky=mix(mix(horizon,zenith,t),mix(horizonLight,vec3(.15,.25,.39),t),dawn);
+        vec3 steel=mix(vec3(.39,.51,.62),vec3(.14,.23,.35),t);
+        vec3 sky=mix(mix(horizon,zenith,t),steel,dawn);
+        // A break below the eastern cloud deck catches light before the yard does.
+        float east=smoothstep(-.22,.88,d.x);
+        float height=d.y-.145-.019*sin(5.*d.z+1.3*d.x);
+        float bank=exp(-height*height/.012)*east;
+        vec3 ochre=mix(vec3(.30,.177,.091),vec3(1.0,.67,.37),dawn);
+        sky=mix(sky,ochre,bank*(.045+.84*smoothstep(0.,.31,dawn)));
         sky*=cloud*smoothstep(-.30,-.018,d.y);
         gl_FragColor=vec4(sky,1.);
         #include <colorspace_fragment>

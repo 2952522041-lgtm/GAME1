@@ -268,10 +268,11 @@ describe('standalone Act 5 exterior', () => {
     for (const pool of pools) {
       expect(pool.material).toBeInstanceOf(THREE.MeshPhysicalMaterial);
       expect(pool.material).toMatchObject({transparent:true,depthWrite:false});
-      expect(pool.material.roughness).toBeGreaterThanOrEqual(.16);
-      expect(pool.material.roughness).toBeLessThanOrEqual(.22);
-      expect(pool.material.clearcoat).toBeGreaterThan(0);
-      expect(pool.material.opacity).toBeLessThan(.65);
+      expect(pool.material.roughness).toBeCloseTo(.11,2);
+      expect(pool.material.clearcoat).toBeGreaterThan(.6);
+      expect(pool.material.clearcoatRoughness).toBeLessThan(.18);
+      expect(pool.material.opacity).toBeGreaterThan(.65);
+      expect(pool.material.opacity).toBeLessThan(.85);
       expect(pool.material.envMap?.mapping).toBe(THREE.EquirectangularReflectionMapping);
     }
     const mask = pools[0].material.alphaMap as THREE.CanvasTexture;
@@ -290,6 +291,13 @@ describe('standalone Act 5 exterior', () => {
     for (let i=1;i<packed.length;i+=4) lowest=Math.min(lowest,packed[i]);
     expect(gravel.roughness*lowest/255).toBeGreaterThanOrEqual(.86);
     expect(gravel.clearcoat).toBe(0); expect(gravel.specularIntensity).toBeLessThan(.2);
+    expect(pools[0].material.envMapIntensity).toBeGreaterThan(3*gravel.envMapIntensity);
+    const eye=entryCamera(25.5,1.8,-1.25,-.05).position, up=new THREE.Vector3(0,1,0);
+    const sodium=light('Sodium porch light').getWorldPosition(new THREE.Vector3());
+    expect(pools.some(pool=>{
+      const reflection=pool.position.clone().sub(eye).normalize().reflect(up);
+      return reflection.dot(sodium.clone().sub(pool.position).normalize()) > .995;
+    })).toBe(true);
     // At the centre of the headlit rut the substrate must still carry fine gravel relief.
     const yard=EXPANSION_ROOM_BOUNDS['SUR-08'], rut=pools.find(p=>p.position.x===30.85)!;
     const ix=Math.floor((rut.position.x-yard.minX)/(yard.maxX-yard.minX)*aggregate.width);
@@ -308,10 +316,18 @@ describe('standalone Act 5 exterior', () => {
     expect(node('Soaked coat and shoulders').rotation.y).toBeLessThan(-.1);
     expect(actor.getObjectsByProperty('name','Bent raincoat elbow').some(elbow=>elbow.rotation.x < -.8)).toBe(true);
     expect(rim.color.b).toBeGreaterThan(rim.color.r);
-    for (const name of ['Rain face','Bare foot']) {
+    for (const name of ['Rain face','Shen boot sole']) {
       const projected = node(name).getWorldPosition(new THREE.Vector3()).project(camera);
       expect(Math.abs(projected.x)).toBeLessThan(.85); expect(Math.abs(projected.y)).toBeLessThan(1);
       expect(projected.z).toBeLessThan(1);
+    }
+    actor.updateWorldMatrix(true,true);
+    for (const sole of actor.getObjectsByProperty('name','Shen boot sole') as THREE.Mesh[]) {
+      const vertices=sole.geometry.getAttribute('position'), vertex=new THREE.Vector3();
+      for (let i=0; i<vertices.count; i++) {
+        vertex.fromBufferAttribute(vertices,i).applyMatrix4(sole.matrixWorld).project(camera);
+        expect(vertex.y).toBeGreaterThan(-.98);
+      }
     }
     const ray = new THREE.Raycaster();
     for (const x of [-.65,0,.65]) {
@@ -319,6 +335,38 @@ describe('standalone Act 5 exterior', () => {
       expect(ray.intersectObject(node('Dripping corrugated canopy'))).toHaveLength(0);
     }
     tick(outside()); expect(actor.visible).toBe(false); expect(rim.intensity).toBe(0);
+  });
+
+  it('plants the waiting boots on feathered contact shadows and keeps their shadows on the gravel during a step', () => {
+    tick(outside('SEAL_CHEN'));
+    const actor=node('act5_shen_rain'), boots=actor.getObjectsByProperty('name','Shen boot sole');
+    const shadows=actor.getObjectsByProperty('name','Shen boot contact shadow') as THREE.Mesh<THREE.PlaneGeometry,THREE.MeshBasicMaterial>[];
+    expect(boots).toHaveLength(2); expect(shadows).toHaveLength(2);
+    const centers=boots.map(b=>actor.worldToLocal(b.getWorldPosition(new THREE.Vector3())));
+    expect(Math.abs(centers[1].z-centers[0].z)).toBeGreaterThan(.15);
+    const knees=actor.getObjectsByProperty('name','Bent trouser knee').map(k=>actor.worldToLocal(k.getWorldPosition(new THREE.Vector3())));
+    expect(knees[0].z).toBeGreaterThan((centers[0].z+centers[1].z)/2+.08);
+    for (const stride of [0,.8,-.8]) {
+      const frame=sampleAct5Ending('act5_dawn_witness',3.4);
+      if (stride) world.applyEndingFrame({...frame,shen:{...frame.shen!,stride}},.1,3.4);
+      world.root.updateMatrixWorld(true);
+      const elevations=boots.map((boot,i)=>{
+        const sole=new THREE.Box3().setFromObject(boot,true), center=sole.getCenter(new THREE.Vector3());
+        const shadow=shadows[i], contact=shadow.getWorldPosition(new THREE.Vector3());
+        expect(Math.hypot(center.x-contact.x,center.z-contact.z)).toBeLessThan(.012);
+        expect(contact.y-world.getGroundHeight(contact.x,contact.z)).toBeCloseTo(.006,4);
+        expect(shadow.material).toMatchObject({transparent:true,depthWrite:false});
+        const alpha=(shadow.material.alphaMap as THREE.DataTexture).image;
+        const row=alpha.width*Math.floor(alpha.height/2);
+        expect(alpha.data![4*row+1]).toBeLessThan(2);
+        expect(alpha.data![4*(row+alpha.width/2)+1]).toBe(255);
+        return sole.min.y-floor;
+      });
+      expect(Math.min(...elevations)).toBeCloseTo(0,4);
+      if (stride) expect(Math.max(...elevations)).toBeGreaterThan(.04);
+      else expect(Math.max(...elevations)).toBeCloseTo(0,4);
+    }
+    tick(outside()); expect(actor.visible).toBe(false);
   });
 
   it('cuts the sodium lamp, dims the fluorescent and moves the breaker lever on a real diversion', () => {
@@ -358,6 +406,35 @@ describe('standalone Act 5 exterior', () => {
       expect(rod.position.z).toBeCloseTo(node('Rolled ridge cap').position.z);
     }
     expect(Math.abs(rods[1].position.x-rods[0].position.x)).toBeGreaterThan(1);
+  });
+
+  it('tucks the stool clear of the desk, leaves the rubber runner walkable and sets the notice shadow against the ribs', () => {
+    const stool=new THREE.Box3().setFromObject(node('Wooden duty stool'),true);
+    const desk=new THREE.Box3().setFromObject(node('Night duty desk'),true);
+    const mat=new THREE.Box3().setFromObject(node('Ribbed rubber entry mat'),true);
+    const collider=world.colliders.find(b=>b.id==='Duty stool')!;
+    expect(collider.active).toBe(true);
+    expect([collider.minX,collider.maxX,collider.minZ,collider.maxZ]).toEqual([stool.min.x,stool.max.x,stool.min.z,stool.max.z]);
+    expect(stool.min.x-desk.max.x).toBeGreaterThan(.06);
+    expect(stool.min.x-desk.max.x).toBeLessThan(.40);
+    expect(stool.min.y).toBeCloseTo(floor,2);
+    expect(mat.min.x).toBeGreaterThan(35); expect(mat.min.x).toBeLessThan(35.25);
+    expect(mat.min.z).toBeGreaterThan(-1.8); expect(mat.max.z).toBeLessThan(-.2);
+    expect(mat.max.y-floor).toBeLessThan(.015);
+    for (let x=mat.min.x; x<=mat.max.x; x+=.10) {
+      for (const z of [-1.44,-1,-.56]) expect(clear(world.colliders,x,z)).toBe(true);
+    }
+    const swing=world.colliders.find(b=>b.id==='Compartment three swing')!;
+    expect(stool.max.z).toBeLessThan(swing.minZ-.35);
+    expect(mat.max.x).toBeLessThan(swing.minX-.35);
+    expect(clear(world.colliders,40.04,1.25)).toBe(true);
+    const notice=node('Weathered line service notice'), shadow=node('Pinned notice shadow') as THREE.Mesh;
+    const wall=new THREE.Box3().setFromObject(node('East siding'),true);
+    expect(shadow.position.x).toBeGreaterThan(notice.position.x);
+    expect(shadow.position.x).toBeLessThan(wall.min.x);
+    expect(shadow.position.y).toBeLessThan(notice.position.y);
+    expect(shadow.quaternion.angleTo(notice.quaternion)).toBeLessThan(.001);
+    expect(shadow.material).toMatchObject({transparent:true,depthWrite:false});
   });
 
   it('keeps the full door and its pull outside a 35 cm hinge-side stance in both directions', () => {
@@ -498,6 +575,49 @@ describe('standalone Act 5 exterior', () => {
     expect(ids()).toContain('act5_barrier'); expect(driver.visible).toBe(true);
   });
 
+  it.each(Object.keys(ACT5_ENDING_DURATIONS) as (keyof typeof ACT5_ENDING_DURATIONS)[])('keeps pine timber and foliage out of the near view throughout %s', ending => {
+    const camera=new THREE.PerspectiveCamera(68,1280/720,.06,3);
+    const trees=world.root.getObjectsByProperty('name','Mountain pine'), branches: THREE.Mesh[]=[];
+    expect(trees.length).toBeGreaterThan(8);
+    for (const tree of trees) tree.traverse(o=>{
+      if (o instanceof THREE.Mesh) { o.geometry.computeBoundingBox(); branches.push(o); }
+    });
+    const clipCube=new THREE.Box3(new THREE.Vector3(-1,-1,-1),new THREE.Vector3(1,1,1));
+    const frustum=new THREE.Frustum(), extent=new THREE.Box3(), bounds=new THREE.Box3(), transform=new THREE.Matrix4();
+    const end=ACT5_ENDING_DURATIONS[ending];
+    for (const seconds of [3.4, ...Array.from({length: Math.ceil(end*5)+1},(_,i)=>Math.min(i/5,end))]) {
+      const frame=sampleAct5Ending(ending,seconds), p=frame.camera;
+      world.applyEndingFrame(frame,.016,seconds);
+      world.root.updateMatrixWorld(true);
+      camera.position.set(p.x,p.y,p.z); camera.rotation.set(p.pitch,p.yaw,p.roll,'YXZ');
+      camera.fov=frame.fov; camera.updateProjectionMatrix(); camera.updateMatrixWorld();
+      frustum.setFromProjectionMatrix(transform.multiplyMatrices(camera.projectionMatrix,camera.matrixWorldInverse));
+      extent.copy(clipCube).applyMatrix4(transform.invert());
+      const clipped=branches.find(mesh=>{
+        bounds.copy(mesh.geometry.boundingBox!).applyMatrix4(mesh.matrixWorld);
+        return bounds.distanceToPoint(camera.position)<2.20 || (extent.intersectsBox(bounds) && frustum.intersectsBox(bounds));
+      });
+      expect(clipped?.name,ending+' at '+seconds+'s').toBeUndefined();
+    }
+  });
+
+  it('keeps the striped boom in view past the van during the sweep and in the final dossier shot', () => {
+    const arm=node('Box section barrier arm') as THREE.Mesh<THREE.BoxGeometry>;
+    const paintedEnd=arm.localToWorld(new THREE.Vector3(-.038,.080,arm.geometry.parameters.depth*.475));
+    for (const seconds of [3.4,ACT5_ENDING_DURATIONS.act5_full_reckoning]) {
+      const frame=sampleAct5Ending('act5_full_reckoning',seconds), p=frame.camera;
+      world.applyEndingFrame(frame,.016,seconds); world.root.updateMatrixWorld(true);
+      const camera=new THREE.PerspectiveCamera(frame.fov,16/9,.06,65);
+      camera.position.set(p.x,p.y,p.z); camera.rotation.set(p.pitch,p.yaw,p.roll,'YXZ'); camera.updateMatrixWorld();
+      const ndc=paintedEnd.clone().project(camera);
+      expect(Math.max(Math.abs(ndc.x),Math.abs(ndc.y))).toBeLessThan(.92);
+      expect(ndc.z).toBeGreaterThan(0); expect(ndc.z).toBeLessThan(1);
+      const sight=paintedEnd.clone().sub(camera.position);
+      const ray=new THREE.Raycaster(camera.position,sight.clone().normalize(),.06,sight.length());
+      expect(ray.intersectObject(node('SUR-08 pickup van'),true)).toHaveLength(0);
+    }
+  });
+
   it.each(['act5_full_reckoning','act5_dawn_witness'] as const)('opens the horizon and brings patrol light across the wet scenery in %s', ending => {
     const sky=node('Cold overcast sky') as THREE.Mesh<THREE.BufferGeometry,THREE.ShaderMaterial>;
     const ridge=node('Far mountain ridgeline') as THREE.Mesh<THREE.BufferGeometry,THREE.MeshBasicMaterial>;
@@ -505,6 +625,8 @@ describe('standalone Act 5 exterior', () => {
     const beam=node('Ridge red beacon') as THREE.SpotLight;
     const night=ridge.material.color.clone(), initialFill=fill.intensity;
     const end=ACT5_ENDING_DURATIONS[ending];
+    world.applyEndingFrame(sampleAct5Ending(ending,3.4),.016,3.4);
+    expect(sky.material.uniforms.dawn.value).toBeGreaterThan(0);
     world.applyEndingFrame(sampleAct5Ending(ending,5.35),.016,5.35);
     const rising=sky.material.uniforms.dawn.value, aim=beam.target.position.clone();
     expect(rising).toBeGreaterThan(0); expect(rising).toBeLessThan(1);
