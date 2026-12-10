@@ -80,6 +80,21 @@ beforeEach(()=>{
 afterAll(()=>{player?.dispose();world?.dispose();vi.unstubAllGlobals();});
 
 describe('north loft geometry and interaction',()=>{
+  it('softens the handheld beam edge and preserves the range and intensity of both lamp modes',()=>{
+    const emitter=scene.getObjectByName('Optical axis at lens')!;
+    const beams=emitter.children.filter(part=>part instanceof THREE.SpotLight) as THREE.SpotLight[];
+    const beam=beams.find(part=>part.castShadow)!, fill=beams.find(part=>!part.castShadow)!;
+    const previous=player.flashlightMode;
+    player.setEnabled(false);
+    for(const [mode,reach,angle,peak,spill] of [['white',23,.32,56,5],['uv',15,.22,26,1.2]] as const) {
+      player.setFlashlightMode(mode); player.update(0);
+      expect(beam.distance).toBe(reach); expect(beam.angle).toBeCloseTo(angle);
+      expect(beam.penumbra).toBeGreaterThan(.30); expect(beam.penumbra).toBeLessThan(.55);
+      expect(beam.intensity).toBeCloseTo(peak); expect(fill.intensity).toBeCloseTo(spill);
+    }
+    player.setFlashlightMode(previous); player.update(0);
+  });
+
   it('keeps the stool clear of every bench leg and exposes the lit bulb from the landing', () => {
     const room=scene.getObjectByName('LOFT-08 · 北阁监控夹层')!;
     room.updateWorldMatrix(true,true);
@@ -154,6 +169,9 @@ describe('north loft geometry and interaction',()=>{
 
   it('moves the plug, blackens all three phosphors and slides the rim bolt',()=>{
     const plug=scene.getObjectByName('Detachable coax plug')!, slide=scene.getObjectByName('Sliding iron bolt')!;
+    const bounce=scene.getObjectByName('CRT shelf bounce') as THREE.PointLight;
+    expect(bounce.intensity).toBeGreaterThan(.1); expect(bounce.intensity).toBeLessThan(.5);
+    expect(bounce.color.g).toBeGreaterThan(bounce.color.r);
     const screens: THREE.MeshStandardMaterial[]=[];
     scene.traverse(n=>{if(n instanceof THREE.Mesh && n.name==='Curved phosphor glass') screens.push(n.material);});
     expect(screens).toHaveLength(3);
@@ -163,9 +181,31 @@ describe('north loft geometry and interaction',()=>{
     expect(plug.position.z).toBeGreaterThan(seated.z); expect(slide.position.x).toBeLessThan(0);
     expect(flap.rotation.x).toBeLessThan(open);
     world.updateLoftState(cut,2);
+    expect(bounce.intensity).toBeLessThan(.001);
     expect(flap.rotation.x).toBeCloseTo(0);
     expect(plug.position.y).toBeLessThan(seated.y-.10);
     for(const m of screens) {expect(m.emissiveIntensity).toBeLessThan(.001); expect(m.color.r).toBeLessThan(.01);}
+  });
+  it('places a feathered contact pad on the boards below every stool foot and writing desk leg', () => {
+    const room=scene.getObjectByName('LOFT-08 · 北阁监控夹层')!;
+    const ao=room.getObjectByName('Floor contact shadows') as THREE.InstancedMesh;
+    const material=ao.material as THREE.MeshBasicMaterial;
+    expect(material.alphaMap).toBeTruthy(); expect(material.depthWrite).toBe(false);
+    const matrix=new THREE.Matrix4(), centers:THREE.Vector3[]=[];
+    for(let i=0;i<ao.count;i++) {
+      ao.getMatrixAt(i,matrix); centers.push(new THREE.Vector3().setFromMatrixPosition(matrix));
+    }
+    const desk=new THREE.Box3().setFromObject(room.getObjectByName('Surveillance writing desk')!,true);
+    const legs=room.getObjectsByProperty('name','Bolted bench leg').filter(leg=>{
+      const p=leg.getWorldPosition(new THREE.Vector3());
+      return p.x>=desk.min.x && p.x<=desk.max.x && p.z>=desk.min.z && p.z<=desk.max.z;
+    });
+    const feet=room.getObjectsByProperty('name','Stool foot');
+    expect([legs.length,feet.length]).toEqual([4,4]);
+    for(const foot of [...legs,...feet]) {
+      const local=room.worldToLocal(foot.getWorldPosition(new THREE.Vector3()));
+      expect(centers.some(p=>p.y>0 && p.y<.003 && Math.hypot(p.x-local.x,p.z-local.z)<.001)).toBe(true);
+    }
   });
   it('keeps the recessed face and both hands out of all shadow passes',()=>{
     const head=scene.getObjectByName('Shen Lan behind the grille')!.getObjectByName('Bowed head')!;

@@ -941,6 +941,7 @@ export function buildEvidenceModel(spec: Evidence): EvidenceModel {
 const beamAngle = .56, uvAngle = .34;
 const warmKey = new THREE.Color(0xffead0), uvKey = new THREE.Color(0x8760df);
 const coldRim = new THREE.Color(0xaacddd), uvRim = new THREE.Color(0xb1a3ef);
+const binderRim = new THREE.Color(0xb698fa);
 const slate = new THREE.Color(0xb3c7dd), indigo = new THREE.Color(0x6466ab);
 const sky = new THREE.Color(0xc0ceca), uvSky = new THREE.Color(0x9985cb);
 
@@ -1032,6 +1033,7 @@ export class InspectViewer {
   private zoom = 1;
   private smoothZoom = 1;
   private fit = .6;
+  private paperFraming = false;
   private span = .28;
   private radius = .18;
   private uv = false;
@@ -1124,6 +1126,10 @@ export class InspectViewer {
     this.side = 'front';
     const document = typeof spec === 'string'
       ? EXPANSION_DOCUMENTS[spec as ExpansionDocumentId] : 'frontText' in spec ? spec : undefined;
+    this.paperFraming = document?.kind === 'paper' || document?.kind === 'blood_note' ||
+      document?.kind === 'diary' || document?.kind === 'medical' || document?.kind === 'ledger';
+    // A slightly wider lens keeps the clip and curled corners inside the closer framing.
+    this.camera.fov = this.paperFraming ? 37 : 33;
     this.facePitch = document?.kind === 'hardhat' ? -.92 : 0;
     this.pitch = this.facePitch || (document ? -.11 : -.25);
     this.yaw = document?.kind === 'hardhat' ? .34 : .235;
@@ -1187,7 +1193,8 @@ export class InspectViewer {
     this.camera.aspect = w / h;
     if (this.model) {
       const extent = Math.max(this.model.height, this.model.width / this.camera.aspect);
-      this.fit = .605 * extent / Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2)) + this.model.thickness / 2;
+      const halfFrame = this.paperFraming ? .548 : .605;
+      this.fit = halfFrame * extent / Math.tan(THREE.MathUtils.degToRad(this.camera.fov / 2)) + this.model.thickness / 2;
     }
     this.camera.far = Math.max(4, this.fit * 1.8 + this.span * 3);
     this.camera.updateProjectionMatrix();
@@ -1308,10 +1315,16 @@ export class InspectViewer {
     this.uvAxis.value.subVectors(this.key.target.position,this.key.position).transformDirection(this.camera.matrixWorldInverse);
     this.key.color.copy(warmKey).lerp(uvKey, g);
     this.key.intensity = this.span ** 2 * lerp(8.0, 4.6, g);
-    this.rim.color.copy(coldRim).lerp(uvRim, g);
-    this.rim.intensity = lerp(1.18, 1.12, g);
-    this.leftRim.color.copy(slate).lerp(indigo, g);
-    this.leftRim.intensity = lerp(.46, .41, g);
+    const binder = this.model?.object.name === 'DOC-LOFT-LOG';
+    const binderUv = binder ? g : 0;
+    // Skim the rounded vinyl and nickel from opposing sides. Keep the softer
+    // upper-left backlight below its white inspection level.
+    this.rim.color.copy(coldRim).lerp(binder ? binderRim : uvRim, g);
+    this.rim.intensity = lerp(1.18, binder ? 1.55 : 1.12, g);
+    this.rim.position.set(.7, .48-.20*binderUv, -.62+.79*binderUv);
+    this.leftRim.color.copy(slate).lerp(binder ? binderRim : indigo, g);
+    this.leftRim.intensity = lerp(.46, binder ? .44 : .41, g);
+    this.leftRim.position.set(-.88, .90-.36*binderUv, -.42+.37*binderUv);
     this.fill.color.copy(sky).lerp(uvSky, g);
     this.fill.intensity = lerp(.54, .40, g);
     this.scene.environmentIntensity = lerp(.32, .06, g);

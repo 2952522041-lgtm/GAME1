@@ -26,6 +26,7 @@ export type EvidencePrintOptions = {
 };
 const sans = '"Arial Narrow", "Noto Sans CJK SC", "Microsoft YaHei", sans-serif';
 const mono = '"Courier New", "Noto Sans Mono CJK SC", monospace';
+const carbonInk = '#1a1816';
 const TAU = Math.PI * 2;
 
 export function seededRandom(seed: number) {
@@ -744,7 +745,7 @@ export function createSignageTexture(code:string, zhTitle:string, enTitle:string
     border(g,11,11,w-22,h-22,'#bdc2aa',2.4);
     g.fillStyle=accentColor; g.fillRect(33,38,8,242);
     print(g,code,63,85,46,'#d6d6b9',mono,'bold',880);
-    print(g,zhTitle,60,197,86,'#e5e2cb',sans,'700',903);
+    print(g,zhTitle,60,197,86,code==='OBS / 01'?'#f4f1db':'#e5e2cb',sans,'700',903);
     print(g,enTitle.toUpperCase(),65,265,33,'#c9cdb6',mono,'bold',895);
     for (let i=0; i<240; i++) {
       const horizontal=r()>.30, x=horizontal?r()*w:(r()<.5?2:w-2), y=horizontal?(r()<.5?2:h-2):r()*h;
@@ -833,6 +834,7 @@ const NO_LINE_START = /^[。，！？；：、”’）】》]/u;
 function wrap(g: Ink, lines: string[], width: number) {
   const rows: string[]=[];
   for (const line of lines) for (const paragraph of line.split(/\r?\n/)) {
+    const firstRow = rows.length;
     let row='';
     for (const token of paragraph.match(/[\x21-\x7e]+|\s+|[^\x00-\x7f]/gu) ?? []) {
       if (row && g.measureText(row+token).width > width) {
@@ -851,6 +853,18 @@ function wrap(g: Ink, lines: string[], width: number) {
           row+=glyph;
         }
       } else row+=token;
+    }
+    // Keep a short Chinese ending with its clause. Measure the moved text in
+    // the actual print font because CJK punctuation widths differ by platform.
+    if (rows.length > firstRow && /^\p{Script=Han}{1,2}[。，！？；”’）]*$/u.test(row.trim())) {
+      const previous = rows[rows.length-1];
+      const clause = previous.match(/[。，！？；、]([^。，！？；、]+)$/u)?.[1];
+      const carry = clause && g.measureText(clause+row).width <= width
+        ? clause : previous.match(/\p{Script=Han}{1,3}$/u)?.[0];
+      if (carry && carry.length < previous.length && g.measureText(carry+row).width <= width) {
+        rows[rows.length-1] = previous.slice(0,-carry.length).trimEnd();
+        row = carry + row;
+      }
     }
     rows.push(row.trimEnd());
   }
@@ -1190,7 +1204,7 @@ export function createDocumentTexture(lines:string[], options:EvidencePrintOptio
     }
     if (brass) brassStock(g,w,h,r);
     else paperStock(g,w,h,blue,back,id);
-    const ink=blue?'#dfede5':brass?'#3e3927':'#373b32', left=brass?70:53;
+    const ink=blue?'#dfede5':brass?'#3e3927':kind==='paper'?carbonInk:'#373b32', left=brass?70:53;
     border(g,24,24,w-48,h-48,blue?'#b4dee1ad':brass?'#665a3c':'#78755c80',1.7);
     if (brass) { g.shadowOffsetY=1.5; g.shadowColor='#ecd59b'; }
     print(g,'SUB-07  /  '+id,left,65,21,ink,mono,'bold',w*.53);
@@ -1841,14 +1855,14 @@ function paperRecord(g: Ink, spec: DocumentSpec, side: ArtifactSide, r: Random) 
   } else {
     if (pump) border(g,28,29,w-56,h-58,'#667761',2);
     else carbonEdge(g,w,h,back,r);
-    print(g,'七号封存站　机电值班组',pump?108:62,82,28,'#555b4a',songFont);
-    print(g,back?'交接续记':spec.title,60,153,47,'#34392f',songFont,'700',w-113);
-    print(g,spec.subtitle,62,202,23,'#5d5f51',sans,'500',w-118);
+    print(g,order?'七号封存站　机电巡检组':'七号封存站　机电值班组',pump?108:62,82,29,carbonInk,songFont,'600');
+    print(g,back?'交接续记':spec.title,60,153,47,carbonInk,songFont,'700',w-113);
+    print(g,spec.subtitle,62,202,24,carbonInk,sans,'600',w-118);
     stroke(g,[[60,223],[w-51,223]],'#52594c',2.4);
-    print(g,'登记号  '+spec.id+'      '+spec.roomId,62,262,21,'#5b6470',mono,'500',w-116);
+    print(g,'登记号  '+spec.id+'      '+spec.roomId,62,262,23,carbonInk,mono,'600',w-116);
     ruled(g,60,322,w-115,bottom-311,43,'#83867867');
     if (pump && back) handwriting(g,lines,66,282,w-128,bottom-283,35,'#3b4544',r);
-    else prose(g,lines,66,282,w-128,bottom-283,order ? 34 : 31,order ? '#2a302e' : '#353c3a');
+    else prose(g,lines,62,282,w-112,bottom-283,order ? 34 : 31,carbonInk);
     archiveStamp(g,w-251,h-117,r);
     if (!back && order) seal(g,'清源托管',w-130,h*.64,65,r);
   }

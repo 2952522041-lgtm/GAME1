@@ -85,8 +85,8 @@ export function buildLoftWorld(parent: THREE.Object3D, register: (o: THREE.Objec
   const hitMaterial = new THREE.MeshBasicMaterial({ visible: false });
   const pickups = new Map<string, THREE.Group>();
   const contacts: THREE.Matrix4[] = [];
-  function contact(x: number, z: number, width = .29, depth = .25) {
-    contacts.push(new THREE.Matrix4().makeScale(width, 1, depth).setPosition(x, .002, z));
+  function contact(x: number, z: number, width = .38, depth = .32) {
+    contacts.push(new THREE.Matrix4().makeScale(width, 1, depth).setPosition(x, .0008, z));
   }
   // Lay grain in metres on the upper face; short offcuts keep the same grain size.
   const cut = seededRandom(8014);
@@ -279,6 +279,9 @@ export function buildLoftWorld(parent: THREE.Object3D, register: (o: THREE.Objec
   const [rigX,,rigZ]=W.pa_rig.position;
   const rig=buildLoftMonitorRig();
   rig.rotation.y=-2.04; rig.position.set(rigX+.24,0,rigZ+.07); room.add(rig);
+  const phosphorBounce=new THREE.PointLight(0xa3c4a5,.24,1.17,2);
+  phosphorBounce.name='CRT shelf bounce';
+  phosphorBounce.position.set(-.30,1.17,.29); rig.add(phosphorBounce);
   const cot = rig.getObjectByName('Folded canvas camp cot')!;
   room.add(cot); cot.position.set(bounds.maxX-.25,.032,1.02); cot.rotation.y=-Math.PI/2;
   footprint('North monitor rack',rig.position.x,rig.position.z,1.12,1.40);
@@ -287,17 +290,19 @@ export function buildLoftWorld(parent: THREE.Object3D, register: (o: THREE.Objec
   for (const [object, name] of [[rig,'Steel foot'],[cot,'Cot foot'],[stool,'Stool foot']] as const) {
     for (const foot of object.getObjectsByProperty('name',name)) {
       room.worldToLocal(foot.getWorldPosition(footPosition));
-      contact(footPosition.x,footPosition.z, .24, .21);
+      contact(footPosition.x,footPosition.z, object===stool ? .26 : .30, object===stool ? .22 : .26);
     }
   }
   const aoCanvas = document.createElement('canvas'); aoCanvas.width = aoCanvas.height = 64;
   const ink = aoCanvas.getContext('2d')!, shade = ink.createRadialGradient(32,32,0,32,32,31);
-  shade.addColorStop(0,'white'); shade.addColorStop(.20,'#d4d4d4'); shade.addColorStop(.54,'#525252'); shade.addColorStop(1,'black');
+  shade.addColorStop(0,'white'); shade.addColorStop(.16,'#eeeeee'); shade.addColorStop(.36,'#909090');
+  shade.addColorStop(.69,'#393939'); shade.addColorStop(1,'black');
   ink.fillStyle = shade; ink.fillRect(0,0,64,64);
   const shadows = new THREE.InstancedMesh(new THREE.PlaneGeometry(1,1).rotateX(-Math.PI/2),
-    new THREE.MeshBasicMaterial({color:0x1b1712, alphaMap:new THREE.CanvasTexture(aoCanvas), transparent:true,
-      opacity:.73, depthWrite:false}), contacts.length);
-  shadows.name = 'Floor contact shadows'; contacts.forEach((m,i)=>shadows.setMatrixAt(i,m)); room.add(shadows);
+    new THREE.MeshBasicMaterial({color:0x18150f, alphaMap:new THREE.CanvasTexture(aoCanvas), transparent:true,
+      opacity:.77, depthWrite:false, polygonOffset:true, polygonOffsetFactor:-1}), contacts.length);
+  shadows.name = 'Floor contact shadows'; shadows.raycast=()=>{};
+  contacts.forEach((m,i)=>shadows.setMatrixAt(i,m)); room.add(shadows);
 
   const coaxStock = createExpansionFinish('rubber',0x292a27);
   const coil: [number,number,number][] = [[rig.position.x+.16,.18,rig.position.z-.15],[10.98,.024,.13]];
@@ -344,6 +349,7 @@ export function buildLoftWorld(parent: THREE.Object3D, register: (o: THREE.Objec
     drop.position.y=-1.81*((time/2.2)%1)**3;
     rig.setSabotaged(state.paSabotaged,dt);
     screenLevel=THREE.MathUtils.damp(screenLevel,state.paSabotaged?0:1,13,dt);
+    phosphorBounce.intensity=.24*screenLevel;
     for(const screen of screens) {
       screen.emissiveIntensity=.59*screenLevel;
       screen.color.setScalar(.008+.992*screenLevel);

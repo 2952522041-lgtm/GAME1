@@ -423,6 +423,56 @@ it('keeps the phone inscription hidden until its back faces the player', () => {
   } finally { ui['cleanupTransientModal'](); }
 });
 
+it.each(['DOC-ORDER','DOC-EXP-LOG'] as const)('brings %s closer with its binding and corners in frame', id => {
+  const canvas=new TestCanvas(), viewer=new InspectViewer(canvas as unknown as HTMLCanvasElement);
+  let frame:FrameRequestCallback, now=performance.now();
+  vi.stubGlobal('requestAnimationFrame',(fn:FrameRequestCallback)=>{ frame=fn; return 1; });
+  vi.stubGlobal('cancelAnimationFrame',()=>{});
+  try {
+    viewer.start(DOCUMENTS[id]);
+    const model=viewer['model']!, point=new THREE.Vector3();
+    for (const [w,h] of [[572,400],[320,540]]) {
+      canvas.clientWidth=w; canvas.clientHeight=h; viewer.resize(); frame!(now+=16);
+      viewer.scene.updateMatrixWorld(true); viewer.camera.updateMatrixWorld(true);
+      const extent=Math.max(model.height,model.width/viewer.camera.aspect);
+      const formerDistance=.605*extent/Math.tan(THREE.MathUtils.degToRad(16.5))+model.thickness/2;
+      const ratio=viewer.camera.position.z/formerDistance;
+      expect(ratio).toBeGreaterThanOrEqual(.78); expect(ratio).toBeLessThanOrEqual(.82);
+      const screen=new THREE.Box2(), xy=new THREE.Vector2();
+      model.object.traverse(part=>{
+        if (!(part instanceof THREE.Mesh)) return;
+        const vertices=part.geometry.attributes.position;
+        for (let i=0;i<vertices.count;i++) {
+          point.fromBufferAttribute(vertices,i).applyMatrix4(part.matrixWorld).project(viewer.camera);
+          screen.expandByPoint(xy.set(point.x,point.y));
+        }
+      });
+      expect(Math.max(-screen.min.x,screen.max.x,-screen.min.y,screen.max.y)).toBeLessThan(1);
+      expect(Math.max(screen.max.x-screen.min.x,screen.max.y-screen.min.y)).toBeGreaterThan(1.77);
+    }
+  } finally { viewer.dispose(); }
+});
+
+it('rakes violet light across the binder spine in UV and restores the ordinary studio on item change', () => {
+  const viewer=new InspectViewer(new TestCanvas() as unknown as HTMLCanvasElement);
+  let frame:FrameRequestCallback, now=performance.now();
+  vi.stubGlobal('requestAnimationFrame',(fn:FrameRequestCallback)=>{frame=fn;return 1;});
+  vi.stubGlobal('cancelAnimationFrame',()=>{});
+  try {
+    viewer.start('DOC-LOFT-LOG');
+    const edge=viewer['rim'], spine=viewer['leftRim'], white=edge.intensity;
+    expect(viewer.scene.getObjectsByProperty('name','Nickel binder ring')).toHaveLength(3);
+    viewer.setUvMode(true);
+    for(let i=0;i<100;i++) frame!(now+=16);
+    expect(edge.intensity).toBeGreaterThan(white);
+    expect(edge.position.z).toBeGreaterThan(0); expect(spine.position.z).toBeLessThan(0);
+    expect(spine.color.b).toBeGreaterThan(spine.color.r); expect(spine.color.r).toBeGreaterThan(spine.color.g);
+    viewer.setItem('ITEM-PLAYER-PHONE'); frame!(now+=16);
+    expect(edge.intensity).toBeCloseTo(white); expect(viewer.camera.fov).toBe(33);
+    expect(edge.position.z).toBeCloseTo(-.62); expect(spine.position.z).toBeCloseTo(-.42);
+  } finally { viewer.dispose(); }
+});
+
 it('rakes, fades the UV exposure on the visible face, pinches within the frustum and releases the studio',()=>{
   const canvas=new TestCanvas(), reveal=vi.fn();
   let frame:FrameRequestCallback | undefined, clock=performance.now();
