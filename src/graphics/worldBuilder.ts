@@ -504,39 +504,45 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
   function wardrobe(p: Parent, id: 'dorm_locker'|'archive_cabinet', roomId: RoomId, label: string,
     x: number, z: number, yaw: number, w: number, h: number, d: number) {
     const casing=group(p,label,x,0,z,yaw);
-    const door=register(group(casing,'Hinged front',-w/2+.018,0,d/2),{id,kind:id,roomId,label});
     box(casing,olive,0,h/2,-d/2,w,h,.045);
     for (const side of [-1,1]) box(casing,olive,side*(w/2-.017),h/2,0,.034,h,d);
     for (const shelf of [.055,.89,1.36,h-.025]) box(casing,alloy,0,shelf,0,w,.040,d);
-    const leaf=group(door,'Rolled steel skin',w/2-.018,h/2,0);
-    box(leaf,olive,0,0,0,w-.02,h-.035,.039);
-    for (const side of [-1,1]) {
-      box(leaf,steel,side*(w/2-.047),0,.024,.022,h-.08,.013);
-      rod(leaf,alloy,[-w/2+.007,side*h*.34-.075,0],[-w/2+.007,side*h*.34+.075,0],.022);
-    }
-    for (let i=0;i<5;i++) box(leaf,rubber,0,h*.31-i*.045,.022,w*.39,.012,.009);
-    box(leaf,steel,w*.31,.01,.033,.085,.23,.025);
-    rod(leaf,brass,[w*.31,-.06,.075],[w*.31,.09,.075],.018);
-    sign(leaf,id==='dorm_locker'?'D / 03':'E / 19',id==='dorm_locker'?'周　海':'封存物证',
-      id==='dorm_locker'?'PERSONAL':'EVIDENCE',0,h*.15,.025,0,w*.58);
+    const halfW=w/2-.018;
+    const leftDoor=register(group(casing,'Hinged left front',-w/2+.018,0,d/2),{id,kind:id,roomId,label});
+    const rightDoor=register(group(casing,'Hinged right front',w/2-.018,0,d/2),{id,kind:id,roomId,label});
+    const buildLeaf=(hinge: Parent, dir: 1|-1, tag: boolean) => {
+      const leaf=group(hinge,'Rolled steel skin',dir*halfW/2,h/2,0);
+      box(leaf,olive,0,0,0,halfW-.012,h-.035,.036);
+      box(leaf,steel,dir*(halfW/2-.028),0,.022,.020,h-.08,.012);
+      for (const side of [-1,1]) {
+        rod(leaf,alloy,[-dir*(halfW/2-.007),side*h*.34-.075,0],[-dir*(halfW/2-.007),side*h*.34+.075,0],.020);
+      }
+      for (let i=0;i<5;i++) box(leaf,rubber,0,h*.31-i*.045,.021,halfW*.58,.012,.009);
+      box(leaf,steel,dir*(halfW*.36),.01,.031,.062,.21,.022);
+      rod(leaf,brass,[dir*(halfW*.36),-.055,.068],[dir*(halfW*.36),.085,.068],.016);
+      if (tag) {
+        sign(leaf,id==='dorm_locker'?'D / 03':'E / 19',id==='dorm_locker'?'周　海':'封存物证',
+          id==='dorm_locker'?'PERSONAL':'EVIDENCE',0,h*.14,.024,0,halfW*.82);
+      }
+    };
+    buildLeaf(leftDoor,1,true);
+    buildLeaf(rightDoor,-1,false);
     const sideways=Math.abs(Math.sin(yaw))>.5;
     collider(x,z,sideways?d:w,sideways?w:d,id+' case');
-    // The free end swings into the aisle. Several short boxes follow the leaf
-    // without filling in the triangular floor area between hinge and handle.
-    const placeLeaf=hingedColliders(door,0,w-.034,-.023,.075,id+' leaf');
     let travel=0, opened=false;
     const contents: ItemId[]=id==='dorm_locker'?['DOC-LETTER','ITEM-ARC-KEY']:['DOC-PHOTO'];
     function pose() {
-      door.rotation.y=-1.78*smoothstep(travel,0,1);
-      placeLeaf();
-      for (const child of contents) if (items.has(child)) expose(child,opened && travel>.67);
+      const swing=2.05*smoothstep(travel,0,1);
+      leftDoor.rotation.y=-swing;
+      rightDoor.rotation.y=swing;
+      for (const child of contents) if (items.has(child)) expose(child,opened && travel>.35);
     }
     pose();
     return { casing, set(value:boolean) {
       opened=value;
       if (!value) for (const child of contents) expose(child,false);
     }, update(dt:number) {
-      const next=clamp(travel+(opened?1:-1)*dt*1.40,0,1);
+      const next=clamp(travel+(opened?1:-1)*dt*1.65,0,1);
       if (next!==travel) { travel=next; pose(); }
     }};
   }
@@ -1129,7 +1135,7 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
     for(let i=0;i<6;i++) box(shelf,i%2?fabric:wood,-.52+i*.084,.91,-.052,.075,.36,.27);
     item(shelf,'TAPE-2001',.21,1.270,.132,-halfPi,.11);
     collider(5.43,-4.87,.50,1.34,'Accession shelf');
-    const desk=bench(room,'Archive worktable',8.26,-7.87,3.18,1.12,.88,wood);
+    const desk=bench(room,'Archive worktable',7.95,-7.87,3.00,1.12,.88,wood);
     box(desk,olive,.25,.515,.075,1.1,.034,.62);
     const tape=item(desk,'TAPE-WANG',.415,.553,.358,-.53,-.11);
     // The tape leans on a torn strip under the front lip, its label facing the aisle.
