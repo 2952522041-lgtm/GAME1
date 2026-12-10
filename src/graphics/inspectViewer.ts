@@ -2,9 +2,9 @@ import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import type { DocumentSpec, TapeSpec } from '../types';
 import {
-  artifactUvLines, createArtifactTexture, createArtifactUvTexture, createBrushedMetalPBR,
-  createPaperPBR, createRustedSteelPBR, createTapeLabelTexture, disposeMeshResources,
-  photoArea, remainsRegions, seededRandom, watchCrystalCracks,
+  artifactUvLines, createArtifactReliefTexture, createArtifactTexture, createArtifactUvTexture,
+  createPaperPBR, createValvePaintPBR, createTapeLabelTexture, createTapeSpineTexture, disposeMeshResources,
+  photoArea, photoBadgeUv, remainsRegions, seededRandom, watchCrystalCracks,
 } from './textures';
 
 type Evidence = DocumentSpec | TapeSpec | 'wheel';
@@ -57,7 +57,19 @@ function molding(shape: THREE.Shape, depth: number, bevel = 0) {
     depth: depth - 2 * bevel, bevelEnabled: bevel > 0, bevelSize: bevel,
     bevelThickness: bevel, bevelSegments: 3, curveSegments: 10,
   });
-  return geometry.translate(0, 0, -depth / 2 + bevel);
+  geometry.translate(0, 0, -depth / 2 + bevel);
+  geometry.computeBoundingBox();
+  const bounds=geometry.boundingBox!, size=bounds.getSize(new THREE.Vector3());
+  const {position,normal,uv}=geometry.attributes;
+  for (let i=0; i<uv.count; i++) {
+    if (Math.abs(normal.getZ(i))>.98) {
+      uv.setXY(i,(position.getX(i)-bounds.min.x)/size.x,(position.getY(i)-bounds.min.y)/size.y);
+    } else {
+      const along=Math.abs(normal.getX(i))>.7 ? position.getY(i) : position.getX(i);
+      uv.setXY(i,along/Math.max(size.x,size.y),position.getZ(i)/depth+.5);
+    }
+  }
+  return geometry;
 }
 
 // ExtrudeGeometry emits the two caps together, back first, with UVs in shape units.
@@ -77,14 +89,9 @@ function printCaps(geometry: THREE.ExtrudeGeometry, w: number, h: number) {
 }
 
 function brushed(color: number, roughness = .84) {
-  const metal = createBrushedMetalPBR(color);
-  // The fixture stock supplies the machining marks. Each fitting has its own alloy colour.
-  metal.map?.dispose();
-  metal.map = null;
-  metal.metalness = .88;
-  metal.roughness = roughness;
-  metal.bumpScale = .000075;
-  return metal;
+  const marks=grainMap('metal');
+  return new THREE.MeshStandardMaterial({name:'Scored fitting steel',color,metalness:.93,roughness,
+    roughnessMap:marks,metalnessMap:marks,bumpMap:marks,bumpScale:.000075});
 }
 
 function wire(parent: THREE.Object3D, points: [number, number, number][], radius: number, material: THREE.Material) {
@@ -112,12 +119,21 @@ function canvasMap(g: CanvasRenderingContext2D, color = true) {
   return map;
 }
 
-function printedSide(spec: DocumentSpec, side: Side, stock: THREE.MeshStandardMaterial, ink: EvidenceModel['ink']) {
+function printedSide<M extends THREE.MeshStandardMaterial>(spec: DocumentSpec, side: Side, stock: M, ink: EvidenceModel['ink']) {
   const face = stock.clone();
+  face.name = spec.id+' '+side;
   face.color.set(0xffffff);
   face.map = createArtifactTexture(spec, side);
+  face.map.name = face.name+' print';
+  if (spec.kind !== 'hardhat') {
+    face.roughnessMap = face.bumpMap = createArtifactReliefTexture(spec,side);
+    face.roughnessMap.name = face.name+' surface';
+    face.roughness = 1;
+    if (face.metalnessMap) face.metalnessMap = face.roughnessMap;
+  }
   if (artifactUvLines(spec, side).length) {
     face.emissiveMap = createArtifactUvTexture(spec, side);
+    face.emissiveMap.name = face.name+' 365 nm';
     face.emissive.set(0xecffff);
     face.emissiveIntensity = 0;
     ink[side] = face;
@@ -126,16 +142,16 @@ function printedSide(spec: DocumentSpec, side: Side, stock: THREE.MeshStandardMa
 }
 
 function binderClip(parent: THREE.Object3D, halfDepth: number) {
-  const brass = brushed(0xae8143), polished = brushed(0xe4c782, .58);
+  const steel = brushed(0x575952), polished = brushed(0xbab8a7, .60);
   const lip = halfDepth + .0005, crown = lip + .0034;
   foldedStrip(parent, [
     [-.006, lip], [.003, crown], [.005, crown - .001], [.005, -crown + .001], [.003, -crown],
     [-.006, -lip], [-.006, -lip - .0008], [.003, -crown - .0009], [.006, -crown + .0006],
     [.006, crown - .0006], [.003, crown + .0009], [-.006, lip + .0008],
-  ], .026, .00018, brass);
+  ], .026, .00018, steel);
   const hem = new THREE.CylinderGeometry(.00122, .00122, .0264, 14).rotateZ(Math.PI / 2);
   for (const sign of [-1, 1]) {
-    solid(parent, hem, brass, 0, -.0057, sign * (lip + .001));
+    solid(parent, hem, steel, 0, -.0057, sign * (lip + .001));
     wire(parent, [
       [-.012, -.0057, sign * (lip + .001)], [-.009, -.005, sign * (lip + .0015)],
       [-.0048, .008, sign * (crown + .0018)], [-.006, .017, sign * (crown + .0025)],
@@ -149,27 +165,47 @@ function binderClip(parent: THREE.Object3D, halfDepth: number) {
 function paperArtifact(object: THREE.Group, spec: DocumentSpec, ink: EvidenceModel['ink']) {
   const note = spec.kind === 'blood_note', letter = spec.kind === 'diary';
   const w = note ? .137 : letter ? .166 : .213, h = w * 4 / 3, d = note ? .00038 : .00032;
+  if (spec.id==='DOC-PUMP-LOG') {
+    const shape=roundedRect(w,h,.0038), x=-.082, y=h/2-.011;
+    shape.holes.push(bore(x,y,.0038));
+    const glaze=new THREE.MeshPhysicalMaterial({clearcoat:.49,clearcoatRoughness:.79,bumpScale:.00017});
+    const front=printedSide(spec,'front',glaze,ink), back=printedSide(spec,'back',glaze,ink);
+    for (const side of [front,back]) {
+      side.clearcoatRoughnessMap=side.roughnessMap; side.metalness=1; side.metalnessMap=side.bumpMap;
+    }
+    glaze.dispose();
+    const metal=brushed(0x989078);
+    solid(object,printCaps(molding(shape,.0012,.00024),w,h),[back,front,metal]).name='Enamel shift card';
+    const eye=new THREE.TorusGeometry(.00395,.00078,8,24);
+    for (const sign of [-1,1]) solid(object,eye,metal,x,y,sign*.00075);
+    wire(object,[[x,y,.0009],[-.088,h/2+.014,.004],[-.074,h/2+.031,0],
+      [-.061,h/2+.020,-.005],[x-.0009,y,-.0015]],.0013,woven(0x4e4638));
+    return;
+  }
   const stock = createPaperPBR();
-  stock.bumpScale = .00009;
+  stock.color.setHex(0xbca780); stock.bumpScale = .00012;
   const front = printedSide(spec, 'front', stock, ink), back = printedSide(spec, 'back', stock, ink);
   function rise(u: number, v: number) {
     const corner = Math.max(0, (u + v - 1.55) / .45);
     const curl = .0021 * Math.sin(4.6 * u + 1.3 * v) * Math.sin(3.7 * v - .4) + .011 * corner ** 2;
     const fold = Math.exp(-((u - .50 + .022 * v) ** 2) / .00030);
     const cross = Math.exp(-((v - .48 - .013 * u) ** 2) / .00052);
-    if (note) return curl + .0051 * fold - .0046 * cross + .006 * Math.abs(u - .53 * v - .19)
+    if (note) return curl + .0043 * fold - .0041 * cross + .005 * Math.abs(u - .53 * v - .19)
       + .0020 * Math.sin(13 * u + 8 * v) * Math.sin(10 * v);
     if (letter) return curl + .0027 * cross - .0018 * fold + .004 * (1 - u) ** 4;
     return curl + .0012 * cross + .004 * ((1 - u) * (1 - v)) ** 3;
   }
-  const page = new THREE.BoxGeometry(w, h, d, 44, 64, 1);
+  const page = new THREE.BoxGeometry(w, h, d, 36, 44, 1);
   const { position } = page.attributes;
   for (let i = 0; i < position.count; i++) {
     const x = position.getX(i), y = position.getY(i);
     const u = x / w + .5, v = y / h + .5;
     const torn = note ? .0010 * (Math.sin(v * 69) + .63 * Math.sin(v * 105)) :
       spec.kind === 'paper' ? .00066 * Math.max(0, Math.cos(v * 26 * tau)) : 0;
-    position.setXYZ(i, x + torn * (1 - u) ** 19, y, position.getZ(i) + rise(u, v));
+    // A diagonal hinged corner on the medicine-bag lining folds towards the reader.
+    const dogEar = note ? Math.max(0, (u+v-1.84)*w*.5) : 0;
+    position.setXYZ(i, x + torn * (1 - u) ** 19 - dogEar*.66, y-dogEar*.50,
+      position.getZ(i) + rise(u, v)+dogEar*.88);
   }
   page.computeVertexNormals();
   solid(object, page, [stock, stock, stock, stock, front, back]).name = spec.kind;
@@ -183,31 +219,21 @@ function paperArtifact(object: THREE.Group, spec: DocumentSpec, ink: EvidenceMod
 function polaroid(object: THREE.Group, spec: DocumentSpec, ink: EvidenceModel['ink']) {
   const w = .088, h = .107, d = .00162, stock = createPaperPBR();
   stock.bumpScale = .000055;
-  const { x, y, width, height } = photoArea, wear = canvas2d(384, 468);
-  const r = seededRandom(2318);
-  // R gates the clearcoat at the emulsion edge, G controls its specular width.
-  wear.fillStyle = 'rgb(0,215,0)'; wear.fillRect(0, 0, 384, 468);
-  wear.save(); wear.beginPath(); wear.rect(x/2, y/2, photoArea.w/2, photoArea.h/2); wear.clip();
-  wear.fillStyle = 'rgb(247,58,0)'; wear.fillRect(0, 0, 384, 468);
-  for (let i = 0; i < 410; i++) {
-    const px = r()*384, py = r()*468, length = 1 + r()**3 * 35;
-    wear.beginPath(); wear.moveTo(px,py); wear.lineTo(px+length,py+length*(r()-.5));
-    wear.lineWidth = .35 + r()*.6; wear.strokeStyle = 'rgba(184,148,0,.66)'; wear.stroke();
-  }
-  wear.restore();
-  const surface = canvasMap(wear, false);
+  const { x, y, width, height } = photoArea;
   const emulsion = new THREE.MeshPhysicalMaterial({
-    roughness: .96, roughnessMap: surface, clearcoat: 1, clearcoatMap: surface,
-    clearcoatRoughness: .69, clearcoatRoughnessMap: surface, ior: 1.5,
+    clearcoat: .9, clearcoatRoughness: .66, ior: 1.5, bumpScale: .000025,
   });
-  const front = printedSide(spec, 'front', emulsion, ink), back = printedSide(spec, 'back', stock, ink);
+  const front = printedSide(spec, 'front', emulsion, ink);
+  front.clearcoatRoughnessMap = front.roughnessMap;
+  const back = printedSide(spec, 'back', stock, ink);
   emulsion.dispose();
   solid(object, printCaps(molding(roundedRect(w,h,.0009),d,.00013),w,h), [back,front,stock]);
   // A raised paper mask around the slightly recessed glossy positive.
   const mask = roundedRect(w-.00026,h-.00026,.00075);
   mask.holes.push(roundedRect(w*photoArea.w/width,h*photoArea.h/height,.00012,
     w*((x+photoArea.w/2)/width-.5),h*(.5-(y+photoArea.h/2)/height)));
-  solid(object, printCaps(molding(mask,.00034,.000065),w,h), [stock,front,stock], 0,0,d/2+.00013);
+  const borderStock = stock.clone(); borderStock.map = front.map;
+  solid(object, printCaps(molding(mask,.00034,.000065),w,h), [stock,borderStock,stock], 0,0,d/2+.00013).name='Instant-film paper mask';
 }
 
 // The slot is cut through the head to a dark floor. Both sit below the lip of the bore.
@@ -247,19 +273,7 @@ function scratchPlate(object: THREE.Group, spec: DocumentSpec, ink: EvidenceMode
   const iron = brushed(0x555952);
   const front = printedSide(spec, 'front', iron, ink), back = printedSide(spec, 'back', iron, ink);
   for (const face of [front, back]) {
-    const image = face.map!.image as HTMLCanvasElement;
-    const g = canvas2d(image.width, image.height);
-    g.drawImage(image, 0, 0);
-    const pixels = g.getImageData(0, 0, image.width, image.height);
-    for (let i = 0; i < pixels.data.length; i += 4) {
-      const bare = smoothstep(pixels.data[i + 1], 85, 165);
-      pixels.data[i] = 151 - bare * 70;
-      pixels.data[i + 1] = 213 - bare * 142;
-      pixels.data[i + 2] = 32 + bare * 212;
-    }
-    g.putImageData(pixels, 0, 0);
-    const cuts = canvasMap(g, false);
-    face.bumpMap = face.roughnessMap = face.metalnessMap = cuts;
+    face.metalnessMap = face.bumpMap;
     face.bumpScale = .00032;
     face.metalness = face.roughness = 1;
   }
@@ -274,14 +288,49 @@ function scratchPlate(object: THREE.Group, spec: DocumentSpec, ink: EvidenceMode
     centers.push(p);
     face.holes.push(bore(p.x, p.y, .0039));
   }
-  solid(object, printCaps(molding(face, d, .00074), fw, fh), [back, front, iron]);
+  // A nail skipped at the ends of each stroke. Cut the footprint out of the
+  // front cap and meet its two sloping walls below the surface.
+  const facets: number[] = [], indices: number[] = [], backs: THREE.Shape[] = [];
+  for (let k=0; k<7; k++) {
+    const left: THREE.Vector2[] = [], right: THREE.Vector2[] = [];
+    for (let j=0; j<=5; j++) {
+      const t=j/5, breadth=.00005+.00059*Math.sin(t*Math.PI);
+      const x=-.069+k*.0049+.0038*t+.00038*Math.sin(13*t+k);
+      const y=.070-.013*t+.0017*Math.sin(k);
+      left.push(new THREE.Vector2(x-breadth,y)); right.push(new THREE.Vector2(x+breadth,y));
+      const i=facets.length/3;
+      facets.push(x-breadth,y,d/2,x,y,d/2-breadth*1.4,x+breadth,y,d/2);
+      if (j>0) indices.push(i-3,i,i-2,i,i+1,i-2,i-2,i+1,i-1,i+1,i+2,i-1);
+    }
+    const outline=left.concat(right.reverse());
+    face.holes.push(new THREE.Path(outline));
+    backs.push(new THREE.Shape(outline.map(p=>new THREE.Vector2(-p.x,p.y))));
+  }
+  const cuts=new THREE.BufferGeometry();
+  cuts.setAttribute('position',new THREE.Float32BufferAttribute(facets,3)); cuts.setIndex(indices); cuts.computeVertexNormals();
+  const cutUV=[];
+  for (let i=0; i<facets.length; i+=3) cutUV.push(.5+facets[i]/fw,.5+facets[i+1]/fh);
+  cuts.setAttribute('uv',new THREE.Float32BufferAttribute(cutUV,2));
+  const bare=brushed(0xb6b6a7,.48);
+  solid(object,cuts,bare).name='Incised nail strokes';
+  const seals=new THREE.ShapeGeometry(backs);
+  const uv=seals.attributes.uv, pos=seals.attributes.position;
+  for (let i=0; i<uv.count; i++) uv.setXY(i,.5+pos.getX(i)/fw,.5+pos.getY(i)/fh);
+  solid(object,seals.rotateY(Math.PI),back,0,0,-d/2);
+  solid(object, printCaps(molding(face, d), fw, fh), [back, front, iron]);
+  const sink=new THREE.LatheGeometry([new THREE.Vector2(.00392,.00073),new THREE.Vector2(.0032,0)],24).rotateX(Math.PI/2);
+  for (const p of centers) for (const sign of [-1,1]) {
+    const bevel=solid(object,sink,bare,p.x,p.y,sign*(d/2-.00073));
+    bevel.rotation.y=sign>0?0:Math.PI;
+  }
   countersunkScrews(object, centers, d / 2, .00302, brushed(0x989b91, .75), false);
 }
 
-function tapeLabel(tape: TapeSpec, side: Side) {
+function tapeLabel(tape: TapeSpec, side: Side | 'spine') {
   const label = createPaperPBR();
   label.map?.dispose();
-  label.map = createTapeLabelTexture(tape, side);
+  label.map = side==='spine'?createTapeSpineTexture(tape):createTapeLabelTexture(tape,side);
+  label.name = tape.id+' '+side;
   label.bumpScale = .00006;
   return label;
 }
@@ -307,7 +356,7 @@ function tapeReel(parent: THREE.Object3D, x: number, y: number, radius: number,
     colors.push(value, value, value);
   }
   winding.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
-  solid(parent, winding, windingMaterial, x, y);
+  solid(parent, winding, windingMaterial, x, y).name='Ferric tape winding';
 
   // Six inward-facing drive dogs form one continuous, hollow reel hub.
   const hub = new THREE.Shape().absarc(0, 0, .00755, 0, tau, false);
@@ -322,7 +371,7 @@ function tapeReel(parent: THREE.Object3D, x: number, y: number, radius: number,
   }
   teeth.closePath();
   hub.holes.push(teeth);
-  solid(parent, molding(hub, .0098, .00020), hubMaterial, x, y);
+  solid(parent, molding(hub, .0098, .00020), hubMaterial, x, y).name='Six-tooth reel hub';
 }
 
 function tapeRibbon(parent: THREE.Object3D, leftRadius: number, rightRadius: number, material: THREE.Material) {
@@ -351,29 +400,53 @@ function tapeRibbon(parent: THREE.Object3D, leftRadius: number, rightRadius: num
   solid(parent, ribbon, material);
 }
 
-function moldedPlastic(color: number) {
-  const size = 128, pixels = new Uint8Array(size * size * 4), random = seededRandom(238);
-  for (let i = 0; i < pixels.length; i += 4) {
-    const grain = random();
-    pixels[i] = 90 + grain * 78;
-    pixels[i + 1] = 133 + grain * 82;
-    pixels[i + 3] = 255;
+type Grain = 'mold' | 'cloth' | 'metal';
+const grains = new Map<Grain, THREE.DataTexture>();
+function grainMap(kind: Grain) {
+  let master=grains.get(kind);
+  if (!master) {
+    const size=128, pixels=new Uint8Array(size*size*4), r=seededRandom(238);
+    const turning=Float32Array.from({length:size},()=>r());
+    for (let y=0,i=0; y<size; y++) for (let x=0; x<size; x++,i+=4) {
+      const thread=((x>>2)+(y>>2))%2 ? x : y;
+      const height=kind==='cloth' ? 124-45*Math.cos(thread*tau/4)+r()*27 : 90+r()*78;
+      pixels[i]=height; pixels[i+1]=kind==='cloth' ? 181+height*.31 : 133+r()*82; pixels[i+3]=255;
+      if (kind==='metal') {
+        const score=turning[y], pit=r()>.987;
+        pixels[i]=119+score*32+(pit?-39:r()*11); pixels[i+1]=105+score*68+(pit?64:r()*18);
+        pixels[i+2]=pit?98:235+score*19;
+      }
+    }
+    master=new THREE.DataTexture(pixels,size,size);
+    master.wrapS=master.wrapT=THREE.RepeatWrapping; master.repeat.set(3,2);
+    master.magFilter=THREE.LinearFilter; master.minFilter=THREE.LinearMipmapLinearFilter;
+    master.generateMipmaps=master.needsUpdate=true; grains.set(kind,master);
   }
-  const grain = new THREE.DataTexture(pixels, size, size);
-  grain.wrapS = grain.wrapT = THREE.RepeatWrapping;
-  grain.repeat.set(3, 2);
-  grain.magFilter = THREE.LinearFilter;
-  grain.minFilter = THREE.LinearMipmapLinearFilter;
-  grain.generateMipmaps = grain.needsUpdate = true;
-  return new THREE.MeshStandardMaterial({ color, roughness: .81, roughnessMap: grain, bumpMap: grain, bumpScale: .00008 });
+  return master.clone();
+}
+
+function moldedPlastic(color: number) {
+  const grain=grainMap('mold');
+  return new THREE.MeshStandardMaterial({color,roughness:.86,roughnessMap:grain,bumpMap:grain,bumpScale:.00008});
+}
+
+function woven(color: number) {
+  const weave=grainMap('cloth');
+  return new THREE.MeshStandardMaterial({name:'Woven cotton',color,roughness:1,
+    roughnessMap:weave,bumpMap:weave,bumpScale:.00020,side:THREE.DoubleSide});
 }
 
 function cassette(object: THREE.Group, tape: TapeSpec) {
   const w = .103, h = .065, d = .012, skin = .00155, axleY = .001;
   const fieldTape = tape.id === 'TAPE-WANG';
   const shell = moldedPlastic(fieldTape ? 0x48443e : 0x3e4946);
+  const casing = fieldTape ? shell : new THREE.MeshPhysicalMaterial({
+    name:'Smoked polystyrene',color:0x78867b,roughness:.68,roughnessMap:shell.roughnessMap,
+    bumpMap:shell.bumpMap,bumpScale:.000048,clearcoat:.48,clearcoatRoughness:.24,
+    transparent:true,opacity:.52,depthWrite:false,
+  });
   const seam = new THREE.MeshStandardMaterial({ color: 0x292e2b, roughness: .68 });
-  const hubs = new THREE.MeshStandardMaterial({ color: 0xc5ba99, roughness: .31 });
+  const hubs = moldedPlastic(0xd4cbb0); hubs.roughness=.64;
   const ferric = new THREE.MeshStandardMaterial({ color: 0x513125, metalness: .32, roughness: .40, side: THREE.DoubleSide });
   const winding = ferric.clone();
   winding.vertexColors = true;
@@ -424,8 +497,7 @@ function cassette(object: THREE.Group, tape: TapeSpec) {
   const bridge = new THREE.BoxGeometry(.0043, .0031, middle);
   for (const x of [-.026, -.011, .011, .026]) solid(object, bridge, shell, x, -.0307);
   solid(object, new THREE.BoxGeometry(.017, .00042, .0030), brushed(0xb19750), 0, -.0276);
-  solid(object, new THREE.BoxGeometry(.009, .0018, .0040),
-    new THREE.MeshStandardMaterial({ color: 0x65523e, roughness: .98 }), 0, -.029);
+  solid(object, new THREE.BoxGeometry(.009, .0018, .0040),woven(0x65523e), 0, -.029).name='Felt pressure pad';
 
   const leftRadius = fieldTape ? .0104 : .0156, rightRadius = fieldTape ? .0156 : .0104;
   tapeReel(object, -.021, axleY, leftRadius, winding, hubs);
@@ -442,7 +514,7 @@ function cassette(object: THREE.Group, tape: TapeSpec) {
   const beading = molding(surround, .00050, .00015);
   const acrylic = new THREE.MeshPhysicalMaterial({
     color: 0x879e95, metalness: .08, roughness: .24, clearcoat: 1, clearcoatRoughness: .13,
-    transparent: true, opacity: .23, depthWrite: false,
+    transparent: true, opacity: .21, depthWrite: false, clearcoatRoughnessMap: shell.roughnessMap,
   });
   const labelW = .080, labelH = .0143;
   const sticker = printCaps(molding(roundedRect(labelW, labelH, .0008), .00028, .00006), labelW, labelH);
@@ -460,7 +532,7 @@ function cassette(object: THREE.Group, tape: TapeSpec) {
     const face = new THREE.Group();
     if (side === 'back') face.rotation.y = Math.PI;
     object.add(face);
-    solid(face, faceShell, shell, 0, 0, (d - skin) / 2);
+    solid(face, faceShell, casing, 0, 0, (d - skin) / 2).castShadow=fieldTape;
     solid(face, headGuard, shell, 0, 0, d / 2 + .00055);
     solid(face, beading, seam, 0, 0, d / 2);
     const glass = solid(face, pane, acrylic, 0, 0, d / 2 - .00072);
@@ -475,6 +547,8 @@ function cassette(object: THREE.Group, tape: TapeSpec) {
   }
   ribs.castShadow = ribs.receiveShadow = true;
   object.add(ribs);
+  const spine=solid(object,new THREE.BoxGeometry(.074,.0080,.00024),tapeLabel(tape,'spine'),0,h/2+.00002);
+  spine.rotation.x=-Math.PI/2; spine.name='Folded cassette spine label';
   countersunkScrews(object, centers, d / 2, .00172, steel, true);
 }
 
@@ -495,18 +569,26 @@ function boundLedger(object: THREE.Group, spec: DocumentSpec, ink: EvidenceModel
     uv.setXY(i,along+.5,position.getZ(i)/(d-.006)+.5);
   }
   solid(object,block,stock,.001);
-  const cloth=moldedPlastic(0x653b35); cloth.roughness=.99;
+  const cloth=woven(0x694039);
   const front=printedSide(spec,'front',cloth,ink), back=printedSide(spec,'back',cloth,ink);
   const board=printCaps(molding(roundedRect(w,h,.0021),.0035,.00055),w,h);
   solid(object,board,[cloth,front,cloth],0,0,d/2-.0015);
   solid(object,board,[back,cloth,cloth],0,0,-d/2+.0015);
   const spine=solid(object,new THREE.CylinderGeometry(1,1,h+.0006,38),cloth,-w/2+.0024);
   spine.scale.set(.0085,1,d*.515);
-  const thread=new THREE.MeshStandardMaterial({color:0xab9673,roughness:.99});
+  const thread=woven(0xab9673);
   for (const sign of [-1,1]) {
     wire(object,[[-w/2+.002, sign*(h/2-.0031),-.013],[-w/2-.001,sign*(h/2-.0031),0],
       [-w/2+.002,sign*(h/2-.0031),.013]],.00115,thread);
   }
+  for (const y of [-.098,-.051,0,.051,.098]) {
+    wire(object,[[-w/2+.004,y-.004,.0181],[-w/2-.004,y-.002,.011],
+      [-w/2-.0063,y,0],[-w/2-.004,y+.002,-.011],[-w/2+.004,y+.004,-.0181]],.00064,thread);
+  }
+  const tail=new THREE.Shape([[-.006,0],[.0055,0],[.0046,-.026],[-.001,-.021],[-.0065,-.025]]
+    .map(([x,y])=>new THREE.Vector2(x,y)));
+  const bookmark=solid(object,molding(tail,.0007,.00011),woven(0x813f37),w*.19,-h/2+.005,-.004);
+  bookmark.rotation.set(.28,0,-.095); bookmark.name='Frayed ribbon bookmark';
 }
 
 // A parametrized sheet carries continuous UVs even at a dent or a rolled edge.
@@ -534,6 +616,16 @@ function hardHat(hat: THREE.Group,spec:DocumentSpec,ink:EvidenceModel['ink']) {
   const amber=moldedPlastic(0xc49537), shell=printedSide(spec,'front',amber,ink);
   shell.roughness=.78;
   solid(hat,surfaceGrid(96,44,helmetPoint),shell).name='Impact-dented HDPE crown';
+  // A lifting corner casts a hairline shadow at the edge of the contractor's sticker.
+  const decal=surfaceGrid(30,8,(u,v)=>{
+    const p=helmetPoint(.5+(u-.5)*410/1536,.38-(1-v)*106/576);
+    const lip=.00028+.0016*Math.max(0,5*(u+v-1.79))**2;
+    return p.addScaledVector(new THREE.Vector3(p.x/.112**2,p.y/.135**2,p.z/.126**2).normalize(),lip);
+  });
+  const decalUV=decal.attributes.uv;
+  for (let i=0;i<decalUV.count;i++) decalUV.setXY(i,.5+(decalUV.getX(i)-.5)*410/1536,.38-(1-decalUV.getY(i))*106/576);
+  const sticker=new THREE.MeshStandardMaterial({map:shell.map,roughness:.89,bumpMap:shell.bumpMap,bumpScale:.00004});
+  solid(hat,decal,sticker).name='宏达机电 · 0419';
   const inside=moldedPlastic(0x947638); inside.side=THREE.BackSide;
   const cavity=surfaceGrid(80,36,(u,v)=>helmetPoint(u,v).multiply(new THREE.Vector3(.975,.978,.974)));
   solid(hat,cavity,inside);
@@ -564,7 +656,7 @@ function hardHat(hat: THREE.Group,spec:DocumentSpec,ink:EvidenceModel['ink']) {
       solid(hat,crack,material).castShadow=false;
     }
   }
-  const web=moldedPlastic(0x514a3b); web.side=THREE.DoubleSide; web.roughness=1;
+  const web=woven(0x514a3b);
   const band=solid(hat,new THREE.CylinderGeometry(1,1,.019,72,1,true).rotateX(Math.PI/2),web,0,0,.011);
   band.scale.set(.104,.126,1);
   for (const a of [-.93,.15,1.15]) {
@@ -583,6 +675,28 @@ function hardHat(hat: THREE.Group,spec:DocumentSpec,ink:EvidenceModel['ink']) {
   solid(hat,nape,liner).name='Chalked inner sweatband';
   const rivet=new THREE.SphereGeometry(.0031,12,8), metal=brushed(0x928b73);
   for (const sign of [-1,1]) solid(hat,rivet,metal,sign*.073,.058,.016).scale.z=.45;
+
+  const sling=surfaceGrid(42,4,(u,v)=>{
+    const sag=Math.sin(u*Math.PI), twist=(v-.5)*.014;
+    return new THREE.Vector3((u-.5)*.199,-.033-.040*sag+twist*(.5+sag*.5),
+      .012-.051*sag+twist*Math.cos(u*4.8));
+  });
+  const cotton=canvas2d(384,48), relief=canvas2d(384,48), r=seededRandom(419);
+  const dye=cotton.createImageData(384,48), rough=relief.createImageData(384,48);
+  for (let y=0,i=0; y<48; y++) for (let x=0; x<384; x++,i+=4) {
+    const fibre=(x%3===0?5:-2)+(y%4===0?7:0), grit=r();
+    const crust=smoothstep(Math.sin(x*.042)+.86*Math.cos(x*.095+y*.12)+grit*.44,-.6,.34)*
+      smoothstep(x+Math.sin(y*.23)*15,212,256);
+    dye.data[i]=lerp(98,67+grit*22,crust)+fibre; dye.data[i+1]=lerp(83,34,crust)+fibre;
+    dye.data[i+2]=lerp(63,28,crust)+fibre; dye.data[i+3]=rough.data[i+3]=255;
+    rough.data[i]=111+fibre*3+crust*(39+grit*28); rough.data[i+1]=220-crust*(52+grit*69);
+  }
+  cotton.putImageData(dye,0,0); relief.putImageData(rough,0,0);
+  const deposit=canvasMap(relief,false);
+  solid(hat,sling,new THREE.MeshStandardMaterial({name:'Blood in the chinstrap weave',map:canvasMap(cotton),
+    roughness:1,roughnessMap:deposit,bumpMap:deposit,bumpScale:.00028,side:THREE.DoubleSide})).name='Blood-stiffened chinstrap';
+  const buckle=roundedRect(.019,.018,.003); buckle.holes.push(roundedRect(.015,.012,.001));
+  solid(hat,molding(buckle,.0025,.0004),metal,-.067,-.054,-.014).rotation.y=.46;
 }
 
 function atlasRegion(geometry:THREE.BufferGeometry, part:keyof typeof remainsRegions) {
@@ -591,11 +705,13 @@ function atlasRegion(geometry:THREE.BufferGeometry, part:keyof typeof remainsReg
   return geometry;
 }
 
-function lunchbox(parent:THREE.Group,atlas:THREE.Texture) {
+function lunchbox(parent:THREE.Group,front:THREE.MeshStandardMaterial,back:THREE.MeshStandardMaterial,steel:THREE.MeshStandardMaterial) {
   const box=new THREE.Group(); box.name='Engraved lunchbox'; box.position.set(-.057,.044,.007);
   box.rotation.z=.071; parent.add(box);
-  const w=.157,h=.095,corner=.016,steel=brushed(0xa5a79a,.82), bead=brushed(0xc7c7b4,.68);
-  solid(box,molding(roundedRect(w-.005,h-.005,corner),.039,.0041),steel,0,0,.020);
+  const w=.157,h=.095,corner=.016,bead=brushed(0xc7c7b4,.68);
+  const tin=printCaps(molding(roundedRect(w-.005,h-.005,corner),.039,.0041),w,h);
+  back.bumpScale=.00035;
+  solid(box,tin,[back,steel,steel],0,0,.020).name='Engraved lunchbox underside';
   const seam=new THREE.MeshStandardMaterial({color:0x504a3b,roughness:.90});
   solid(box,molding(roundedRect(w+.0008,h+.0008,corner),.0032,.00075),seam,0,0,.0391);
   solid(box,molding(roundedRect(w,h,corner),.005,.00145),bead,0,0,.0409);
@@ -606,13 +722,17 @@ function lunchbox(parent:THREE.Group,atlas:THREE.Texture) {
     const pressed=.0017*Math.exp(-(((edge-.005)/.0017)**2));
     const along=(x-.047)*.84+(y-.022)*.54, across=(y-.022)*.84-(x-.047)*.54;
     const dent=.0039*Math.exp(-((along/.022)**2+((across+.0015*Math.sin(along*190))/.0068)**2));
-    return new THREE.Vector3(x,y,.046+pressed-dent+.0009*Math.sin(u*5.2)*Math.sin(v*4.3));
+    const shoulder=smoothstep(edge,0,.005);
+    return new THREE.Vector3(x,y,.0434+pressed-dent+shoulder*(.0026+.0009*Math.sin(u*5.2)*Math.sin(v*4.3)));
   });
-  const engraving=steel.clone(); engraving.color.set(0xffffff); engraving.map=atlas; engraving.metalness=.73;
+  const engraving=new THREE.MeshPhysicalMaterial({map:front.map,roughness:1,metalness:1,metalnessMap:front.bumpMap,
+    roughnessMap:front.bumpMap,bumpMap:front.bumpMap,bumpScale:.00035,clearcoat:.26,clearcoatRoughness:.51});
   solid(box,atlasRegion(lid,'lid'),engraving);
   for (const sign of [-1,1]) {
     const x=sign*(w*.5+.0006);
     wire(box,[[x,-.012,.038],[x+sign*.002,-.012,.028],[x+sign*.002,.012,.028],[x,.012,.038]],.0011,bead);
+    const latch=solid(box,molding(roundedRect(.015,.012,.0016),.0022,.00065),steel,x,.0005,.029);
+    latch.rotation.y=sign*Math.PI/2; latch.rotation.x=-.12;
   }
 }
 
@@ -623,98 +743,127 @@ function inhaler(parent:THREE.Group,atlas:THREE.Texture) {
   const body=new THREE.Shape();
   body.moveTo(-.011,.023); body.quadraticCurveTo(.001,.026,.013,.023);
   body.lineTo(.013,-.016); body.quadraticCurveTo(.013,-.025,.003,-.025);
-  body.lineTo(-.027,-.027); body.lineTo(-.028,-.014); body.lineTo(-.012,-.010); body.closePath();
+  body.quadraticCurveTo(-.014,-.023,-.026,-.029); body.quadraticCurveTo(-.031,-.026,-.029,-.016);
+  body.quadraticCurveTo(-.011,-.012,-.011,-.006); body.closePath();
   solid(inhaler,molding(body,.022,.0020),blue);
-  solid(inhaler,new THREE.CylinderGeometry(.0098,.0098,.023,32),aluminium,.001,.025);
-  solid(inhaler,new THREE.CylinderGeometry(.0104,.0104,.0015,32),aluminium,.001,.0366);
-  const mouth=solid(inhaler,molding(roundedRect(.013,.015,.002),.023,.0015),cap,-.026,-.020);
+  const jar=[[.001,.011],[.0088,.011],[.0098,.014],[.0098,.035],[.0102,.036],[.0099,.0372],[.006,.0378],[0,.038]];
+  solid(inhaler,new THREE.LatheGeometry(jar.map(([r,y])=>new THREE.Vector2(r,y)),36),aluminium,.001);
+  const mouth=solid(inhaler,molding(roundedRect(.012,.015,.0044),.023,.0020),cap,-.026,-.020);
   mouth.rotation.z=.095;
   const rib=new THREE.BoxGeometry(.010,.00065,.0010);
   for (let i=0; i<5; i++) solid(inhaler,rib,cap,-.026,-.024+i*.002,.0115);
-  const label=new THREE.MeshStandardMaterial({map:atlas,roughness:.73});
-  solid(inhaler,atlasRegion(new THREE.PlaneGeometry(.0218,.009),'inhaler'),label,.0007,.003,.0113);
+  const label=new THREE.MeshStandardMaterial({map:atlas,roughness:.70,metalness:.31});
+  const sleeve=new THREE.CylinderGeometry(.00991,.00991,.0095,32,1,true,-1.48,2.96);
+  solid(inhaler,atlasRegion(sleeve,'inhaler'),label,.001,.0305).name='Canister dosage label';
+  wire(inhaler,[[-.028,-.026,-.005],[-.023,-.032,-.008],[-.011,-.031,-.005],[-.006,-.021,-.009]],.0007,cap);
 }
 
 function wristwatch(parent:THREE.Group,atlas:THREE.Texture) {
   const watch=new THREE.Group(); watch.name='Cracked wristwatch · 23:12';
   watch.position.set(.095,.044,.010); watch.rotation.z=-.16; parent.add(watch);
-  const leather=moldedPlastic(0x4b3830), nickel=brushed(0xb4b2a2,.72);
+  const strap=woven(0x595342), nickel=brushed(0xb4b2a2,.72);
   const tail=roundedRect(.0148,.044,.0033);
   for (let i=0; i<5; i++) tail.holes.push(bore(0,-.014+i*.0054,.001));
-  solid(watch,molding(tail,.0028,.00045),leather,0,-.035,.0005);
-  solid(watch,molding(roundedRect(.0148,.033,.0024),.0029,.0005),leather,0,.032,.0005);
+  solid(watch,molding(tail,.0028,.00045),strap,0,-.035,.0005);
+  solid(watch,molding(roundedRect(.0148,.033,.0024),.0029,.0005),strap,0,.032,.0005);
+  for (let i=0; i<7; i++) {
+    const x=(i-3)*.0017;
+    wire(watch,[[x,-.055,.001],[x+.0006,-.058,.0011],[x+.0009*Math.sin(i*2),-.060-.001*Math.cos(i),.0016]],.00024,strap);
+  }
   const buckle=roundedRect(.019,.012,.0023);
   buckle.holes.push(roundedRect(.014,.007,.0013));
   solid(watch,molding(buckle,.0026,.00065),nickel,0,.051,.0016);
   for (const x of [-.008,.008]) for (const y of [-.018,.018]) {
-    solid(watch,molding(roundedRect(.0035,.009,.0013),.0046,.0005),nickel,x,y,.003);
+    const lug=solid(watch,molding(roundedRect(.0035,.009,.0013),.0046,.0005),nickel,x,y,.003);
+    if (x>0 && y>0) lug.rotation.set(-.39,.16,-.31);
   }
   solid(watch,new THREE.CylinderGeometry(.0197,.0191,.0063,64).rotateX(Math.PI/2),nickel,0,0,.004);
   solid(watch,new THREE.TorusGeometry(.0182,.00145,12,64),nickel,0,0,.0072);
   solid(watch,new THREE.CylinderGeometry(.0021,.0021,.0035,16).rotateZ(Math.PI/2),nickel,.020,0,.0042);
   const dial=new THREE.MeshStandardMaterial({map:atlas,roughness:.85});
   solid(watch,atlasRegion(new THREE.CircleGeometry(.0176,64),'watch'),dial,0,0,.0074);
+  const blued=brushed(0x41494a,.56);
+  for (const [name,length,width,angle,z] of [
+    ['Hour hand',.0091,.00073,-(23%12+12/60)*tau/12,.00775],
+    ['Minute hand',.0131,.00043,-12*tau/60,.00807],
+  ] as const) {
+    const blade=new THREE.Shape([[-width,-.0012],[-width,length*.62],[0,length],[width,length*.62],[width,-.0012]]
+      .map(([x,y])=>new THREE.Vector2(x,y)));
+    const hand=solid(watch,molding(blade,.00019,.000045),blued,0,0,z);
+    hand.name=name; hand.rotation.z=angle;
+  }
+  solid(watch,new THREE.SphereGeometry(.00084,12,8),nickel,0,0,.0083).scale.z=.39;
   const glass=new THREE.MeshPhysicalMaterial({color:0xc8d0cb,roughness:.12,clearcoat:1,clearcoatRoughness:.10,
     transparent:true,opacity:.16,depthWrite:false});
   const crystal=solid(watch,new THREE.SphereGeometry(.0178,48,20,0,tau,0,Math.PI/2).rotateX(Math.PI/2),glass,0,0,.0076);
   crystal.scale.z=.10; crystal.castShadow=false;
   const splits: number[]=[];
   for (const path of watchCrystalCracks) for (let i=1; i<path.length; i++) {
-    for (const [px,py] of [path[i-1],path[i]]) {
-      const x=px*.0176/155, y=-py*.0176/155;
-      const dome=Math.sqrt(Math.max(0,1-(x*x+y*y)/(.0178**2)));
-      splits.push(x,y,.00763+.00178*dome);
+    const ends=[path[i-1],path[i]];
+    const a=ends.map(([px,py])=>{
+      const x=px*.0176/155,y=-py*.0176/155;
+      return [x,y,.00764+.00178*Math.sqrt(Math.max(0,1-(x*x+y*y)/.0178**2))];
+    });
+    const offset=new THREE.Vector2(a[0][1]-a[1][1],a[1][0]-a[0][0]).normalize().multiplyScalar(.00012);
+    for (const sign of [-1,1]) {
+      const b=a.map(([x,y,z])=>[x+sign*offset.x,y+sign*offset.y,z-.00020]);
+      splits.push(...a[0],...a[1],...b[0],...b[0],...a[1],...b[1]);
     }
   }
   const fracture=new THREE.BufferGeometry();
   fracture.setAttribute('position',new THREE.Float32BufferAttribute(splits,3));
-  const glints=new THREE.LineSegments(fracture,new THREE.LineBasicMaterial({
-    color:0xc7c2ad,transparent:true,opacity:.38,depthWrite:false,
-  }));
-  glints.renderOrder=1;
-  watch.add(glints);
+  fracture.computeVertexNormals();
+  solid(watch,fracture,new THREE.MeshStandardMaterial({color:0xbac1b3,roughness:.22,metalness:.48,
+    side:THREE.DoubleSide})).castShadow=false;
 }
 
 function personalEffects(object:THREE.Group,spec:DocumentSpec,ink:EvidenceModel['ink']) {
-  const steel=brushed(0x545850), paper=createPaperPBR();
+  const steel=brushed(0xaaa99c), paper=createPaperPBR();
   const front=printedSide(spec,'front',paper,ink), back=printedSide(spec,'back',steel,ink);
-  const w=.316,h=.235;
-  const tray=molding(roundedRect(w,h,.014),.006,.0018);
-  solid(object,printCaps(tray,w,h),[back,steel,steel]).name='Pump room evidence tray';
-  const lip=roundedRect(w,h,.014); lip.holes.push(roundedRect(w-.010,h-.010,.011));
-  solid(object,molding(lip,.012,.0017),steel,0,0,.006);
-  lunchbox(object,front.map!); inhaler(object,front.map!); wristwatch(object,front.map!);
-  const label=solid(object,atlasRegion(new THREE.PlaneGeometry(.165,.043),'tag'),front,.046,-.077,.0049);
-  label.rotation.z=-.023; label.castShadow=false;
-  // The unprinted reverse of the tag is also its slightly raised paper edge.
-  const tag=solid(object,molding(roundedRect(.165,.043,.0007),.00062,.00008),paper,.046,-.077,.00453);
-  tag.rotation.z=label.rotation.z;
+  lunchbox(object,front,back,steel); inhaler(object,front.map!); wristwatch(object,front.map!);
+  const w=.165,h=.043, card=roundedRect(w,h,.0009);
+  card.holes.push(bore(-w/2+.0046,h/2-.0048,.0016));
+  const tag=atlasRegion(printCaps(molding(card,.00062,.00008),w,h),'tag');
+  const p=tag.attributes.position;
+  for (let i=0; i<p.count; i++) p.setZ(i,p.getZ(i)+.0018*(p.getX(i)/w+.5)**2);
+  tag.computeVertexNormals();
+  tag.computeBoundingBox();
+  solid(object,tag,[paper,front,paper],.046,-.077,.00453).rotation.z=-.023;
+  wire(object,[[-.034,-.058,.005],[-.045,-.062,.004],[-.068,-.058,.008],[-.085,-.055,.017]],
+    .00048,woven(0x8a795c));
 }
 
 function valveWheel(object:THREE.Group) {
-  const iron=createRustedSteelPBR(); iron.color.setHex(0xb29b8b); iron.bumpScale=.00072;
-  const polished=brushed(0x99988b,.76);
+  const iron=createValvePaintPBR(false), polished=brushed(0x858177,.58);
   const ring=new THREE.TorusGeometry(.139,.014,18,96), pos=ring.attributes.position;
   for (let i=0; i<pos.count; i++) {
     const x=pos.getX(i),y=pos.getY(i),z=pos.getZ(i),a=Math.atan2(y,x);
     const grip=.0019*Math.cos(a*10)*Math.max(0,-z/.014);
     pos.setXYZ(i,x+grip*Math.cos(a),y+grip*Math.sin(a),z*1.12+.008);
   }
-  ring.computeVertexNormals(); solid(object,ring,iron).name='Scalloped cast rim';
+  ring.computeVertexNormals(); solid(object,ring,createValvePaintPBR(true)).name='Scalloped cast rim';
   const spoke=new THREE.Shape();
   spoke.moveTo(.019,-.016); spoke.bezierCurveTo(.065,-.007,.091,-.017,.131,-.019);
   spoke.quadraticCurveTo(.136,-.015,.138,-.005);
   spoke.bezierCurveTo(.093,-.007,.062,.009,.019,.017); spoke.closePath();
   const spokeGeometry=molding(spoke,.015,.0031), p=spokeGeometry.attributes.position;
-  for (let i=0; i<p.count; i++) p.setZ(i,p.getZ(i)-.013+.022*(p.getX(i)/.139)**1.5);
-  spokeGeometry.computeVertexNormals();
+  for (let i=0; i<p.count; i++) {
+    p.setZ(i,p.getZ(i)-.013+.022*(p.getX(i)/.139)**1.5);
+  }
+  spokeGeometry.computeVertexNormals(); spokeGeometry.computeBoundingBox();
   for (let i=0; i<5; i++) solid(object,spokeGeometry,iron).rotation.z=i*tau/5+.23;
   const boss=new THREE.Shape().absarc(0,0,.033,0,tau,false);
-  boss.holes.push(roundedRect(.0238,.0238,.0015));
+  const keyway=new THREE.Path([[-.012,-.012],[.012,-.012],[.012,-.0038],[.0158,-.0038],
+    [.0158,.0038],[.012,.0038],[.012,.012],[-.012,.012]].map(([x,y])=>new THREE.Vector2(x,y)));
+  boss.holes.push(keyway);
   solid(object,molding(boss,.047,.0032),iron,0,0,-.0125);
   const collar=new THREE.Shape().absarc(0,0,.0235,0,tau,false);
-  collar.holes.push(roundedRect(.0239,.0239,.0015));
+  collar.holes.push(keyway);
   solid(object,molding(collar,.0029,.00065),polished,0,0,.0118).name='Square spindle socket';
+  const nut=new THREE.Shape(Array.from({length:6},(_,i)=>new THREE.Vector2(.0228*Math.cos(i*tau/6),.0228*Math.sin(i*tau/6))));
+  nut.holes.push(keyway);
+  const grease=brushed(0x555449,.39);
+  solid(object,molding(nut,.0084,.00115),grease,0,0,.0168).name='Keyed hex retaining nut';
 }
 
 // Opaque props cast the silhouette of their geometry. The shared shadow pass can
@@ -756,10 +905,10 @@ export function buildEvidenceModel(spec: Evidence): EvidenceModel {
   return { object, center: bounds.getCenter(new THREE.Vector3()), width: size.x, height: size.y, thickness: size.z, ink: object.ink };
 }
 
-const beamAngle = .50;
-const warmKey = new THREE.Color(0xffe6c5), uvKey = new THREE.Color(0x3f24cc);
-const coldRim = new THREE.Color(0xaacddd), uvRim = new THREE.Color(0x573ad4);
-const sky = new THREE.Color(0xc0ceca), uvSky = new THREE.Color(0x1f1159);
+const beamAngle = .56, uvAngle = .34;
+const warmKey = new THREE.Color(0xffead0), uvKey = new THREE.Color(0x5a438f);
+const coldRim = new THREE.Color(0xaacddd), uvRim = new THREE.Color(0x817b9e);
+const sky = new THREE.Color(0xc0ceca), uvSky = new THREE.Color(0x777890);
 
 function beamDust() {
   const positions = [], phases = [], random = seededRandom(36507);
@@ -826,12 +975,20 @@ export class InspectViewer {
   private readonly target = new THREE.Vector2();
   private readonly velocity = new THREE.Vector2();
   private readonly pointerAt = new THREE.Vector2();
+  private readonly aim = new THREE.Vector2();
+  private readonly lampMotion = new THREE.Vector2();
+  private readonly lampPosition = new THREE.Vector3();
+  private readonly uvLamp = { value: new THREE.Vector3() };
+  private readonly uvAxis = { value: new THREE.Vector3() };
+  private readonly uvAnchor = new THREE.Vector3();
+  private readonly litPoint = new THREE.Vector3();
   private turn?: { fromYaw: number; fromPitch: number; yaw: number; pitch: number; elapsed: number; duration: number };
   private model?: EvidenceModel;
   private yaw = 0;
   private pitch = 0;
   private facePitch = 0;
-  private pointer: number | null = null;
+  private readonly pointers = new Map<number,THREE.Vector2>();
+  private pinchDistance = 0;
   private pointerTime = 0;
   private zoom = 1;
   private smoothZoom = 1;
@@ -841,6 +998,7 @@ export class InspectViewer {
   private uv = false;
   private glow = 0;
   private running = false;
+  private disposed = false;
   private frame = 0;
   private last = 0;
   private readonly abort = new AbortController();
@@ -869,7 +1027,8 @@ export class InspectViewer {
     this.camera.position.z = this.fit;
     this.rim.position.set(.7, .48, -.62);
     this.key.castShadow = true;
-    this.key.shadow.mapSize.set(1024, 1024);
+    this.key.shadow.mapSize.set(512, 512);
+    this.key.shadow.autoUpdate = false;
     this.key.shadow.bias = -.00016;
     this.key.shadow.radius = 3;
     this.dust.material.uniforms.pixelRatio.value = this.renderer.getPixelRatio();
@@ -882,6 +1041,7 @@ export class InspectViewer {
     canvas.addEventListener('pointerup', this.up, opts);
     canvas.addEventListener('pointercancel', this.up, opts);
     canvas.addEventListener('lostpointercapture', this.up, opts);
+    canvas.addEventListener('pointerleave', () => { if (!this.pointers.size) this.aim.set(0,0); }, opts);
     canvas.addEventListener('wheel', this.wheel, { ...opts, passive: false });
     this.observer = new ResizeObserver(() => this.resize());
     this.observer.observe(canvas);
@@ -889,9 +1049,6 @@ export class InspectViewer {
   }
 
   private placeLights() {
-    this.key.position.set(-.54, .60, 1.50).multiplyScalar(this.span);
-    this.key.target.position.set(-.055, .035, 0).multiplyScalar(this.span);
-    this.toLamp.copy(this.key.position).normalize();
     this.key.distance = this.span * 4.4;
     this.key.shadow.camera.near = this.span * .18;
     this.key.shadow.camera.far = this.key.distance;
@@ -899,12 +1056,12 @@ export class InspectViewer {
     this.key.shadow.normalBias = this.span * .00030;
     this.backdrop.position.z = -this.radius - this.span * .17;
     this.backdrop.scale.setScalar(this.span * 80);
-    this.dust.position.copy(this.key.position);
     this.dust.scale.setScalar(this.span);
-    this.dust.lookAt(this.key.target.position);
+    this.key.shadow.needsUpdate = true;
   }
 
   setItem(spec: Evidence) {
+    if (this.disposed) return;
     const next = buildEvidenceModel(spec);
     if (this.model) {
       this.pivot.remove(this.model.object);
@@ -928,6 +1085,26 @@ export class InspectViewer {
     this.zoom = this.smoothZoom = 1;
     this.span = Math.max(next.width, next.height);
     this.radius = .5 * Math.hypot(next.width, next.height, next.thickness);
+    this.uvAnchor.set(0,0,0);
+    if (document?.kind==='polaroid') {
+      this.uvAnchor.set((photoBadgeUv.u-.5)*next.width,(photoBadgeUv.v-.5)*next.height,.0008);
+    }
+    if (document?.kind==='medical') this.uvAnchor.set(0,-.23*next.height,0);
+    if (document?.kind==='hardhat') this.uvAnchor.set(0,.086,.014);
+    this.uvAnchor.sub(next.center);
+    for (const ink of Object.values(next.ink)) {
+      // Attenuate just the emissive ink in the projector cone. Ordinary PBR
+      // lighting and reflections still shade the underlying film or fabric.
+      ink.onBeforeCompile = shader => {
+        shader.uniforms.inspectLamp=this.uvLamp;
+        shader.uniforms.inspectAxis=this.uvAxis;
+        shader.fragmentShader='uniform vec3 inspectLamp, inspectAxis;\n'+shader.fragmentShader.replace(
+          '#include <emissivemap_fragment>', `#include <emissivemap_fragment>
+            float beamCos = dot(normalize(-vViewPosition - inspectLamp), inspectAxis);
+            totalEmissiveRadiance *= smoothstep(${Math.cos(uvAngle)}, ${Math.cos(uvAngle*.59)}, beamCos);`);
+      };
+    }
+    this.lampMotion.set(0,0);
     this.placeLights();
     this.resize();
   }
@@ -953,6 +1130,7 @@ export class InspectViewer {
   flipToBack() { this.flip('back'); }
 
   resize() {
+    if (this.disposed) return;
     const w = Math.max(1, this.canvas.clientWidth || this.canvas.getBoundingClientRect().width);
     const h = Math.max(1, this.canvas.clientHeight || this.canvas.getBoundingClientRect().height);
     this.renderer.setSize(w, h, false);
@@ -966,24 +1144,39 @@ export class InspectViewer {
   }
 
   private releasePointer() {
-    const id = this.pointer;
-    this.pointer = null;
-    if (id !== null && this.canvas.hasPointerCapture(id)) this.canvas.releasePointerCapture(id);
+    for (const id of this.pointers.keys()) {
+      this.pointers.delete(id);
+      if (this.canvas.hasPointerCapture(id)) this.canvas.releasePointerCapture(id);
+    }
+    this.pinchDistance=0;
+    this.aim.set(0,0);
   }
 
   private down = (event: PointerEvent) => {
-    if (event.button !== 0 || this.pointer !== null) return;
+    if (event.button !== 0 || this.pointers.size>=2) return;
     this.turn = undefined;
     this.velocity.set(0, 0);
     this.target.set(this.yaw, this.pitch);
-    this.pointer = event.pointerId;
+    this.pointers.set(event.pointerId,new THREE.Vector2(event.clientX,event.clientY));
+    if (this.pointers.size===2) {
+      const [a,b]=this.pointers.values(); this.pinchDistance=Math.max(1,a.distanceTo(b));
+    }
     this.pointerAt.set(event.clientX, event.clientY);
     this.pointerTime = event.timeStamp;
     this.canvas.setPointerCapture(event.pointerId);
   };
 
   private move = (event: PointerEvent) => {
-    if (event.pointerId !== this.pointer) return;
+    const local=this.pointers.get(event.pointerId), rect=this.canvas.getBoundingClientRect();
+    this.aim.set(clamp(2*(event.clientX-rect.left)/Math.max(1,rect.width)-1,-1,1),
+      clamp(1-2*(event.clientY-rect.top)/Math.max(1,rect.height),-1,1));
+    if (!local) return;
+    local.set(event.clientX,event.clientY);
+    if (this.pointers.size===2) {
+      const [a,b]=this.pointers.values(), distance=Math.max(1,a.distanceTo(b));
+      this.zoomBy(this.pinchDistance/distance); this.pinchDistance=distance;
+      return;
+    }
     const dt = clamp((event.timeStamp - this.pointerTime) / 1000, 1 / 240, .12);
     const gain = 4.1 / Math.max(220, Math.min(this.canvas.clientWidth, this.canvas.clientHeight));
     const yawStep = (event.clientX - this.pointerAt.x) * gain;
@@ -997,19 +1190,27 @@ export class InspectViewer {
   };
 
   private up = (event: PointerEvent) => {
-    if (event.pointerId !== this.pointer) return;
+    if (!this.pointers.delete(event.pointerId)) return;
     const idle = Math.max(0, (event.timeStamp - this.pointerTime) / 1000);
     this.velocity.multiplyScalar(event.type === 'pointerup' && idle < .13 ? Math.exp(-idle * 16) : 0);
-    this.releasePointer();
+    if (this.canvas.hasPointerCapture(event.pointerId)) this.canvas.releasePointerCapture(event.pointerId);
+    const remaining=this.pointers.values().next().value;
+    if (remaining) {
+      this.pointerAt.copy(remaining); this.pointerTime=event.timeStamp;
+      this.velocity.set(0,0); this.pinchDistance=0;
+    } else if (event.pointerType==='touch') this.aim.set(0,0);
   };
+
+  private zoomBy(factor: number) { this.zoom=clamp(this.zoom*factor,.46,1.8); }
 
   private wheel = (event: WheelEvent) => {
     event.preventDefault();
     const unit = event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? this.canvas.clientHeight : 1;
-    this.zoom = clamp(this.zoom * Math.exp(.0015 * event.deltaY * unit), .46, 1.8);
+    this.zoomBy(Math.exp(.0015 * event.deltaY * unit));
   };
 
   private rotate(dt: number) {
+    const lastYaw=this.yaw, lastPitch=this.pitch;
     if (this.turn) {
       const turn = this.turn;
       turn.elapsed += dt;
@@ -1018,7 +1219,7 @@ export class InspectViewer {
       this.pitch = lerp(turn.fromPitch, turn.pitch, t);
       if (turn.elapsed >= turn.duration) this.turn = undefined;
     } else {
-      if (this.pointer === null) {
+      if (!this.pointers.size) {
         // Exact integral of angular velocity under exponential drag, independent of refresh rate.
         const drag = Math.exp(-5.4 * dt);
         this.target.addScaledVector(this.velocity, (1 - drag) / 5.4);
@@ -1029,38 +1230,59 @@ export class InspectViewer {
       this.pitch = damp(this.pitch, this.target.y, 24, dt);
     }
     this.pivot.rotation.set(this.pitch, this.yaw, 0, 'YXZ');
+    if (Math.abs(lastYaw-this.yaw)+Math.abs(lastPitch-this.pitch)>.00018) this.key.shadow.needsUpdate=true;
   }
 
   private illuminate(dt: number) {
     this.glow = damp(this.glow, this.uv ? 1 : 0, 7.5, dt);
     const g = this.glow;
+    this.lampMotion.x=damp(this.lampMotion.x,this.aim.x+.34*Math.sin(this.yaw),6.8,dt);
+    this.lampMotion.y=damp(this.lampMotion.y,this.aim.y-.31*Math.sin(this.pitch),6.8,dt);
+    const x=this.lampMotion.x, y=this.lampMotion.y, angle=lerp(beamAngle,uvAngle,g);
+    this.lampPosition.set(lerp(-1.06,-.52,g)+.28*x,.62+.21*y,lerp(1.13,1.46,g)).multiplyScalar(this.span);
+    if (this.key.position.distanceToSquared(this.lampPosition)>(this.span*.00025)**2 ||
+      Math.abs(this.key.angle-angle)>.0002) this.key.shadow.needsUpdate=true;
+    this.key.position.copy(this.lampPosition); this.key.angle=angle;
+    this.key.target.position.set(.018+.12*x,.025+.13*y,0).multiplyScalar(this.span);
+    this.toLamp.copy(this.key.position).normalize();
+    this.dust.position.copy(this.key.position); this.dust.lookAt(this.key.target.position);
+    this.dust.material.uniforms.spread.value=Math.tan(angle);
+    this.camera.updateMatrixWorld();
+    this.uvLamp.value.copy(this.key.position).applyMatrix4(this.camera.matrixWorldInverse);
+    this.uvAxis.value.subVectors(this.key.target.position,this.key.position).transformDirection(this.camera.matrixWorldInverse);
     this.key.color.copy(warmKey).lerp(uvKey, g);
-    this.key.intensity = this.span ** 2 * lerp(7.5, 4.1, g);
+    this.key.intensity = this.span ** 2 * lerp(8.0, 2.0, g);
     this.rim.color.copy(coldRim).lerp(uvRim, g);
     this.rim.intensity = lerp(1.18, .42, g);
     this.fill.color.copy(sky).lerp(uvSky, g);
-    this.fill.intensity = lerp(.46, .11, g);
+    this.fill.intensity = lerp(.54, .26, g);
     this.scene.environmentIntensity = lerp(.32, .035, g);
     this.dust.material.uniforms.uvMix.value = g;
     this.dust.material.uniforms.time.value += dt;
 
-    if (!this.model) return;
+    const model=this.model;
+    if (!model) return;
+    this.litPoint.copy(this.uvAnchor).applyQuaternion(this.pivot.quaternion)
+      .applyMatrix4(this.camera.matrixWorldInverse).sub(this.uvLamp.value).normalize();
+    const exposure=smoothstep(this.litPoint.dot(this.uvAxis.value),Math.cos(uvAngle),Math.cos(uvAngle*.59));
     this.normal.set(0, 0, 1).applyQuaternion(this.pivot.quaternion);
     for (const side of sides) {
-      const ink = this.model.ink[side];
+      const ink = model.ink[side];
       if (!ink) continue;
       const sign = side === 'front' ? 1 : -1;
       const facing = this.normal.z * sign, incidence = this.normal.dot(this.toLamp) * sign;
-      const light = this.uv ? g * smoothstep(facing, .04, .56) * smoothstep(incidence, .02, .62) : 0;
-      ink.emissiveIntensity = 2.65 * light;
-      if (this.uv && light > .42 && this.onUvRevealed && !this.revealed.has(side)) {
+      const light = g * smoothstep(facing, .04, .56) * smoothstep(incidence, .02, .62);
+      ink.emissiveIntensity = 3.1 * light;
+      if (this.uv && light*exposure > .42 && this.onUvRevealed && !this.revealed.has(side)) {
         this.revealed.add(side);
         this.onUvRevealed(side);
+        if (this.model!==model) return;
       }
     }
   }
 
   start(spec?: Evidence) {
+    if (this.disposed) return;
     if (spec) this.setItem(spec);
     if (this.running) return;
     this.running = true;
@@ -1090,6 +1312,8 @@ export class InspectViewer {
   }
 
   dispose() {
+    if (this.disposed) return;
+    this.disposed = true;
     this.stop();
     this.observer.disconnect();
     this.abort.abort();
@@ -1100,7 +1324,9 @@ export class InspectViewer {
     disposeMeshResources(this.scene);
     this.pivot.clear();
     this.model = undefined;
+    this.onUvRevealed = undefined;
     this.scene.clear();
     this.renderer.dispose();
+    this.renderer.forceContextLoss();
   }
 }
