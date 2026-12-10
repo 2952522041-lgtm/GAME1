@@ -13,7 +13,8 @@ import { BODYCAM_EXPOSURE, BodycamOverlay, configureRealisticRenderer } from '..
 import { ENDING_SECONDS, SKIP_AFTER_SECONDS, crossedEndingCues, fallSightline, sampleEnding,
   type CameraPose, type CinematicEnding, type EndingCue, type EndingFrame } from '../graphics/endingChoreography';
 import { buildBunkerWorld, type BunkerWorld, type HidingSpotPose } from '../graphics/worldBuilder';
-import { FpsController, type ColliderBoxLike, type TargetedInteractable } from '../player/fpsController';
+import { FpsController } from '../graphics/fpsController';
+import type { ColliderBoxLike, TargetedInteractable } from '../player/fpsController';
 import { cctvInterruption, cctvObservation } from '../systems/cctv';
 import { acceptGuCall, answerGatePhone, atAct5Waypoint, attemptAct5Escape, callAct5Police, chooseAct5DialogueOption,
   collectPlayerPhone, createInitialAct5State, enterAct5FromExit, getCaseDiscoveries, getVanPatrolPose, reconnectGateLine, startShenRainDialogue,
@@ -21,7 +22,7 @@ import { acceptGuCall, answerGatePhone, atAct5Waypoint, attemptAct5Escape, callA
   type Act5StealthInput, type PolicePhone } from '../systems/act5Engine';
 import { stepHorrorDirector } from '../systems/horrorDirector';
 import { loadCaseArchive, recordRunOutcome, saveCaseArchive, type ArchiveEndingId } from '../systems/dossierArchive';
-import { clearGameState, hasSavedGame, loadGameState, restoreExpansion, saveGameState } from '../systems/saveSystem';
+import { SAVE_KEY, clearGameState, hasSavedGame, loadGameState, restoreExpansion, saveGameState } from '../systems/saveSystem';
 import { collectLoftItem, collectLoftTape, createInitialLoftState, discoverLoftDocument, dropLoftBolt,
   enterLoft, exitLoft, getLoftConfrontation, getLoftDialogueContext, getLoftSurveillance, readLoftLogUnderUv,
   releaseLoftHatch, sabotageLoftPa, stepLoftUrgency, type LoftState } from '../systems/loftEngine';
@@ -66,10 +67,43 @@ import type {
   StoryAct,
   TapeId,
   TapePlaybackMode,
+  UserSettings,
 } from '../types';
-import { DECK_TAPES, loftHatchStatus, OverlayManager, type InspectTarget, type PhoneMode, type PhoneView, type UserSettings } from '../ui/overlays';
+import { DEFAULT_USER_SETTINGS, SETTING_RANGES } from '../types';
+import { DECK_TAPES, loftHatchStatus, OverlayManager, type InspectTarget, type PhoneMode, type PhoneView } from '../ui/overlays';
 
 const SETTINGS_KEY = 'station_sub07_v2_settings';
+// V2 has no room-visit history. Bind the board's visit marker to the exact
+// checkpoint so replacing or restoring an older slot cannot spoil another run.
+const DUCT_VISIT_KEY = SAVE_KEY + '_duct_visit';
+function checkpointStamp(raw: string): string {
+  let hash = 2166136261;
+  for (let i = 0; i < raw.length; i++) hash = Math.imul(hash ^ raw.charCodeAt(i), 16777619);
+  return raw.length + '-' + (hash >>> 0).toString(16);
+}
+
+function savedDuctVisit(): boolean {
+  try {
+    const stamp = localStorage.getItem(DUCT_VISIT_KEY);
+    const raw = stamp && localStorage.getItem(SAVE_KEY);
+    return !!raw && checkpointStamp(raw) === stamp;
+  } catch { return false; }
+}
+
+function normalizeSettings(stored: Partial<UserSettings> | null): UserSettings {
+  const readNumber = (key: keyof typeof SETTING_RANGES) => {
+    const value = stored?.[key], { min, max } = SETTING_RANGES[key];
+    return typeof value === 'number' && Number.isFinite(value)
+      ? THREE.MathUtils.clamp(value, min, max) : DEFAULT_USER_SETTINGS[key];
+  };
+  const brightnessSteps = 1 / SETTING_RANGES.brightness.step;
+  return {
+    sensitivity: readNumber('sensitivity'), volume: readNumber('volume'),
+    brightness: Math.round(readNumber('brightness') * brightnessSteps) / brightnessSteps,
+    muted: stored?.muted === true, ttsEnabled: stored?.ttsEnabled === true,
+    reduceMotion: stored?.reduceMotion === true, largeSubtitles: stored?.largeSubtitles === true,
+  };
+}
 const emptyLoft=createInitialLoftState();
 const emptyAct5=createInitialAct5State();
 const FIELD_FOV=68;
@@ -258,6 +292,7 @@ export class GameApp {
     this.exteriorColliders = [...this.world.colliders, ...this.act5World.colliders];
     this.player = new FloorFpsController(this.camera, this.renderer.domElement, this.scene, this.world.colliders);
     this.player.sensitivity = this.settings.sensitivity;
+    this.player.reduceMotion = this.settings.reduceMotion;
     this.player.setEnabled(false);
 
     this.sound = new SoundEngine();
@@ -271,6 +306,7 @@ export class GameApp {
       onStartNew: () => this.startNewInvestigation(),
       onContinue: () => this.continueSavedInvestigation(),
       onResume: () => this.resumeGameplay(),
+      onReturnTitle: () => this.returnToTitle(),
       onSave: () => {
         const ok = this.persist();
         this.ui.toast(ok ? '已保存当前调查进度。' : '存档失败，浏览器存储受限。', ok ? 'green' : 'amber');
@@ -335,33 +371,34 @@ export class GameApp {
   private loadSettings(): UserSettings {
     try {
       const raw = localStorage.getItem(SETTINGS_KEY);
-      if (raw) {
-        const parsed = JSON.parse(raw) as Partial<UserSettings>;
-        return {
-          sensitivity: typeof parsed.sensitivity === 'number' ? parsed.sensitivity : 0.0022,
-          volume: typeof parsed.volume === 'number' ? parsed.volume : 0.78,
-          muted: Boolean(parsed.muted),
-          ttsEnabled: Boolean(parsed.ttsEnabled),
-        };
-      }
+      if (raw) return normalizeSettings(JSON.parse(raw));
     } catch {
       /* ignore storage failure */
     }
-    return { sensitivity: 0.0022, volume: 0.78, muted: false, ttsEnabled: false };
+    return { ...DEFAULT_USER_SETTINGS };
   }
 
   private applySettings(patch: Partial<UserSettings>): void {
-    this.settings = { ...this.settings, ...patch };
+    const previous = this.settings;
+    this.settings = normalizeSettings({ ...previous, ...patch });
     this.player.sensitivity = this.settings.sensitivity;
-    this.sound.setMasterVolume(this.settings.volume);
-    this.sound.setMuted(this.settings.muted);
-    this.sound.setTtsEnabled(this.settings.ttsEnabled);
+    this.player.reduceMotion = this.settings.reduceMotion;
+    if (previous.volume !== this.settings.volume) this.sound.setMasterVolume(this.settings.volume);
+    if (previous.muted !== this.settings.muted) this.sound.setMuted(this.settings.muted);
+    if (previous.ttsEnabled !== this.settings.ttsEnabled) this.sound.setTtsEnabled(this.settings.ttsEnabled);
     this.ui.setSettings(this.settings);
     try {
       localStorage.setItem(SETTINGS_KEY, JSON.stringify(this.settings));
     } catch {
       /* ignore */
     }
+  }
+
+  private updateExposure(multiplier = 1, dt?: number): void {
+    const target = BODYCAM_EXPOSURE * (this.settings?.brightness ?? DEFAULT_USER_SETTINGS.brightness) * multiplier;
+    const current = this.renderer.toneMappingExposure;
+    this.renderer.toneMappingExposure = dt === undefined || Math.abs(current - target) < 0.0005
+      ? target : THREE.MathUtils.damp(current, target, 14, dt);
   }
 
   private bindEvents(): void {
@@ -467,7 +504,8 @@ export class GameApp {
         if (this.ui.handleCctvKey(e.code, true)) e.preventDefault();
         return;
       }
-      if (e.code === 'Tab' && this.state.started && !this.endingSeq && this.state.ending === 'none') {
+      if (e.code === 'Tab' && (this.ui.current === 'none' || this.ui.current === 'case_board')
+        && this.state.started && !this.endingSeq && this.state.ending === 'none') {
         e.preventDefault();
         if (this.ui.current === 'case_board') this.closeOverlay();
         else if (this.ui.current === 'none') this.openOverlay('case_board');
@@ -683,7 +721,7 @@ export class GameApp {
     this.endingSeq = null;
     this.loftClimb = null;
     this.hidingSpot = null;
-    this.resetRunFeedback();
+    this.resetRunFeedback(saved.currentRoom === 'DUCT-07' || saved.zones.ZONE_ISO || savedDuctVisit());
     this.hideDragPoint = null;
     this.eHeld = false;
     this.exitCrankProgress = 0;
@@ -732,6 +770,25 @@ export class GameApp {
   private resumeGameplay(): void {
     this.openOverlay('none');
     void this.player.requestPointerLock().catch(() => {});
+  }
+
+  private returnToTitle(): void {
+    if (!this.persist()) {
+      this.ui.toast('存档失败，当前调查仍在暂停。', 'amber');
+      return;
+    }
+    this.state = { ...createInitialGameState(), expansion: restoreExpansion() };
+    this.target = null;
+    this.hidingSpot = null;
+    this.exitCrankProgress = 0;
+    this.ui.setCrankProgress(null);
+    this.ui.setHidingOverlay(null, false);
+    this.player.setFloorY(0);
+    this.player.setFlashlightMode('off');
+    this.syncWorldFromState(true);
+    this.sound.updateEnvironment({ zone: 'none', rainIntensity: 0, vanRunning: false, dt: 0 });
+    this.sound.setCinematicMix('debrief');
+    this.openOverlay('title');
   }
 
   private openOverlay(overlay: OverlayType, phone?: PhoneView): void {
@@ -985,7 +1042,7 @@ export class GameApp {
       this.sound.setCinematicMix(this.act5.active ? 'courtyard' : 'game');
       this.camera.fov = FIELD_FOV;
       this.camera.updateProjectionMatrix();
-      this.renderer.toneMappingExposure = BODYCAM_EXPOSURE;
+      this.updateExposure();
       this.driverStride = 0;
       this.outdoorCrouched = false;
       this.act5World.setVisible(false);
@@ -1038,18 +1095,24 @@ export class GameApp {
       battery: this.player.battery,
     };
     const saved = saveGameState(this.state);
+    if (saved) {
+      try {
+        if (this.ui.hasVisitedDuct) localStorage.setItem(DUCT_VISIT_KEY, checkpointStamp(JSON.stringify(this.state)));
+        else if (localStorage.getItem(DUCT_VISIT_KEY) !== null) localStorage.removeItem(DUCT_VISIT_KEY);
+      } catch { /* A full storage area can still hold a valid playable checkpoint. */ }
+    }
     this.ui.setHasSave(saved || hasSavedGame());
     this.lastSaveAt = this.state.elapsedSec;
     this.roomCalloutPending = true;
     return saved;
   }
 
-  private resetRunFeedback(): void {
+  private resetRunFeedback(ductVisited = false): void {
     this.breathKeyDown = false;
     this.lungs = new HidingBreath();
     this.heardCalloutIds.clear();
     this.roomCalloutPending = true;
-    this.ui.resetFieldNotes();
+    this.ui.resetFieldNotes(ductVisited);
   }
 
   private deliverRoomCallout(): void {
@@ -1925,7 +1988,7 @@ export class GameApp {
       this.camera.rotation.set(pose.pitch, pose.yaw, pose.roll, 'YXZ');
       this.camera.fov = frame.fov;
       this.camera.updateProjectionMatrix();
-      this.renderer.toneMappingExposure = BODYCAM_EXPOSURE * (.52 + frame.exposure);
+      this.updateExposure(.52 + frame.exposure);
       this.camera.getWorldDirection(this.cinematicForward);
       this.cinematicUp.set(0,1,0).applyQuaternion(this.camera.quaternion);
       this.sound.updateListener(this.camera.position, this.cinematicForward, this.cinematicUp);
@@ -1950,6 +2013,7 @@ export class GameApp {
     seq.elapsedSec = skip ? duration : Math.min(duration, Math.max(0, previous) + dt);
     const frame = sampleEnding(seq.ending, seq.elapsedSec / duration, seq.entry, seq.fallYaw);
     const pose = frame.camera;
+    this.updateExposure();
     this.camera.position.set(pose.x, pose.y, pose.z);
     this.camera.rotation.set(pose.pitch, pose.yaw, pose.roll, 'YXZ');
     this.camera.getWorldDirection(this.cinematicForward);
@@ -2022,6 +2086,7 @@ export class GameApp {
     this.lastFrameMs = nowMs;
     const nowSec = nowMs / 1000;
     if (this.ui.current === 'archive_gallery') return;
+    if (!this.endingSeq && this.ui.current !== 'ending') this.updateExposure(1, dt);
 
     if (!this.state.started || this.ui.current === 'title') {
       // Atmospheric slow breathing camera inside CR-01 looking toward ISO-06 glass & CCTV desk
