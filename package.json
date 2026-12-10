@@ -1,0 +1,26 @@
+{
+  "name": "station-sub07",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "STATION SUB-07 (七号静音站) - Realistic 3D First-Person Psychological & Forensic Horror Game",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "build:single": "tsc --noEmit && vite build --config vite.single.config.ts",
+    "build:all": "npm run build && npm run build:single",
+    "preview": "vite preview --port 4173 --strictPort",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "three": "^0.183.2"
+  },
+  "devDependencies": {
+    "@types/three": "^0.183.1",
+    "typescript": "^5.9.3",
+    "vite": "^8.0.0",
+    "vite-plugin-singlefile": "^2.3.0",
+    "vitest": "^4.1.0"
+  }
+}
