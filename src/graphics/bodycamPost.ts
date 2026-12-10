@@ -1,12 +1,19 @@
 import * as THREE from 'three';
+import { EXPANSION_ROOM_BOUNDS } from '../data/expansionData';
 import type { HorrorState } from '../types';
 import { SKIP_AFTER_SECONDS, type EndingFrame } from './endingChoreography';
 import type { Act5EndingFrame } from './act5Choreography';
+import { seededRandom } from './textures';
 
 type BodycamFrame = EndingFrame | Act5EndingFrame;
+type RainField = THREE.LineSegments<THREE.BufferGeometry, THREE.ShaderMaterial>;
+type LightWash = 'pulse' | 'bloom' | 'impact';
+const sceneByCanvas = new WeakMap<HTMLCanvasElement, THREE.Scene>();
+const grainSize = 320;
 export const BODYCAM_EXPOSURE = 1.02;
 
 export function configureRealisticRenderer(renderer: THREE.WebGLRenderer, scene: THREE.Scene): void {
+  if (renderer.domElement) sceneByCanvas.set(renderer.domElement, scene);
   renderer.outputColorSpace = THREE.SRGBColorSpace;
   renderer.toneMapping = THREE.ACESFilmicToneMapping;
   renderer.toneMappingExposure = BODYCAM_EXPOSURE;
@@ -16,29 +23,90 @@ export function configureRealisticRenderer(renderer: THREE.WebGLRenderer, scene:
   scene.fog = new THREE.FogExp2(0x0a0e10, 0.048);
 }
 
-/**
- * Cinema-grade 2004 low-light bodycam optical & physiological feedback pipeline.
- * Drives zero-GC low-light CMOS chroma grain, natural lens vignette, blackout strobe bleed,
- * adrenaline heartbeat edge pulse, injury hairline lens crack, and 4 tailored ending film treatments.
- */
+// A few larger beads drain from clusters of pinned mist. Top tracks end above
+// the sightline; only tracks beside the left and right seals run farther down.
+const beadTracks = (() => {
+  const random = seededRandom(70914);
+  const clusters = [[.065,.045,.14], [.25,.018,.066], [.43,.037,.085], [.72,.021,.074],
+    [.89,.054,.11], [.963,.18,.17], [.036,.35,.19], [.925,.52,.14], [.061,.73,.12]];
+  return clusters.flatMap(([x, y, run]) => Array.from({ length: 3 + Math.floor(random() * 3) }, (_, i) => ({
+    x: x + (random() - .5) * .045,
+    y: y + (random() - .5) * .032,
+    width: i === 0 ? .009 + random() * .006 : .0022 + random() * .004,
+    travel: i === 0 ? run : 0,
+    drift: (random() - .5) * .009,
+    period: 5 + random() * 7,
+    phase: random(),
+    opacity: .40 + random() * .36,
+  })));
+})();
+
+function beadSprite(trickle: boolean): HTMLCanvasElement {
+  const sprite = document.createElement('canvas');
+  sprite.width = 36;
+  sprite.height = trickle ? 66 : 36;
+  const g = sprite.getContext('2d')!;
+  g.translate(18, sprite.height - 17);
+  if (trickle) {
+    const trail = g.createLinearGradient(0, -48, 0, -8);
+    trail.addColorStop(0, 'rgba(164,186,187,0)');
+    trail.addColorStop(.76, 'rgba(164,186,187,.15)');
+    trail.addColorStop(1, 'rgba(54,71,77,.24)');
+    g.fillStyle = trail;
+    g.beginPath();
+    g.moveTo(-4, -48);
+    g.bezierCurveTo(-5, -30, 2, -21, -5, -9);
+    g.lineTo(4, -9);
+    g.bezierCurveTo(1, -22, -3, -37, -4, -48);
+    g.fill();
+  }
+  const lens = g.createRadialGradient(-2, -4, 1, 0, 1, 15);
+  lens.addColorStop(0, 'rgba(151,172,175,.025)');
+  lens.addColorStop(.57, 'rgba(151,172,175,.045)');
+  lens.addColorStop(.84, 'rgba(19,33,39,.41)');
+  lens.addColorStop(1, 'rgba(106,130,135,.09)');
+  g.fillStyle = lens;
+  g.beginPath();
+  g.ellipse(0, 0, 12, 14, -.13, 0, Math.PI * 2);
+  g.fill();
+  g.lineCap = 'round';
+  g.beginPath();
+  g.ellipse(-.5, -.4, 10, 11.8, -.13, 3.52, 4.71);
+  g.strokeStyle = 'rgba(225,236,231,.64)';
+  g.lineWidth = 2.3;
+  g.stroke();
+  g.beginPath();
+  g.ellipse(0, 1, 10.6, 11.9, -.13, .67, 1.57);
+  g.strokeStyle = 'rgba(178,202,207,.32)';
+  g.lineWidth = 1.6;
+  g.stroke();
+  return sprite;
+}
+
 export class BodycamOverlay {
   readonly canvas: HTMLCanvasElement;
   private readonly ctx: CanvasRenderingContext2D;
   private readonly grainTiles: HTMLCanvasElement[] = [];
   private readonly lensMask = document.createElement('canvas');
   private readonly breathMask = document.createElement('canvas');
+  private readonly lightMask = document.createElement('canvas');
+  private lightWash?: LightWash;
   private breathFocus = 0;
-  private lastFocusTime = 0;
+  private lastUpdateTime?: number;
   private readonly crackMask = document.createElement('canvas');
+  private crackFacets?: Path2D;
+  private beads?: [HTMLCanvasElement, HTMLCanvasElement];
+  private wetness = 0;
+  private wetSeconds = 0;
+  private playerEye?: THREE.Object3D;
+  private rainField?: RainField;
+  private readonly roofs: THREE.Box3[] = [];
   private readonly defocus = document.createElement('canvas');
   private readonly created: boolean;
   private readonly source?: HTMLCanvasElement;
   private readonly resizeObserver: ResizeObserver;
-  private width = 1;
-  private height = 1;
-  private grainFrame = 0;
-  private lastGrainSwitch = 0;
-  private crackDrawnFor = '';
+  private width = 0;
+  private height = 0;
   private disposed = false;
 
   constructor(host: HTMLElement = document.body, source?: HTMLCanvasElement) {
@@ -66,12 +134,8 @@ export class BodycamOverlay {
 
   private buildGrainAtlas(): void {
     // 4 pre-baked tileable low-light CMOS noise tiles (blue-green shadow chroma speckle, zero per-frame allocation)
-    let seed = 20041114;
-    const rand = () => {
-      seed = (seed * 1664525 + 1013904223) >>> 0;
-      return seed / 4294967296;
-    };
-    const size = 160;
+    const rand = seededRandom(20041114);
+    const size = grainSize;
     for (let t = 0; t < 4; t++) {
       const tile = document.createElement('canvas');
       tile.width = size;
@@ -105,7 +169,8 @@ export class BodycamOverlay {
     this.defocus.width = Math.max(1,Math.round(w/9));
     this.defocus.height = Math.max(1,Math.round(h/9));
     this.bakeLensMask(w, h);
-    this.crackDrawnFor = '';
+    this.crackFacets = undefined;
+    this.lightWash = undefined;
   }
 
   private bakeLensMask(w: number, h: number): void {
@@ -118,24 +183,26 @@ export class BodycamOverlay {
     const cx = w * 0.5;
     const cy = h * 0.5;
     const outerR = Math.hypot(cx, cy) * 1.04;
-    const vig = g.createRadialGradient(cx, cy, Math.min(w, h) * 0.28, cx, cy, outerR);
+    g.save();
+    g.translate(cx, cy);
+    g.scale(cx, cy);
+    const vig = g.createRadialGradient(0, -.025, .46, 0, 0, Math.SQRT2);
     vig.addColorStop(0, 'rgba(0,0,0,0)');
-    vig.addColorStop(0.62, 'rgba(3,5,6,0.16)');
-    vig.addColorStop(0.86, 'rgba(2,4,5,0.52)');
-    vig.addColorStop(1, 'rgba(1,2,3,0.82)');
+    vig.addColorStop(.52, 'rgba(5,8,9,.09)');
+    vig.addColorStop(.81, 'rgba(4,8,10,.29)');
+    vig.addColorStop(1, 'rgba(2,5,7,.61)');
     g.fillStyle = vig;
-    g.fillRect(0, 0, w, h);
+    g.fillRect(-1, -1, 2, 2);
+    g.restore();
 
-    // Subtle scanline micro-grid (2004 bodycam CMOS readout)
-    g.fillStyle = 'rgba(0, 0, 0, 0.09)';
-    for (let y = 0; y < h; y += 3) {
-      g.fillRect(0, y, w, 1);
-    }
-
-    // Subtle edge chromatic dark fringe
-    g.strokeStyle = 'rgba(72, 118, 128, 0.08)';
-    g.lineWidth = Math.max(2, w * 0.006);
-    g.strokeRect(0, 0, w, h);
+    // Fixed sensor rows, faintest across the well-exposed centre of the lens.
+    const rows = g.createLinearGradient(0, 0, w, 0);
+    rows.addColorStop(0, 'rgba(4,10,12,.075)');
+    rows.addColorStop(.5, 'rgba(4,10,12,.025)');
+    rows.addColorStop(1, 'rgba(4,10,12,.069)');
+    g.fillStyle = rows;
+    const pitch = Math.max(2, Math.round(h / 300));
+    for (let y = 0; y < h; y += pitch) g.fillRect(0, y, w, 1);
 
     this.breathMask.width = w;
     this.breathMask.height = h;
@@ -148,57 +215,152 @@ export class BodycamOverlay {
     cold.fillRect(0, 0, w, h);
   }
 
+  // Pulse and exposure bloom vary in strength only. They never overlap, so
+  // one bitmap can carry either wash without shading every pixel each frame.
+  private getLightMask(wash: LightWash): HTMLCanvasElement {
+    if (this.lightWash === wash) return this.lightMask;
+    const w = this.width, h = this.height, mask = this.lightMask;
+    mask.width = w; mask.height = h;
+    const g = mask.getContext('2d')!;
+    let gradient: CanvasGradient;
+    if (wash === 'pulse') {
+      gradient = g.createRadialGradient(w*.5,h*.5,Math.min(w,h)*.3,w*.5,h*.5,Math.hypot(w,h)*.54);
+      gradient.addColorStop(0,'rgba(0,0,0,0)');
+      gradient.addColorStop(.68,'rgba(92,12,10,.35)');
+      gradient.addColorStop(1,'#80100e');
+    } else {
+      const impact = wash === 'impact';
+      gradient = g.createRadialGradient(w*(impact ? .86 : .52),h*(impact ? .16 : .39),0,w*.5,h*.48,w*.73);
+      gradient.addColorStop(0,'#e0e9e9'); gradient.addColorStop(.54,'#cbd7d8'); gradient.addColorStop(1,'#aebdbf');
+    }
+    g.fillStyle = gradient;
+    g.fillRect(0,0,w,h);
+    this.lightWash = wash;
+    return mask;
+  }
+
   private bakeCrackMask(w: number, h: number): void {
-    const key = `${w}x${h}`;
-    if (this.crackDrawnFor === key) return;
-    this.crackDrawnFor = key;
-    this.crackMask.width = w;
-    this.crackMask.height = h;
+    if (this.crackFacets) return;
+    const facets = new Path2D();
+    this.crackFacets = facets;
+    const left = Math.floor(w * .55);
+    this.crackMask.width = w - left;
+    this.crackMask.height = Math.ceil(h * .54);
     const g = this.crackMask.getContext('2d')!;
-    g.clearRect(0, 0, w, h);
+    g.translate(-left, 0);
 
     // Hairline shattered glass impact on upper-right bodycam lens when injured by stalker
     const ox = w * 0.87;
     const oy = h * 0.16;
-    const rays = [
-      [-0.22, 0.14],
-      [-0.14, 0.28],
-      [-0.31, 0.02],
-      [-0.08, 0.36],
-      [0.11, 0.19],
-      [-0.18, -0.11],
-      [-0.04, -0.16],
+    const fractures = [
+      [[0,0],[-.034,.022],[-.089,.036],[-.136,.083],[-.213,.14]],
+      [[-.089,.036],[-.119,.049],[-.153,.048]],
+      [[0,0],[-.018,.062],[-.061,.147],[-.077,.216],[-.129,.28]],
+      [[-.061,.147],[-.047,.192],[-.054,.231]],
+      [[0,0],[-.072,-.009],[-.119,.006],[-.206,-.003],[-.308,.021]],
+      [[0,0],[.023,.032],[.036,.072],[.108,.183]],
+      [[0,0],[.006,-.041],[-.032,-.092],[-.049,-.16]],
+      [[0,0],[-.047,-.031],[-.084,-.037],[-.16,-.105]],
     ];
     g.save();
-    g.lineCap = 'round';
-    for (const [dx, dy] of rays) {
-      const mx = ox + dx * w * 0.48 + dy * w * 0.05;
-      const my = oy + dy * h * 0.52 - dx * h * 0.04;
-      const ex = ox + dx * w;
-      const ey = oy + dy * h;
-      g.strokeStyle = 'rgba(10, 4, 4, 0.65)';
-      g.lineWidth = 2.4;
-      g.beginPath();
-      g.moveTo(ox, oy);
-      g.lineTo(mx, my);
-      g.lineTo(ex, ey);
-      g.stroke();
-
-      g.strokeStyle = 'rgba(235, 224, 215, 0.42)';
-      g.lineWidth = 0.9;
-      g.beginPath();
-      g.moveTo(ox + 1, oy + 1);
-      g.lineTo(mx + 1, my + 0.6);
-      g.lineTo(ex + 0.8, ey + 0.8);
-      g.stroke();
+    g.lineCap = g.lineJoin = 'round';
+    const hairline = Math.min(w, h) / 760;
+    for (const points of fractures) {
+      const edge = new Path2D();
+      const [startX,startY] = points[0], [tipX,tipY] = points[points.length-1];
+      edge.moveTo(ox + startX*w, oy + startY*h);
+      facets.moveTo(ox + startX*w, oy + startY*h);
+      for (let i=1; i<points.length; i++) {
+        const [dx,dy] = points[i];
+        edge.lineTo(ox + dx*w, oy + dy*h);
+        facets.lineTo(ox + dx*w, oy + dy*h);
+      }
+      // The bevel opens along the broken edge and closes again at the tip.
+      for (let i=points.length-2; i>0; i--) {
+        const lip = hairline * Math.sin(Math.PI*i/(points.length-1));
+        facets.lineTo(ox + points[i][0]*w + 2*lip, oy + points[i][1]*h + 3*lip);
+      }
+      facets.closePath();
+      g.strokeStyle = 'rgba(13, 17, 18, .48)';
+      g.lineWidth = 1.55 * hairline;
+      g.stroke(edge);
+      const glint = g.createLinearGradient(ox + startX*w, oy + startY*h, ox + tipX*w, oy + tipY*h);
+      glint.addColorStop(0, 'rgba(211,226,225,.44)');
+      glint.addColorStop(.38, 'rgba(196,216,218,.12)');
+      glint.addColorStop(.58, 'rgba(211,226,225,.33)');
+      glint.addColorStop(1, 'rgba(211,226,225,0)');
+      g.save();
+      g.translate(.8 * hairline, .7 * hairline);
+      g.strokeStyle = glint;
+      g.lineWidth = .8 * hairline;
+      g.stroke(edge);
+      g.restore();
     }
     // Subtle dried blood smear near impact edge
-    const bleed = g.createRadialGradient(ox, oy, 2, ox, oy, Math.min(w, h) * 0.26);
-    bleed.addColorStop(0, 'rgba(116, 16, 14, 0.52)');
-    bleed.addColorStop(0.5, 'rgba(92, 12, 10, 0.18)');
+    const bleed = g.createRadialGradient(ox, oy, 0, ox, oy, Math.min(w, h) * .21);
+    bleed.addColorStop(0, 'rgba(99, 30, 20, .41)');
+    bleed.addColorStop(0.5, 'rgba(85, 24, 18, .14)');
     bleed.addColorStop(1, 'rgba(92, 12, 10, 0)');
     g.fillStyle = bleed;
     g.fillRect(0, 0, w, h);
+    g.restore();
+  }
+
+  private courtyardRain(): number {
+    const scene = this.source && sceneByCanvas.get(this.source);
+    if (!scene) return 0;
+    // Free play supplies no ending frame. Read the walking camera even when a
+    // security camera has just rendered another view of the same scene.
+    this.playerEye ??= scene.children.find(child => child.name === 'Player walking surface')
+      ?.getObjectByProperty('isPerspectiveCamera', true);
+    if (!this.playerEye) return 0;
+    const matrix = this.playerEye.matrixWorld.elements;
+    const x = matrix[12], y = matrix[13], z = matrix[14];
+    const yard = EXPANSION_ROOM_BOUNDS['SUR-08'];
+    if (x < yard.minX || x >= yard.maxX || z < yard.minZ || z >= yard.maxZ || y < yard.minY || y >= yard.maxY) return 0;
+    if (!this.rainField) {
+      const field = scene.getObjectByName('Wind-driven courtyard rain') as RainField | undefined;
+      if (!field?.parent) return 0;
+      this.rainField = field;
+      // These fixed roofs also shelter the player's camera on the yard side of
+      // the gatehouse threshold. Measure them once in world coordinates.
+      field.parent.traverse(object => {
+        if (object.name === 'Dripping corrugated canopy' || object.name === 'Fuel shed roof' || object.name === 'Pitched corrugated roof') {
+          this.roofs.push(new THREE.Box3().setFromObject(object));
+        }
+      });
+    }
+    if (!this.rainField.visible || !this.rainField.parent?.visible) return 0;
+    for (const roof of this.roofs) {
+      if (x >= roof.min.x && x <= roof.max.x && z >= roof.min.z && z <= roof.max.z && y < roof.max.y) return 0;
+    }
+    return this.rainField.material.uniforms.amount.value;
+  }
+
+  private drawRain(rain: number, dt: number): void {
+    const target = Number.isFinite(rain) ? THREE.MathUtils.clamp(rain, 0, 1) : 0;
+    if (target === 0 && this.wetness === 0) return;
+    this.wetness = THREE.MathUtils.damp(this.wetness, target, target > this.wetness ? 2.8 : 1.7, dt);
+    if (target === 0 && this.wetness < 1 / 255) {
+      this.wetness = this.wetSeconds = 0;
+      return;
+    }
+    this.beads ??= [beadSprite(false), beadSprite(true)];
+    this.wetSeconds += dt * target;
+    const g = this.ctx, w = this.width, h = this.height, scale = Math.min(w, h);
+    g.save();
+    // Area-filter the thin glints as the small beads cross pixel boundaries.
+    g.imageSmoothingQuality = 'high';
+    for (const bead of beadTracks) {
+      const phase = (this.wetSeconds / bead.period + bead.phase) % 1;
+      const slide = bead.travel ? THREE.MathUtils.smootherstep(phase, .25, .93) : 0;
+      const life = bead.travel ? Math.min(1, phase * 12, (1 - phase) * 12) : 1;
+      const sprite = this.beads[bead.travel ? 1 : 0];
+      const width = bead.width * scale, height = width * sprite.height / sprite.width;
+      const x = (bead.x + slide * bead.drift) * w, y = (bead.y + slide * bead.travel) * h;
+      g.globalAlpha = this.wetness * bead.opacity * life;
+      g.drawImage(sprite, x - width / 2, y - height + width * 17 / 36, width, height);
+    }
     g.restore();
   }
 
@@ -215,36 +377,53 @@ export class BodycamOverlay {
     const g = this.ctx;
     const w = this.width;
     const h = this.height;
+    const elapsed = this.lastUpdateTime === undefined ? 1 / 60 : nowSec - this.lastUpdateTime;
+    if (elapsed < 0 || frame?.ending === 'none') this.wetness = this.wetSeconds = 0;
+    this.lastUpdateTime = nowSec;
+    const dt = Math.max(0, elapsed);
     g.clearRect(0, 0, w, h);
+
+    const dropped = frame?.ending === 'bad_killed_underground';
+    const cracked = horror.injuries >= 1 || dropped;
+    if (cracked) {
+      this.bakeCrackMask(w, h);
+      const source = this.source;
+      if (source && source !== this.canvas && source.width > 0 && source.height > 0) {
+        // Only the narrow fracture facets sample displaced scene pixels.
+        const sw = source.width, sh = source.height, crop = this.crackMask;
+        const x = w - crop.width;
+        g.save();
+        g.clip(this.crackFacets!);
+        g.globalAlpha = .72;
+        g.drawImage(source, sw * (x/w - .002), sh * .002, sw * crop.width/w, sh * crop.height/h,
+          x, 0, crop.width, crop.height);
+        g.restore();
+      }
+    }
+    this.drawRain(frame ? frame.rain : this.courtyardRain(), dt);
 
     // 1. Base optical vignette + subtle CMOS scanlines
     g.drawImage(this.lensMask, 0, 0);
     if (frame) this.breathFocus = 0;
     else this.breathFocus = THREE.MathUtils.damp(this.breathFocus, holdingBreath ? 1 : 0, 7,
-      Math.min(0.1, Math.max(0, nowSec - this.lastFocusTime)));
-    this.lastFocusTime = nowSec;
+      Math.min(.1, dt));
     if (this.breathFocus > 0.01) {
       g.globalAlpha = this.breathFocus;
       g.drawImage(this.breathMask, 0, 0);
       g.globalAlpha = 1;
     }
 
-    // 2. Low-light sensor grain (refreshes at ~24fps film cadence for authentic bodycam feel)
-    if (nowSec - this.lastGrainSwitch > 0.042) {
-      this.lastGrainSwitch = nowSec;
-      this.grainFrame = (this.grainFrame + 1) % this.grainTiles.length;
-    }
-    const tile = this.grainTiles[this.grainFrame];
+    // 2. Hold one sensor field across display frames. Integer-aligned bitmap
+    // copies also stay inexpensive when Canvas2D uses its software rasterizer.
+    const field = Math.floor(Math.max(0, nowSec) * 24);
+    const tile = this.grainTiles[field % this.grainTiles.length];
     if (tile) {
       const grainAlpha = Math.min(0.45, 0.11 + horror.dread * 0.0018 + horror.cmosGlitch * 0.22 + (horror.blackoutActive ? 0.08 : 0));
       g.save();
       g.globalAlpha = grainAlpha;
-      const ox = -Math.floor(((nowSec * 37) % 1) * tile.width);
-      const oy = -Math.floor(((nowSec * 29) % 1) * tile.height);
-      for (let y = oy; y < h; y += tile.height) {
-        for (let x = ox; x < w; x += tile.width) {
-          g.drawImage(tile, x, y);
-        }
+      const ox = (field * 37) % grainSize, oy = (field * 29) % grainSize;
+      for (let y = -oy; y < h; y += grainSize) {
+        for (let x = -ox; x < w; x += grainSize) g.drawImage(tile, x, y);
       }
       g.restore();
     }
@@ -254,12 +433,9 @@ export class BodycamOverlay {
     if (!frame && (beat > 0.08 || horror.injuries > 0)) {
       const pulse = Math.pow(Math.max(0, Math.sin(nowSec * (4.4 + beat * 4.2))), 4);
       const redAlpha = Math.min(0.55, beat * 0.22 * (0.4 + 0.6 * pulse) + (horror.injuries > 0 ? 0.16 + 0.1 * pulse : 0));
-      const edge = g.createRadialGradient(w * 0.5, h * 0.5, Math.min(w, h) * 0.3, w * 0.5, h * 0.5, Math.hypot(w, h) * 0.54);
-      edge.addColorStop(0, 'rgba(0,0,0,0)');
-      edge.addColorStop(0.68, `rgba(92, 12, 10, ${(redAlpha * 0.35).toFixed(3)})`);
-      edge.addColorStop(1, `rgba(128, 16, 14, ${redAlpha.toFixed(3)})`);
-      g.fillStyle = edge;
-      g.fillRect(0, 0, w, h);
+      g.globalAlpha = redAlpha;
+      g.drawImage(this.getLightMask('pulse'), 0, 0);
+      g.globalAlpha = 1;
     }
 
     // 4. Blackout & Escape Alarm emergency strobe perimeter tint
@@ -287,12 +463,10 @@ export class BodycamOverlay {
     }
 
     // 5. Hairline cracked bodycam glass when injured
-    const dropped=frame?.ending==='bad_killed_underground';
-    if (horror.injuries > 0 || dropped) {
-      this.bakeCrackMask(w, h);
+    if (cracked) {
       g.save();
       g.globalAlpha = dropped && frame.seconds<.70 ? .56 : horror.injuries >= 2 || dropped ? 1.0 : 0.85;
-      g.drawImage(this.crackMask, 0, 0);
+      g.drawImage(this.crackMask, w - this.crackMask.width, 0);
       g.restore();
     }
 
@@ -339,10 +513,8 @@ export class BodycamOverlay {
       g.globalAlpha=frame.hypoxia;g.fillStyle=tunnel;g.fillRect(0,0,w,h);
     }
     if(frame.bloom>0) {
-      const impact=frame.ending==='bad_killed_underground';
-      const bloom=g.createRadialGradient(w*(impact?.86:.52),h*(impact?.16:.39),0,w*.5,h*.48,w*.73);
-      bloom.addColorStop(0,'#e0e9e9');bloom.addColorStop(.54,'#cbd7d8');bloom.addColorStop(1,'#aebdbf');
-      g.globalAlpha=frame.bloom;g.fillStyle=bloom;g.fillRect(0,0,w,h);
+      g.globalAlpha=frame.bloom;
+      g.drawImage(this.getLightMask(frame.ending === 'bad_killed_underground' ? 'impact' : 'bloom'), 0, 0);
     }
     g.globalAlpha=1;
     const rec=frame.powerDown<.89 && (frame.powerDown===0 || Math.sin(t*46)+Math.sin(t*73)>.08);
@@ -372,8 +544,17 @@ export class BodycamOverlay {
   }
 
   dispose(): void {
+    if (this.disposed) return;
     this.disposed = true;
     this.resizeObserver.disconnect();
+    this.ctx.clearRect(0, 0, this.width, this.height);
+    this.grainTiles.length = 0;
+    this.beads = undefined;
+    this.crackFacets = undefined;
+    this.rainField = undefined;
+    this.playerEye = undefined;
+    this.roofs.length = 0;
+    for (const mask of [this.lensMask, this.breathMask, this.lightMask, this.crackMask, this.defocus]) mask.width = mask.height = 1;
     if (this.created) this.canvas.remove();
   }
 }
