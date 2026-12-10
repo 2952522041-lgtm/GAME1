@@ -177,6 +177,16 @@ function matte(color: number, roughness = .84, metalness = 0) {
   return new THREE.MeshStandardMaterial({ color, roughness, metalness });
 }
 
+// The hand torch can approach within centimetres of the inspection port.
+function softenTorchHighlight(material: THREE.MeshStandardMaterial, shoulder: number) {
+  material.onBeforeCompile = shader => {
+    shader.uniforms.highlightShoulder = { value: shoulder };
+    shader.fragmentShader = 'uniform float highlightShoulder;\n' + shader.fragmentShader.replace(
+      '#include <opaque_fragment>',
+      'outgoingLight /= 1.0 + max(max(outgoingLight.r, outgoingLight.g), outgoingLight.b) / highlightShoulder;\n#include <opaque_fragment>');
+  };
+}
+
 // Linear radiance: narrow overhead tubes, cool wall bounce and an amber service hatch.
 // Three filters this panorama for each PBR roughness using the scene's own renderer.
 function bunkerEnvironment() {
@@ -527,10 +537,10 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
   function floor(m: Finish, west: number, east: number, north: number, south: number, y = 0) {
     masonry(m, (west+east)/2, y-.08, (north+south)/2, east-west, .16, south-north);
   }
-  function wall(axis: Axis, line: number, lo: number, hi: number, top: number, base = 0) {
+  function wall(axis: Axis, line: number, lo: number, hi: number, top: number, base = 0, finish = concrete) {
     const mid = (lo+hi)/2, x = axis === 'x' ? mid : line, z = axis === 'z' ? mid : line;
     const w = axis === 'x' ? hi-lo : .16, d = axis === 'z' ? hi-lo : .16;
-    masonry(concrete, x, (top+base)/2, z, w, top-base, d);
+    masonry(finish, x, (top+base)/2, z, w, top-base, d);
     if (base > 0) return;
     collider(x, z, w, d, 'wall');
     wallRuns.push({axis,line,lo,hi});
@@ -598,7 +608,19 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
     }
     wall('x',9.2,5,19,3.2); wall('z',12,2.2,9.2,3.2); wall('z',19,2.2,9.2,3.2);
     wall('x',-9,5,12,3.2); wall('z',12,-9,-2.2,3.2);
-    wall('z',15.5,-11,-6.28,2.6); wall('z',15.5,-6.28,-5.37,1.36);
+    const sill = concrete.clone();
+    sill.name = 'Damp concrete under inspection grille';
+    sill.roughness = .96; sill.metalness = 0;
+    sill.onBeforeCompile = shader => {
+      shader.fragmentShader = shader.fragmentShader.replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
+        vec3 wallPos = cameraPosition - vViewPosition * mat3(viewMatrix);
+        float damp = smoothstep(.72, 1.23, wallPos.y) * (1. - smoothstep(.19, .455, abs(wallPos.z + 5.825)));
+        diffuseColor.rgb *= mix(vec3(1.), vec3(.38, .43, .40), damp);
+        roughnessFactor = mix(roughnessFactor, .96, damp);`)
+        .replace('#include <opaque_fragment>', `outgoingLight /= 1. + damp * max(max(outgoingLight.r, outgoingLight.g), outgoingLight.b) / .15;
+          #include <opaque_fragment>`);
+    };
+    wall('z',15.5,-11,-6.28,2.6); wall('z',15.5,-6.28,-5.37,1.36,0,sill);
     wall('z',15.5,-6.28,-5.37,2.6,1.81); wall('z',15.5,-5.37,-2.2,2.6);
     wall('z',19,-2.2,-1.2,3); opening('z',19,-1.2,1.2,3); wall('z',19,1.2,2.2,3);
     // Only the junction of two actual wall runs gets a corner return. The L-shaped
@@ -1715,21 +1737,12 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
     for(const y of [-1.68,1.04]) box(cavity,lining,0,y,-1.36,1.64,.06,2.62);
     cavity.traverse(part=>{part.receiveShadow=false;});
     const collar=matte(0x302d26,.96,.16);
+    softenTorchHighlight(collar,.18);
     for(const x of [-.454,.454]) box(port,collar,x,0,0,.039,.455,.22);
     for(const y of [-.220,.220]) box(port,collar,0,y,0,.935,.033,.22);
     const bars=group(port,'Welded grille');
     const recess=-.07;
     bars.position.z=recess;
-    // At the grille the torch can be just a few centimetres away. Give these
-    // matte finishes a soft highlight shoulder before the bodycam's global exposure.
-    function softenTorchHighlight(material: THREE.MeshStandardMaterial, shoulder: number) {
-      material.onBeforeCompile = shader => {
-        shader.uniforms.highlightShoulder = { value: shoulder };
-        shader.fragmentShader = 'uniform float highlightShoulder;\n' + shader.fragmentShader.replace(
-          '#include <opaque_fragment>',
-          'outgoingLight /= 1.0 + max(max(outgoingLight.r, outgoingLight.g), outgoingLight.b) / highlightShoulder;\n#include <opaque_fragment>');
-      };
-    }
     const oiledIron=new THREE.MeshPhysicalMaterial({color:0x1d201d,roughness:.96,metalness:.12,specularIntensity:.08});
     softenTorchHighlight(oiledIron,.17);
     for(let i=0;i<6;i++) rod(bars,oiledIron,[-.36+i*.144,-.212,.089],[-.36+i*.144,.212,.089],.0205);
@@ -1741,26 +1754,27 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
     shen.actor.position.set(.012,-1.51,-.415);
     for(const arm of shen.arms) arm.hand.visible=false;
     const reachBar=armReach(shen,1), reachSlot=armReach(shen,0);
-    const skin=new THREE.MeshPhysicalMaterial({color:0x6c6055,map:hideMap,roughness:.92,specularIntensity:.14});
-    const nails=matte(0x62554b,.92);
-    softenTorchHighlight(skin,.68);
-    softenTorchHighlight(nails,.55);
+    const skin=new THREE.MeshPhysicalMaterial({color:0x51473f,map:hideMap,roughness:.95,specularIntensity:.06});
+    const nails=matte(0x50443e,.94);
+    softenTorchHighlight(skin,.26);
+    softenTorchHighlight(nails,.21);
     softenTorchHighlight(shen.finishes[0],.36);
     const hand=group(figure,'Right hand on the grille',.216,-.054,.089);
     oval(hand,skin,-.032,-.008,-.039,.040,.053,.022).rotation.z=-.21;
     const fingerJoints:THREE.Group[]=[];
     for(let i=0;i<4;i++) {
-      const y=.022-i*.0163, r=.0083-i*.00045, dz=i===3?-.003:0;
-      const joint=group(hand,'Proximal finger joint',-.013,y,-.033+dz);
-      const knuckle=group(joint,'Middle finger joint',.035,0,.003);
-      const tip=group(knuckle,'Distal finger joint',.010,-.001,.024);
-      rod(joint,skin,[0,0,0],[.035,0,.003],r);
-      oval(knuckle,skin,0,0,0,r*1.14,r*1.09,r*1.12);
-      rod(knuckle,skin,[0,0,0],[.010,-.001,.024],r);
-      oval(tip,skin,0,0,0,r,r,r);
-      cable(tip,skin,[[0,0,0],[-.002,-.001,.020],[-.013,-.003,.033-i*.001]],r*.91);
-      oval(tip,skin,-.013,-.003,.033-i*.001,r*.91,r*.89,r*.77);
-      oval(tip,nails,-.010,-.002,.036-i*.001,.0059,.0045,.0021).rotation.y=-.52;
+      const y=.022-i*.016, r=.0068-i*.00045;
+      const joint=group(hand,'Proximal finger joint',-.017,y,-.0315);
+      const knuckle=group(joint,'Middle finger joint',.039,0,.0015);
+      const tip=group(knuckle,'Distal finger joint',.0095,-.0015,.024);
+      cable(joint,skin,[[0,0,0],[.020,.0008,-.001],[.039,0,.0015]],r);
+      oval(knuckle,skin,0,0,0,r,r*.91,r);
+      cable(knuckle,skin,[[0,0,0],[.006,-.0006,.008],[.0095,-.0015,.024]],r*.95);
+      oval(tip,skin,0,0,0,r*.94,r*.84,r*.94);
+      const endX=-.017+.002*Math.abs(i-1), endZ=.033-i*.001;
+      cable(tip,skin,[[0,0,0],[0,-.001,.014],[-.005,-.002,.025],[endX,-.003,endZ]],r*.86);
+      oval(tip,skin,endX,-.003,endZ,r*1.16,r*.78,r*.86).rotation.y=.48;
+      oval(tip,nails,endX+.001,-.003,endZ+.0035,r*.98,r*.59,.0013).rotation.y=.48;
       fingerJoints.push(knuckle,tip);
     }
     cable(hand,skin,[[-.051,-.040,-.046],[-.053,-.013,-.019],[-.037,.008,.009],[-.032,.021,.021]],.0103);
@@ -1778,17 +1792,19 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
     const passingHand=group(figure,'Left hand under the cassette',-.29,-.163,-.44);
     oval(passingHand,skin,0,0,-.018,.033,.018,.052);
     for(let i=0;i<4;i++) oval(passingHand,skin,-.022+i*.014,-.005,.027,.0065,.008,.027-i*.002);
-    const complexion=new Set<THREE.MeshStandardMaterial>();
+    const complexion=new Set<THREE.MeshPhysicalMaterial>(), eyeFinishes=new Set<THREE.MeshStandardMaterial>();
     shen.head.traverse(node=>{
-      if (node instanceof THREE.Mesh && (node.material instanceof THREE.MeshPhysicalMaterial || node.material.name === 'Shen hair'))
-        complexion.add(node.material);
+      if (!(node instanceof THREE.Mesh) || !(node.material instanceof THREE.MeshStandardMaterial)) return;
+      if (node.parent?.name === 'Recessed eye') eyeFinishes.add(node.material);
+      else if (node.material instanceof THREE.MeshPhysicalMaterial && node.material.name !== 'Shen hair') complexion.add(node.material);
     });
     for (const material of complexion) {
       material.color.multiplyScalar(.67);
       material.roughness = .96;
-      if (material instanceof THREE.MeshPhysicalMaterial) material.specularIntensity = .08;
-      softenTorchHighlight(material, .52);
+      material.specularIntensity = .08;
+      softenTorchHighlight(material, .42);
     }
+    for (const material of eyeFinishes) softenTorchHighlight(material, .095);
     for(const part of [shen.head,hand,passingHand]) part.traverse(node=>{node.castShadow=node.receiveShadow=false;});
     const rim=new THREE.PointLight(0x91a8ad,.24,1.12,2);
     rim.position.set(-.28,.21,-.23);port.add(rim);
@@ -2089,8 +2105,8 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
     const skin=new THREE.MeshPhysicalMaterial({color:0x786b60,map:pores,bumpMap:pores,bumpScale:.00012,
       roughness:.92,specularIntensity:.16});
     const lip=matte(0x54413a,.93), crease=matte(0x392e29,.96);
-    const hair=matte(0x312c27,.92);
-    hair.name = 'Shen hair';
+    const hair=new THREE.MeshPhysicalMaterial({name:'Shen hair',color:0x111214,roughness:.98,metalness:0,specularIntensity:0});
+    softenTorchHighlight(hair,.024);
     const strands=painted(192,192,g=>{
       const random=seededRandom(714);
       g.fillStyle='#988f82';g.fillRect(0,0,192,192);
@@ -2121,9 +2137,9 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
       const surface=.010+.031*(1-jaw)-.014*crown+nz*(.079+.009*jaw+.008*crown);
       const fold=mouthY(x), lipMask=Math.exp(-((x/.023)**4));
       // The bridge, alae, philtrum and lips share the cheek surface all the way to the chin.
-      const relief=.009*gauss((ax-.034)/.028,(y-.082)/.012)-.014*gauss((ax-.034)/.024,(y-.061)/.014)
-        +.012*gauss((ax-.052)/.029,(y-.027)/.023)-.004*gauss((ax-.064)/.022,(y+.009)/.023)
-        +.019*gauss(x/.014,(y-.047)/.039)+.028*gauss(x/.0165,(y-.013)/.014)
+      const relief=.013*gauss((ax-.034)/.028,(y-.082)/.012)-.021*gauss((ax-.034)/.024,(y-.061)/.014)
+        +.015*gauss((ax-.052)/.029,(y-.027)/.023)-.007*gauss((ax-.064)/.022,(y+.009)/.023)
+        +.022*gauss(x/.014,(y-.047)/.039)+.030*gauss(x/.0165,(y-.013)/.014)
         +.013*gauss((ax-.013)/.009,(y-.007)/.008)-.004*gauss(x/.004,(y+.011)/.01)
         +.012*gauss(x/.033,(y+.026)/.024)+.006*gauss(x/.029,(y+.069)/.015)
         +lipMask*(.004*gauss(0,(y-fold-.0038)/.0041)+.0048*gauss(0,(y-fold+.0048)/.0045));
@@ -2142,7 +2158,8 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
       const brow=gauss((ax-.035)/.021,(y-.081-.004*Math.sin((ax-.021)*78))/.0035);
       const ala=gauss((ax-.012)/.0048,(y-.003)/.0036);
       const lips=Math.exp(-((x/.023)**4)-((y-mouthY(x))/.0067)**2)*front;
-      const stain=(.69+.20*smoothstep(-x,-.07,.07))*(1-front*(.39*orbit+.58*brow+.50*ala));
+      const noseSide=gauss((ax-.015)/.009,(y-.036)/.028), cheekHollow=gauss((ax-.061)/.020,(y+.002)/.019);
+      const stain=(.67+.24*smoothstep(-x,-.07,.07))*(1-front*(.53*orbit+.63*brow+.50*ala+.10*noseSide+.13*cheekHollow));
       colors.push(stain*(1-.12*lips),stain*(.99-.38*lips),stain*(.97-.32*lips));
     }
     skull.setAttribute('color',new THREE.Float32BufferAttribute(colors,3));

@@ -940,7 +940,7 @@ export function buildEvidenceModel(spec: Evidence): EvidenceModel {
 
 const beamAngle = .56, uvAngle = .34;
 const warmKey = new THREE.Color(0xffead0), uvKey = new THREE.Color(0x8760df);
-const coldRim = new THREE.Color(0xaacddd), uvRim = new THREE.Color(0x8b8bd7);
+const coldRim = new THREE.Color(0xaacddd), uvRim = new THREE.Color(0xb1a3ef);
 const slate = new THREE.Color(0xb3c7dd), indigo = new THREE.Color(0x6466ab);
 const sky = new THREE.Color(0xc0ceca), uvSky = new THREE.Color(0x9985cb);
 
@@ -1005,7 +1005,7 @@ export class InspectViewer {
   private readonly leftRim = new THREE.DirectionalLight(slate, .46);
   private readonly fill = new THREE.HemisphereLight(0xc0ceca, 0x484039, .70);
   private readonly backdrop = new THREE.Mesh(new THREE.PlaneGeometry(1, 1),
-    new THREE.MeshStandardMaterial({ color: 0x1a2324, roughness: .96 }));
+    new THREE.MeshStandardMaterial({ color: 0x1a2324, roughness: .96, emissive: 0x393550, emissiveIntensity: 0 }));
   private readonly dust = beamDust();
   private readonly reflections: THREE.WebGLRenderTarget;
   private readonly normal = new THREE.Vector3();
@@ -1062,6 +1062,12 @@ export class InspectViewer {
     disposeMeshResources(room);
 
     this.backdrop.receiveShadow = true;
+    this.backdrop.material.onBeforeCompile = shader => {
+      // Frame the wash in camera space so its falloff survives zoom and changes of evidence scale.
+      shader.fragmentShader = shader.fragmentShader.replace('#include <emissivemap_fragment>', `#include <emissivemap_fragment>
+        vec2 studio = -vViewPosition.xy / vViewPosition.z - vec2(-.08, .06);
+        totalEmissiveRadiance *= mix(1., .30, smoothstep(.06, .55, length(studio)));`);
+    };
     this.scene.add(this.pivot, this.backdrop, this.key, this.key.target, this.rim, this.leftRim, this.fill, this.dust);
     this.camera.position.z = this.fit;
     this.rim.position.set(.7, .48, -.62);
@@ -1303,12 +1309,13 @@ export class InspectViewer {
     this.key.color.copy(warmKey).lerp(uvKey, g);
     this.key.intensity = this.span ** 2 * lerp(8.0, 4.6, g);
     this.rim.color.copy(coldRim).lerp(uvRim, g);
-    this.rim.intensity = lerp(1.18, .65, g);
+    this.rim.intensity = lerp(1.18, 1.12, g);
     this.leftRim.color.copy(slate).lerp(indigo, g);
-    this.leftRim.intensity = lerp(.46, .31, g);
+    this.leftRim.intensity = lerp(.46, .41, g);
     this.fill.color.copy(sky).lerp(uvSky, g);
     this.fill.intensity = lerp(.54, .40, g);
     this.scene.environmentIntensity = lerp(.32, .06, g);
+    this.backdrop.material.emissiveIntensity = g;
     this.dust.material.uniforms.uvMix.value = g;
     this.dust.material.uniforms.time.value += dt;
 

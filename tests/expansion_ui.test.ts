@@ -233,7 +233,10 @@ class TestElement extends EventTarget {
   }
 }
 function mount() {
-  vi.stubGlobal('document', { createElement: (tag: string) => new TestElement(tag) });
+  vi.stubGlobal('document', {
+    createElement: (tag: string) => new TestElement(tag),
+    createElementNS: (_ns: string, tag: string) => new TestElement(tag),
+  });
   const host = new TestElement('main');
   return { host, container: host as unknown as HTMLElement };
 }
@@ -440,19 +443,35 @@ describe('the guardhouse third compartment', () => {
     const face=host.find(n=>n.attributes.get('role')==='dialog')!, display=host.find(n=>n.tag==='output')!;
     const slots=host.find(n=>n.className==='exp-compartments')!.children;
     expect(slots.map(n=>n.textContent)).toEqual(['壹已锁','贰已锁','叁已锁']);
-    expect(slots.every(n=>n.find(c=>c.className==='exp-lock-icon'))).toBe(true);
+    const shackles = (tabs: TestElement[]) => tabs.map(tab => {
+      const icon = tab.find(n=>n.tag==='svg' && n.attributes.get('class')==='exp-lock-icon')!;
+      expect(icon.children[1].attributes.get('d')).toBe('M3 9h12v7H3z');
+      return icon.children[0].attributes.get('d');
+    });
+    const closed='M5 10V6a4 4 0 0 1 8 0v4', open='M5 10V6a4 4 0 0 1 8 0';
+    expect(shackles(slots)).toEqual([closed,closed,closed]);
+    const wheel = (i:number) => {
+      const w=display.children[i];
+      return [w.attributes.get('data-prev'),w.textContent,w.attributes.get('data-next')];
+    };
+    for (let i=0;i<4;i++) expect(wheel(i)).toEqual(['','·','']);
     const turn=(i:number,up:boolean)=>host.find(n=>n.attributes.get('aria-label')==='第'+i+'轮向'+(up?'上':'下')+'拨')!.click();
     const press=(key:string)=>face.dispatchEvent(Object.assign(new Event('keydown',{cancelable:true}),{key}));
     turn(4,false); expect(display.textContent).toBe('···9');
     turn(4,true); expect(display.textContent).toBe('···0');
+    expect(wheel(3)).toEqual(['9','0','1']);
     turn(4,false); turn(2,false); expect(display.textContent).toBe('·9·9');
     host.button('0').click(); press('2'); expect(display.textContent).toBe('0929');
     turn(3,false); expect(display.textContent).toBe('0919'); expect(host.button('开锁').disabled).toBe(false);
     press('Backspace'); expect(display.textContent).toBe('091·'); expect(host.button('开锁').disabled).toBe(true);
+    expect(wheel(3)).toEqual(['','·','']);
     turn(4,false); press('Enter');
     expect(unlock.mock.calls).toEqual([['0919']]); expect(slots[2].className).toContain('is-open');
+    expect(shackles(slots)).toEqual([closed,closed,open]);
     render(true);
-    expect(host.find(n=>n.className==='exp-compartments')!.children.map(n=>n.textContent)).toEqual(['壹已锁','贰已锁','叁已开']);
+    const restored=host.find(n=>n.className==='exp-compartments')!.children;
+    expect(restored.map(n=>n.textContent)).toEqual(['壹已锁','贰已锁','叁已开']);
+    expect(shackles(restored)).toEqual([closed,closed,open]);
   });
 });
 

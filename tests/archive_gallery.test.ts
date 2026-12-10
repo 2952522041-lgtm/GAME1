@@ -259,6 +259,7 @@ describe('the independent v1 archive slot', () => {
 function mount(archive: CaseArchive = createEmptyArchive(), options: Partial<ArchiveGalleryProps> = {}) {
   class Node extends ViewNode {
     id = '';
+    disabled = false;
     values = new Map<string, string>();
     override setAttribute(name: string, value: string) {
       super.setAttribute(name, value);
@@ -351,6 +352,31 @@ describe('the archive folder', () => {
     for (const secret of sealedWords) expect(layer.markup).not.toContain(secret);
   });
 
+  it('disables clearing an empty archive and wraps keyboard focus to its scroll pane', () => {
+    const onClear = vi.fn();
+    const { host, key, layer, doc } = mount(createEmptyArchive(), { onClear });
+    const reset = key('清空档案记录');
+    expect(reset.disabled).toBe(true);
+    reset.click();
+    expect(host.text).not.toContain('确认清空');
+    expect(onClear).not.toHaveBeenCalled();
+    key('关闭').focus();
+    press(layer, 'Tab', true);
+    expect(doc.activeElement).toBe(host.querySelector('.ag-pages'));
+    press(layer, 'Tab');
+    expect(doc.activeElement).toBe(key('关闭'));
+  });
+
+  it('offers confirmation when either the run count or a filed ending survives', () => {
+    const recorded = recordRunOutcome(createEmptyArchive(), outcome());
+    for (const archive of [{ ...recorded, totalRuns: 0 }, { ...recorded, unlockedEndings: [] }]) {
+      const { key } = mount(archive, { onClear: vi.fn() });
+      expect(key('清空档案记录').disabled).toBe(false);
+      key('清空档案记录').click();
+      expect(key('确认清空')).toBeDefined();
+    }
+  });
+
   it('requires two clicks to clear, disarms on cancel or a tab change, then redraws from the cleared slot', () => {
     const store = memoryStore();
     const archive = recordRunOutcome(createEmptyArchive(), outcome({ evidenceIds: ['DOC-GU-STUB'] }));
@@ -374,6 +400,8 @@ describe('the archive folder', () => {
     confirm.click();
     confirm.click();
     expect(onClear).toHaveBeenCalledTimes(1);
+    expect(key('清空档案记录').disabled).toBe(true);
+    expect(doc.activeElement).toBe(host.querySelector('.ag-pages'));
     expect(loadCaseArchive(store)).toEqual(createEmptyArchive());
     expect(host.querySelectorAll('.ag-missing')).toHaveLength(9);
     expect(host.text).not.toContain('顾承安');
@@ -402,7 +430,7 @@ describe('the archive folder', () => {
 
   it('supports tab keys, keeps keyboard focus in the dialog and restores it on Escape', () => {
     const onClear = vi.fn();
-    const { host, layer, opener, doc, onClose, key } = mount(createEmptyArchive(), { onClear });
+    const { host, layer, opener, doc, onClose, key } = mount(recordRunOutcome(createEmptyArchive(), outcome()), { onClear });
     expect(press(key('结局卷宗'), 'ArrowRight').defaultPrevented).toBe(true);
     expect(doc.activeElement).toBe(key('案发时间轴'));
     press(key('案发时间轴'), 'Home');
@@ -424,7 +452,7 @@ describe('the archive folder', () => {
 
   it('closes on the labelled button without firing an armed wipe', () => {
     const onClear = vi.fn();
-    const { host, key, onClose } = mount(createEmptyArchive(), { onClear });
+    const { host, key, onClose } = mount(recordRunOutcome(createEmptyArchive(), outcome()), { onClear });
     key('清空档案记录').click();
     key('关闭').click();
     expect(onClose).toHaveBeenCalledOnce();

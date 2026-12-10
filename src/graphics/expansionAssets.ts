@@ -773,13 +773,19 @@ export function buildLoftDeskFittings() {
   const root=asset('Writing desk fittings');
   const steel=createExpansionFinish('alloy',0xa4a495), brown=createExpansionFinish('paint',0x84765d);
   const black=createExpansionFinish('rubber',0x363a35), crtCase=createExpansionFinish('vinyl',0x727469);
-  const lamp=group(root,'Gooseneck work lamp',-.10,0,-.25);
+  const lamp=group(root,'Gooseneck work lamp',.61,0,-.25);
   box(lamp,'Cast lamp foot',.160,.029,.115,brown,0,.015,0,.011);
   wire(lamp,'Flexible gooseneck',[[0,.029,0],[.012,.165,-.018],[-.010,.271,-.015],[-.094,.304,.013],[-.154,.245,.063]],.010,steel);
   const hood=group(lamp,'Lamp reflector',-.157,.240,.064);
-  const shade=lathe(hood,'Pressed enamel shade',[[.013,0],[.032,-.012],[.066,-.035],[.088,-.086],[.088,-.092],[.081,-.092],[.061,-.040],[.026,-.019]],brown,0,0,0);
-  shade.material.side=THREE.DoubleSide;
-  oval(hood,'Amber bulb',.026,.034,.026,lens(0xffce81,1.45),0,-.052,0);
+  lathe(hood,'Pressed enamel shade',[[.081,-.092],[.088,-.092],[.088,-.086],[.066,-.035],[.032,-.012],[.013,0]],brown,0,0,0);
+  const enamelLining=new THREE.MeshStandardMaterial({color:0xe1c69f,roughness:.83,emissive:0xf4bc77,emissiveIntensity:.22,side:THREE.DoubleSide});
+  lathe(hood,'Warm reflector lining',[[.026,-.019],[.061,-.040],[.081,-.092]],enamelLining,0,0,0);
+  rod(hood,'Bulb socket',[0,-.037,0],[0,-.013,0],.017,.020,steel);
+  const glass=new THREE.MeshPhysicalMaterial({color:0xffe4b7,emissive:0xffcf88,emissiveIntensity:.65,
+    roughness:.34,transparent:true,opacity:.42,depthWrite:false});
+  oval(hood,'Amber bulb',.029,.035,.029,glass,0,-.063,0);
+  wire(hood,'Tungsten filament',[[-.011,-.044,0],[-.009,-.073,0],[0,-.079,0],[.009,-.073,0],[.011,-.044,0]],
+    .0025,lens(0xffcf88,3.2));
   const pool=new THREE.SpotLight(0xffc178, 2.2, 1.9, 1.12, .70, 2);
   pool.name='Reading lamp'; pool.position.set(0,-.097,0); hood.add(pool);
   pool.target.position.set(-.08, .018, .09); root.add(pool.target);

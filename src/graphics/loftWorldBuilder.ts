@@ -195,7 +195,7 @@ export function buildLoftWorld(parent: THREE.Object3D, register: (o: THREE.Objec
   const [deskX,,deskZ] = W.loft_desk.position;
   bench('Surveillance writing desk',deskX,deskZ,1.68,.79,.83);
   const fittings = buildLoftDeskFittings(); fittings.position.set(deskX,.83,deskZ); room.add(fittings);
-  const stool = group(room,'Folding canvas stool',deskX-.78,0,deskZ+.42);
+  const stool = group(room,'Folding canvas stool',deskX-1.06,0,deskZ+.90);
   stool.rotation.y = .29;
   const canvasSeat = createExpansionFinish('cloth',0x747055);
   const seat = new THREE.PlaneGeometry(.34,.32,12,8).rotateX(-Math.PI/2);
@@ -227,8 +227,7 @@ export function buildLoftWorld(parent: THREE.Object3D, register: (o: THREE.Objec
   const [hookX,,hookZ]=W.dispatch_hook.position;
   bench('Dispatch pigeonhole',hookX,hookZ,1.18,.44,.88);
   box(room,'Dispatch pinboard',1.18,.64,.043,timber,hookX,1.20,hookZ-.196);
-  for (const dx of [-.25,.26]) wire(room,'Bent wire hook',[[hookX+dx,1.32,hookZ-.17],
-    [hookX+dx,1.27,hookZ-.12],[hookX+dx,1.30,hookZ-.10]],.006,zinc);
+  const boardFace = hookZ - .196 + .043 / 2;
 
   function target(parent: THREE.Object3D, id: string, kind: InteractableDef['kind'], label: string,
     x: number, y: number, z: number, roomId: InteractableDef['roomId']='LOFT-08') {
@@ -261,10 +260,19 @@ export function buildLoftWorld(parent: THREE.Object3D, register: (o: THREE.Objec
       hit(holder,model.width+.04,model.height+.03,model.thickness+.009);
     }
     pickups.set(id,holder);
+    return holder;
   }
   pickup('DOC-ZHAO-NOTES','document',EXPANSION_DOCUMENTS['DOC-ZHAO-NOTES'].title,tinX,.706,tinZ,true);
-  pickup('DOC-GU-DISPATCH','document',EXPANSION_DOCUMENTS['DOC-GU-DISPATCH'].title,hookX-.25,1.20,hookZ-.108,false);
-  pickup('ITEM-GATE-KEY','key_item',EXPANSION_ITEMS['ITEM-GATE-KEY'].title,hookX+.26,1.257,hookZ-.105,false);
+  pickup('DOC-GU-DISPATCH','document',EXPANSION_DOCUMENTS['DOC-GU-DISPATCH'].title,hookX-.25,1.045,boardFace+.004,false);
+  box(room,'Dispatch slip spring clip',.065,.023,.014,iron,hookX-.25,1.109,boardFace+.005,.003);
+  const restX=hookX+.26, restZ=hookZ+.045;
+  box(room,'Dispatch key rest',.18,.010,.12,iron,restX,.885,restZ,.004);
+  const keys = pickup('ITEM-GATE-KEY','key_item',EXPANSION_ITEMS['ITEM-GATE-KEY'].title,restX,.897,restZ,true);
+  keys.updateWorldMatrix(true,true);
+  const loop = new THREE.Box3().setFromObject(keys.getObjectByName('Twisted retaining wire')!,true);
+  const peg = room.worldToLocal(loop.getCenter(new THREE.Vector3()));
+  wire(room,'Key hook on dispatch shelf',[[peg.x-.027,.886,peg.z],[peg.x-.024,peg.y+.011,peg.z],
+    [peg.x-.007,peg.y+.012,peg.z],[peg.x,peg.y,peg.z],[peg.x+.003,peg.y-.004,peg.z]],.0028,zinc);
   pickup('DOC-LOFT-LOG','document',EXPANSION_DOCUMENTS['DOC-LOFT-LOG'].title,deskX-.32,.845,deskZ+.10,true);
   pickup('TAPE-ZHAO','tape','白胶布磁带 · 09.11 赵',deskX+.29,.838,deskZ+.16,true);
 

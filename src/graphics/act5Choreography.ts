@@ -103,25 +103,36 @@ export function crossedAct5Cues(ending: Act5EndingType, fromSec: number, toSec: 
   return cues[ending].filter(([time]) => fromSec < time && time <= toSec).map(([, cue]) => cue);
 }
 
+/** The patrol keeps turning its beacons while the final shot holds behind the dossier. */
+export function samplePatrolBeacons(ending: Act5EndingType, seconds: number) {
+  const crest = ending === 'act5_full_reckoning' ? .78 * ease(seconds, .24, 2.5)
+    : ending === 'act5_dawn_witness' ? .68 * ease(seconds, witnessSiren, 5.64) : 0;
+  const phase = .5 + .5 * Math.cos(seconds * tau * 1.12);
+  return { patrolRed: crest * phase ** 3, patrolBlue: crest * (1 - phase) ** 3 };
+}
+
 function fullReckoning(t: number) {
   const barrier = W.road_barrier.position, van = W.driver_van.position;
   const walk = ease(t, 0, 2.5), lower = ease(t, 5.2, 6.54);
   const eye = between(offset(W.perimeter_fence.position, .70, 1.62, .53), offset(barrier, -.42, 1.62, .36), walk);
   const footfall = Math.sin(Math.PI * walk) * Math.sin(walk * tau * 3);
   eye.y += .024 * footfall - .26 * lower;
-  const camera = pan(eye, offset(barrier, .35, 2.03, -2.60), offset(van, 0, 1.16, 0), ease(t, 2.5, 4.12));
+  // One step past the rear bumper opens a sightline across the boom to the eastern ridge.
+  eye.z += .52 * ease(t, 5.2, 6.54);
+  const vanRoof = offset(van, 0, 1.16, 0), horizon = ease(t, 5.2, 7.4);
+  const camera = t < 5.2 ? pan(eye, offset(barrier, .35, 2.03, -2.60), vanRoof, ease(t, 2.5, 4.12))
+    : pan(eye, vanRoof, offset(barrier, 3.85, 2.58, -2.12), horizon);
   camera.roll = .012 * footfall - .034 * lower;
-  camera.pitch -= .12 * lower;
+  camera.pitch -= .10 * lower * (1 - horizon);
 
-  const dawn = ease(t, 5.2, 7.5);
-  const crest = .68 * ease(t, .24, 2.5) * (1 - dawn);
-  const beacon = .5 + .5 * Math.cos(t * tau * 1.12);
+  const dawn = ease(t, 4.0, 7.35);
   const sweep = ease(t, 2.5, 4.95);
   const ridgeLamp = offset(W.ridge_signal.position, .44, .64 + 1.08 * ease(t, .24, 2.45), -.24);
+  const approach = between(ridgeLamp, offset(W.gate_junction.position, -.46, 1.18, .72), sweep);
   const flicker = ease(t, 4.05, 4.34) * (.5 + .5 * Math.cos((t - 4.05) * tau * 5));
-  return { camera, patrolRed: crest * beacon ** 3, patrolBlue: crest * (1 - beacon) ** 3,
+  return { camera,
     patrolHeadlights: ease(t, 2.5, 3.35) * (1 - .75 * dawn),
-    patrolPosition: between(ridgeLamp, offset(W.gate_junction.position, -.46, 1.18, .72), sweep),
+    patrolPosition: between(approach, offset(barrier, -2.90, 1.30, -5.60), dawn),
     patrolAim: offset(van, mix(-1.4, 1.32, sweep), mix(.56, 1.18, sweep), 0),
     vanHeadlights: .82 * (1 - .78 * flicker) * (1 - ease(t, killLamps - .10, killLamps)),
     vanHeadlightYaw: Math.atan2(barrier[0] - van[0], barrier[2] - van[2]),
@@ -135,7 +146,7 @@ function dawnWitness(t: number) {
   const eye = offset(W.gate_porch.position, .18, 1.6, -.08);
   const camera = pan(eye, offset(W.ridge_signal.position, 0, 1.94, 0), offset(pine, 0, .94, 0), ease(t, 2.4, 4.36));
   const fade = ease(t, 5, 7);
-  camera.pitch += .045 * fade;
+  camera.pitch += .15 * fade;
   let shen: Act5ActorPose | null = null;
   if (t >= 2.4 && t < vanish) {
     // She plants both feet at the edge from 3.25 to 3.85, then takes one more step into the mist.
@@ -147,7 +158,7 @@ function dawnWitness(t: number) {
   const patrolPosition = t < witnessSiren ? null : between(offset(W.ridge_signal.position, .44, 1.18, -.24),
     offset(W.gate_junction.position, -.46, 1.18, .72), .42 * ease(t, witnessSiren, 7));
   return { camera, shen, patrolPosition, rain: .82 - .42 * fade, mist: .56 - .14 * firstLight,
-    exposure: .28 + .24 * firstLight + .46 * fade, bloom: .12 * firstLight + .82 * fade,
+    exposure: .30 + .32 * firstLight + .38 * fade, bloom: .12 * firstLight + .82 * fade,
     blur: .06 * firstLight + .12 * fade };
 }
 
@@ -186,7 +197,7 @@ export function sampleAct5Ending(ending: Act5EndingType, elapsedSec: number): Ac
   const seconds = Number.isFinite(elapsedSec) ? Math.max(0, Math.min(elapsedSec, ACT5_ENDING_DURATIONS[ending])) : 0;
   const fov = ending === 'act5_hushed_disappearance' ? 68 + 8 * ease(seconds, 2, 3.25)
     : 68 - 5 * ease(seconds, 1.4, 4.4);
-  return { ending, seconds, fov, shen: null, driver: null, patrolRed: 0, patrolBlue: 0, patrolHeadlights: 0,
+  return { ending, seconds, fov, shen: null, driver: null, ...samplePatrolBeacons(ending, seconds), patrolHeadlights: 0,
     patrolPosition: null, patrolAim: null, vanHeadlights: 0, vanHeadlightYaw: 0, vanDoor: 0,
     powerDown: 0, tear: 0, cut: 0, wiper: 0,
     ...shots[ending](seconds) };

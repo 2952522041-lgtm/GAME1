@@ -295,6 +295,26 @@ describe('staging in the bunker', () => {
     }
   });
 
+  it('keeps Shen’s charcoal hair matte in the white torch and roughens the concrete below the grille', () => {
+    const hair = new Set<THREE.MeshPhysicalMaterial>();
+    named('Shen Lan behind the grille').traverse(o => {
+      if (o instanceof THREE.Mesh && o.material.name === 'Shen hair') hair.add(o.material);
+    });
+    expect(hair.size).toBe(1);
+    for (const finish of hair) {
+      expect(finish.color.getHex()).toBe(0x111214);
+      const {r,g,b} = finish.color;
+      expect(.2126*r + .7152*g + .0722*b).toBeLessThan(.01);
+      expect(finish.roughness).toBeGreaterThanOrEqual(.9);
+      expect(finish).toMatchObject({metalness:0,specularIntensity:0});
+    }
+    scene.updateMatrixWorld(true);
+    const ray = new THREE.Raycaster(new THREE.Vector3(14.1,1.30,-5.825),new THREE.Vector3(1,0,0));
+    const sill = ray.intersectObject(scene).find(hit => hit.object instanceof THREE.Mesh && hit.object.material.name === 'Damp concrete under inspection grille');
+    expect(sill?.point.x).toBeCloseTo(15.42);
+    expect((sill?.object as THREE.Mesh).material).toMatchObject({roughness:.96,metalness:0});
+  });
+
   it('blocks the exterior at rest, admits real light and moving rain on opening, then reseals', () => {
     const sky=named('Rain at the mountain shaft'),dawn=named('Mountain dawn through EXIT-00') as THREE.DirectionalLight;
     const rain=named('Wind-driven rain') as THREE.LineSegments<THREE.BufferGeometry,THREE.ShaderMaterial>;

@@ -1093,9 +1093,9 @@ export class OverlayManager {
     const item = Object.hasOwn(EXPANSION_ITEMS,target) ? EXPANSION_ITEMS[target as keyof typeof EXPANSION_ITEMS] : null;
     this.inspectBackRevealed = !!doc && (isExpansionInspectId(doc.id) ? state.viewedDocumentBacks.includes(doc.id) : isDocumentBackKnown(state, doc.id));
     const revealBack = () => {
-      if (!doc || this.inspectBackRevealed) return;
+      if (this.inspectBackRevealed || (!doc && target !== 'ITEM-PLAYER-PHONE')) return;
       this.inspectBackRevealed = true;
-      this.lastState = this.cb.onInspectBack(doc.id);
+      if (doc) this.lastState = this.cb.onInspectBack(doc.id);
     };
 
     const backdrop = el('div', 'modal-backdrop');
@@ -1175,6 +1175,7 @@ export class OverlayManager {
     if (!host || !this.inspectTarget) return;
     const wasRedacted = !!host.querySelector('.back-redacted');
     host.innerHTML = '';
+    const redaction = () => el('p', 'back-redacted', '尚未翻看背面。点击「翻转背面」或拖动模型细查。');
 
     if (this.inspectTarget === 'wheel') {
       const sec = el('div', 'doc-section');
@@ -1190,13 +1191,21 @@ export class OverlayManager {
     if (this.inspectTarget in EXPANSION_ITEMS) {
       const item=EXPANSION_ITEMS[this.inspectTarget as keyof typeof EXPANSION_ITEMS];
       const sec=el('div','doc-section');
-      sec.append(el('div','doc-section-label',item.title),el('p','',item.detail));
-      if (this.inspectTarget === 'ITEM-PLAYER-PHONE') {
-        sec.append(el('div', 'doc-section-label', '电池后盖'), el('p', '', '磨花的后盖贴着白胶布，上面写着“许明 / 灰夹克”。'),
-          el('div', 'doc-section-label', '信号与拨号'), el('p', '', '亭里信号断续。带到西北松脊的界桩旁，可以拨通 110。'),
-          el('p', '', '收起物证后，按 [P] 取出手机。'));
-      }
+      const phone = this.inspectTarget === 'ITEM-PLAYER-PHONE';
+      sec.append(el('div','doc-section-label',item.title),el('p','',phone ? '卡和电池都裹在手绢里。装好后，窗沿上勉强有一格。' : item.detail));
       host.append(sec);
+      if (phone) {
+        const back = el('div', 'doc-section');
+        const inscription = el('p', '', '磨花的后盖贴着白胶布，上面写着“许明 / 灰夹克”。');
+        inscription.hidden = !this.inspectBackRevealed;
+        back.append(el('div', 'doc-section-label', inscription.hidden ? '背面细节' : '电池后盖'), inscription);
+        if (inscription.hidden) back.append(redaction());
+        else if (wasRedacted) back.classList.add('back-newly-read');
+        const signal = el('div', 'doc-section');
+        signal.append(el('div', 'doc-section-label', '信号与拨号'), el('p', '', '亭里信号断续。带到西北松脊的界桩旁，可以拨通 110。'),
+          el('p', '', '收起物证后，按 [P] 取出手机。'));
+        host.append(back, signal);
+      }
       return;
     }
     if (this.inspectTarget in DECK_TAPES) {
@@ -1223,16 +1232,14 @@ export class OverlayManager {
     for (const line of doc.frontText) frontSec.append(el('p', '', line));
     host.append(frontSec);
 
-    if (doc.backText.length > 0) {
-      const backSec = el('div', 'doc-section');
-      backSec.append(el('div', 'doc-section-label', '背面细节'));
+    if (doc.backText.length) {
+      const back = el('div', 'doc-section');
+      back.append(el('div', 'doc-section-label', '背面细节'));
       if (this.inspectBackRevealed) {
-        if (wasRedacted) backSec.classList.add('back-newly-read');
-        for (const line of doc.backText) backSec.append(el('p', '', line));
-      } else {
-        backSec.append(el('p', 'back-redacted', '尚未翻看背面。点击「翻转背面」或拖动模型细查。'));
-      }
-      host.append(backSec);
+        if (wasRedacted) back.classList.add('back-newly-read');
+        for (const line of doc.backText) back.append(el('p', '', line));
+      } else back.append(redaction());
+      host.append(back);
     }
 
     const hasUv = Boolean(doc.uvFrontText?.length || doc.uvBackText?.length);
@@ -2064,6 +2071,7 @@ export class OverlayManager {
     if (!scene) return;
     const meta = ENDING_META[ending];
     const screen = el('div', 'ending-screen');
+    if (ending === 'act5_full_reckoning' || ending === 'act5_dawn_witness') screen.classList.add('is-dawn');
     const card = el('div', `ending-card ${meta.tone}`);
 
     const left = el('div', 'ending-story');
@@ -2110,7 +2118,7 @@ export class OverlayManager {
     const replayBtn = el('button', 'btn btn-primary', '重新开始夜班清场');
     replayBtn.type = 'button';
     replayBtn.addEventListener('click', () => this.cb.onStartNew());
-    const actions = el('div', 'title-actions');
+    const actions = el('div', 'ending-actions');
     actions.append(replayBtn, this.archiveButton());
     right.append(top, actions);
 

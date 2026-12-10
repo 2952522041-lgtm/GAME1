@@ -398,6 +398,31 @@ it('keeps the transcript in step with the physical faces, flip button, UV button
   } finally { listeners.abort(); ui['cleanupTransientModal'](); }
 });
 
+it('keeps the phone inscription hidden until its back faces the player', () => {
+  let frame: FrameRequestCallback, now=performance.now();
+  vi.stubGlobal('requestAnimationFrame',(callback: FrameRequestCallback)=>{frame=callback; return 1;});
+  vi.stubGlobal('cancelAnimationFrame',()=>{});
+  const state=createInitialGameState(), modal=new ViewNode(), ui:OverlayManager=Object.create(OverlayManager.prototype);
+  Object.assign(ui,{modalLayer:modal,inspectTarget:'ITEM-PLAYER-PHONE',inspectUvOn:false,lastState:state,cb:{onInspectUvToggle() {}}});
+  ui['renderInspectModal'](state);
+  try {
+    const transcript=modal.querySelector('.js-inspect-transcript');
+    const visibleCopy=()=>transcript.querySelectorAll('p').filter(p=>!p.hidden).map(p=>p.text).join('');
+    expect(transcript.querySelectorAll('.doc-section')).toHaveLength(3);
+    expect(transcript.text).not.toContain('电池后盖');
+    expect(visibleCopy()).toContain('尚未翻看背面');
+    expect(visibleCopy()).not.toContain('许明 / 灰夹克');
+    expect(visibleCopy()).toContain('[P]');
+    modal.querySelectorAll('button').find(b=>b.text==='翻转背面')!.click();
+    expect(visibleCopy()).not.toContain('许明 / 灰夹克');
+    for(let i=0;i<60;i++) frame!(now+=1000/60);
+    expect(ui['inspectViewer']!.visibleSide).toBe('back');
+    expect(transcript.text).toContain('电池后盖');
+    expect(visibleCopy()).toContain('许明 / 灰夹克');
+    expect(visibleCopy()).not.toContain('尚未翻看背面');
+  } finally { ui['cleanupTransientModal'](); }
+});
+
 it('rakes, fades the UV exposure on the visible face, pinches within the frustum and releases the studio',()=>{
   const canvas=new TestCanvas(), reveal=vi.fn();
   let frame:FrameRequestCallback | undefined, clock=performance.now();
@@ -412,6 +437,10 @@ it('rakes, fades the UV exposure on the visible face, pinches within the frustum
   event(canvas,'pointermove',{pointerId:1,clientX:540,clientY:60}); advance(24);
   expect(initial.distanceTo(key.position)).toBeGreaterThan(.01);
   viewer.setUvMode(true); advance(50);
+  const wash=viewer['backdrop'].material, rim=viewer['rim'];
+  expect(wash.emissiveIntensity).toBeGreaterThan(.98);
+  expect(wash.emissive.b).toBeGreaterThan(wash.emissive.r);
+  expect(rim.intensity).toBeGreaterThan(1); expect(rim.color.b).toBeGreaterThan(rim.color.r);
   expect(reveal).not.toHaveBeenCalled();
   viewer.flipToBack(); advance(90);
   expect(reveal.mock.calls).toEqual([['back']]);
@@ -421,6 +450,7 @@ it('rakes, fades the UV exposure on the visible face, pinches within the frustum
   expect(hat.ink.back!.emissiveIntensity).toBeLessThan(on);
   expect(hat.ink.back!.emissiveIntensity).toBeGreaterThan(.1);
   advance(80); expect(hat.ink.back!.emissiveIntensity).toBeLessThan(.001);
+  expect(wash.emissiveIntensity).toBeLessThan(.001);
   const before=viewer.camera.position.z;
   for (const [id,x] of [[1,260],[2,330]]) event(canvas,'pointerdown',{button:0,pointerId:id,clientX:x,clientY:240});
   event(canvas,'pointermove',{pointerId:2,clientX:820,clientY:240}); advance(80);

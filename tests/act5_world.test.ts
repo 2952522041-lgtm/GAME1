@@ -267,7 +267,11 @@ describe('standalone Act 5 exterior', () => {
     expect(pools.length).toBeGreaterThan(4);
     for (const pool of pools) {
       expect(pool.material).toBeInstanceOf(THREE.MeshPhysicalMaterial);
-      expect(pool.material).toMatchObject({roughness:.08,clearcoat:.95,transparent:true,depthWrite:false});
+      expect(pool.material).toMatchObject({transparent:true,depthWrite:false});
+      expect(pool.material.roughness).toBeGreaterThanOrEqual(.16);
+      expect(pool.material.roughness).toBeLessThanOrEqual(.22);
+      expect(pool.material.clearcoat).toBeGreaterThan(0);
+      expect(pool.material.opacity).toBeLessThan(.65);
       expect(pool.material.envMap?.mapping).toBe(THREE.EquirectangularReflectionMapping);
     }
     const mask = pools[0].material.alphaMap as THREE.CanvasTexture;
@@ -278,8 +282,21 @@ describe('standalone Act 5 exterior', () => {
     expect(green(size/2,size/2)).toBe(255);
     for (let i=0; i<size; i++) expect(green(i,0)+green(0,i)+green(i,size-1)+green(size-1,i)).toBe(0);
     const row = Array.from({length:size},(_,x)=>green(x,size/2));
-    expect(new Set(row).size).toBeGreaterThan(12);
+    expect(row.filter(value=>value>0 && value<255).length).toBeGreaterThan(size*.44);
     expect(row).not.toEqual([...row].reverse());
+    const gravel=(node('Rain-soaked courtyard') as THREE.Mesh<THREE.BufferGeometry,THREE.MeshPhysicalMaterial>).material;
+    const aggregate=(gravel.roughnessMap as THREE.DataTexture).image, packed=aggregate.data!;
+    let lowest=255;
+    for (let i=1;i<packed.length;i+=4) lowest=Math.min(lowest,packed[i]);
+    expect(gravel.roughness*lowest/255).toBeGreaterThanOrEqual(.86);
+    expect(gravel.clearcoat).toBe(0); expect(gravel.specularIntensity).toBeLessThan(.2);
+    // At the centre of the headlit rut the substrate must still carry fine gravel relief.
+    const yard=EXPANSION_ROOM_BOUNDS['SUR-08'], rut=pools.find(p=>p.position.x===30.85)!;
+    const ix=Math.floor((rut.position.x-yard.minX)/(yard.maxX-yard.minX)*aggregate.width);
+    const iz=Math.floor((rut.position.z-yard.minZ)/(yard.maxZ-yard.minZ)*aggregate.height);
+    const heights: number[]=[];
+    for (let z=iz-3;z<=iz+3;z++) for (let x=ix-3;x<=ix+3;x++) heights.push(packed[4*(z*aggregate.width+x)]);
+    expect(Math.max(...heights)-Math.min(...heights)).toBeGreaterThan(50);
   });
 
   it('frames the waiting silhouette and keeps the awning above the entrance camera', () => {
@@ -287,6 +304,9 @@ describe('standalone Act 5 exterior', () => {
     world.update(state,[22.96,floor,0],.2,1);
     const actor=node('act5_shen_rain'), rim=node('Shen cold dawn rim') as THREE.SpotLight;
     expect(actor.visible).toBe(true); expect(rim.parent).toBe(actor); expect(rim.intensity).toBeGreaterThan(3);
+    expect(rim.intensity).toBeLessThan(4);
+    expect(node('Soaked coat and shoulders').rotation.y).toBeLessThan(-.1);
+    expect(actor.getObjectsByProperty('name','Bent raincoat elbow').some(elbow=>elbow.rotation.x < -.8)).toBe(true);
     expect(rim.color.b).toBeGreaterThan(rim.color.r);
     for (const name of ['Rain face','Bare foot']) {
       const projected = node(name).getWorldPosition(new THREE.Vector3()).project(camera);
@@ -325,6 +345,19 @@ describe('standalone Act 5 exterior', () => {
     expect(tube.intensity).toBeGreaterThan(0); expect(tube.intensity).toBeLessThan(.12*on);
     expect(fill.intensity).toBeLessThan(1); expect(tube.color.r).toBeGreaterThan(tube.color.b);
     tick(state, 2, 1); expect(light('Sodium porch light').visible).toBe(true);
+  });
+
+  it('suspends both ends of the guardhouse ballast from the ridge', () => {
+    const ballast=new THREE.Box3().setFromObject(node('Fluorescent ballast'),true);
+    const ridge=new THREE.Box3().setFromObject(node('Rolled ridge cap'),true);
+    const rods=world.root.getObjectsByProperty('name','Ballast hanger rod');
+    expect(rods).toHaveLength(2);
+    for (const rod of rods) {
+      const bounds=new THREE.Box3().setFromObject(rod,true);
+      expect(bounds.intersectsBox(ballast) && bounds.intersectsBox(ridge)).toBe(true);
+      expect(rod.position.z).toBeCloseTo(node('Rolled ridge cap').position.z);
+    }
+    expect(Math.abs(rods[1].position.x-rods[0].position.x)).toBeGreaterThan(1);
   });
 
   it('keeps the full door and its pull outside a 35 cm hinge-side stance in both directions', () => {
@@ -463,6 +496,29 @@ describe('standalone Act 5 exterior', () => {
     if (ending === 'act5_hushed_disappearance') expect(Math.abs(closedZ - door.position.z)).toBeGreaterThan(1);
     finiteTransforms(world.root); tick(outside()); expect(lights.visible).toBe(false);
     expect(ids()).toContain('act5_barrier'); expect(driver.visible).toBe(true);
+  });
+
+  it.each(['act5_full_reckoning','act5_dawn_witness'] as const)('opens the horizon and brings patrol light across the wet scenery in %s', ending => {
+    const sky=node('Cold overcast sky') as THREE.Mesh<THREE.BufferGeometry,THREE.ShaderMaterial>;
+    const ridge=node('Far mountain ridgeline') as THREE.Mesh<THREE.BufferGeometry,THREE.MeshBasicMaterial>;
+    const fill=node('Mountain skylight') as THREE.HemisphereLight;
+    const beam=node('Ridge red beacon') as THREE.SpotLight;
+    const night=ridge.material.color.clone(), initialFill=fill.intensity;
+    const end=ACT5_ENDING_DURATIONS[ending];
+    world.applyEndingFrame(sampleAct5Ending(ending,5.35),.016,5.35);
+    const rising=sky.material.uniforms.dawn.value, aim=beam.target.position.clone();
+    expect(rising).toBeGreaterThan(0); expect(rising).toBeLessThan(1);
+    world.applyEndingFrame(sampleAct5Ending(ending,end),.016,end);
+    expect(sky.material.uniforms.dawn.value).toBeCloseTo(1);
+    expect(fill.intensity).toBeGreaterThan(initialFill*3);
+    expect(ridge.material.color.b).toBeGreaterThan(night.b*5);
+    expect(beam.target.position.distanceTo(aim)).toBeGreaterThan(.25);
+    const subject=ending==='act5_full_reckoning' ? W.road_barrier.position : W.pine_shadow.position;
+    expect(beam.target.position.distanceTo(new THREE.Vector3(...subject))).toBeLessThan(3.5);
+    expect(beam.getWorldPosition(new THREE.Vector3()).distanceTo(beam.target.position)).toBeLessThan(beam.distance);
+    tick(outside());
+    expect(ridge.material.color).toEqual(night);
+    expect(fill.intensity).toBe(initialFill);
   });
 
   it('keeps the patrol lights moving behind the dossier and stops when the screen closes', () => {

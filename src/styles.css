@@ -1569,6 +1569,9 @@ canvas.webgl-stage {
   background: radial-gradient(ellipse at 48% 40%, transparent 34%, rgba(2, 5, 8, .33) 100%), rgba(5, 8, 12, 0.56);
   overflow-y: auto;
 }
+.ending-screen.is-dawn {
+  background: radial-gradient(ellipse at 55% 36%, transparent 42%, rgb(10 18 26 / 25%)), rgb(12 19 26 / 12%);
+}
 .ending-card {
   width: min(920px, 94vw);
   display: grid;
@@ -1620,6 +1623,8 @@ canvas.webgl-stage {
 }
 .ending-stats dt { color: var(--ink-dim); }
 .ending-stats dd { margin: 0; font-family: var(--font-mono); color: var(--ink-bone); }
+.ending-actions { display: grid; gap: 10px; }
+.ending-actions .btn { width: 100%; padding: 12px 16px; font-size: 14px; letter-spacing: .12em; }
 
 /* ---------- Pause / Settings ---------- */
 .setting-row {
@@ -1765,9 +1770,7 @@ canvas.webgl-stage {
 .exp-slot small { font-size: 11px; }
 .exp-slot.is-third { background: #4c5140; color: #f0dfac; box-shadow: inset 0 -2px #b9a06a; }
 .exp-slot.is-open { color: #d9e8bc; box-shadow: inset 0 -2px #afbc8f; }
-.exp-lock-icon { position: relative; margin-top: 4px; width: 10px; height: 8px; border-radius: 1px; background: currentColor; }
-.exp-lock-icon::before { content: ''; position: absolute; left: 1px; top: -6px; width: 8px; height: 7px; border: 2px solid; border-bottom: 0; border-radius: 4px 4px 0 0; }
-.is-open .exp-lock-icon::before { transform: translate(4px, -2px) rotate(16deg); }
+.exp-lock-icon { display: block; width: 16px; height: 16px; flex: none; }
 .exp-shift-card {
   margin-bottom: 12px; padding: 9px 13px 10px 17px; color: #3d3b2f; border: 1px solid #393d32;
   background: radial-gradient(circle at 7px 7px, #534f3f 0 1.5px, transparent 2px),
@@ -1789,7 +1792,8 @@ canvas.webgl-stage {
   font: 700 24px/1 var(--font-mono); text-shadow: 0 1px #171a14;
 }
 .exp-wheels span::before, .exp-wheels span::after { position: absolute; font-size: 11px; color: #9a9e87; transform: scaleY(.70); }
-.exp-wheels span::before { content: attr(data-next); top: -2px; } .exp-wheels span::after { content: attr(data-prev); bottom: -2px; }
+.exp-wheels span::before { content: attr(data-prev); top: -2px; } .exp-wheels span::after { content: attr(data-next); bottom: -2px; }
+.exp-wheels span[data-prev=""] { color: #adb09e; font-size: 18px; font-weight: 400; text-shadow: none; }
 .exp-cab-pad { display: grid; grid-template-columns: repeat(3, 1fr); gap: 5px; }
 .exp-cab-pad button { border-radius: 2px; font-variant-numeric: tabular-nums; }
 .exp-cabinet .exp-unlock:disabled { color: #d5c9a5; background: #565849; border-color: #8b8d77 #373c31 #32372c #717560; }

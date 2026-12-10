@@ -26,7 +26,7 @@ const galleryCss = `
 .sub07-archive .ag-folder {
   width: min(100%, 50rem); max-height: 92vh; max-height: 92dvh; min-height: 0;
   display: flex; flex-direction: column; overflow: auto; background: var(--folder);
-  border: 1px solid #68685d; border-left: 7px ridge #494c46; box-shadow: 0 16px 52px #0009;
+  border: 1px solid #484d48; box-shadow: 0 16px 52px #0009;
 }
 .sub07-archive .ag-head, .sub07-archive .ag-register, .sub07-archive .ag-tabs, .sub07-archive .ag-foot {
   flex: none; padding-inline: clamp(12px, 3vw, 30px);
@@ -34,7 +34,10 @@ const galleryCss = `
 .sub07-archive .ag-head, .sub07-archive .ag-foot, .sub07-archive .ag-actions {
   display: flex; align-items: center; justify-content: space-between; gap: 10px;
 }
-.sub07-archive .ag-head { padding-block: 18px 12px; }
+.sub07-archive .ag-head {
+  padding-block: 18px 12px;
+  background: linear-gradient(#93805d, #93805d) clamp(12px, 3vw, 30px) top / 4rem 2px no-repeat;
+}
 .sub07-archive .ag-label {
   display: flex; align-items: center; gap: 12px; padding: 5px 12px; background: var(--paper);
   border: 3px double #665e4c; color: var(--ink);
@@ -45,7 +48,8 @@ const galleryCss = `
   cursor: pointer; font: inherit; color: var(--bone); background: transparent; border: 1px solid #686b61;
   border-radius: 1px; min-height: 36px; padding: 5px 10px;
 }
-.sub07-archive button:hover { border-color: var(--paper); }
+.sub07-archive button:enabled:hover { border-color: var(--paper); }
+.sub07-archive button:disabled { color: #858a81; border-color: #444944; cursor: default; }
 .sub07-archive :focus-visible { outline: 2px solid var(--amber); outline-offset: -3px; }
 .sub07-archive kbd { margin-left: 7px; font: 11px var(--mono); color: var(--dim); }
 .sub07-archive .ag-register {
@@ -69,7 +73,8 @@ const galleryCss = `
 .sub07-archive .ag-tab[aria-selected="true"] { background: var(--paper); border-color: var(--paper); color: var(--ink); }
 .sub07-archive .ag-pages {
   min-height: 4rem; overflow: auto; overscroll-behavior: contain; scrollbar-gutter: stable;
-  padding: 12px clamp(10px, 2.8vw, 26px); background: #181d1f;
+  padding: 12px clamp(10px, 2.8vw, 26px) 34px; background: #181d1f;
+  mask-image: linear-gradient(to bottom, black calc(100% - 34px), transparent calc(100% - 15px));
 }
 .sub07-archive ol { list-style: none; padding: 0; margin: 0; }
 .sub07-archive .ag-card {
@@ -263,6 +268,7 @@ export function renderArchiveGalleryPanel(container: HTMLElement, props: Archive
     meter.value = progress.completionPercent;
     percent.textContent = progress.completionPercent + '%';
     endings.textContent = '结局卷宗 (' + progress.unlockedEndings + ' / ' + progress.totalEndings + ')';
+    clearKey.disabled = archive.totalRuns === 0 && archive.unlockedEndings.length === 0;
     const active = tab === 'endings' ? endings : timeline;
     for (const key of [endings, timeline]) {
       key.setAttribute('aria-selected', String(key === active));
@@ -278,6 +284,7 @@ export function renderArchiveGalleryPanel(container: HTMLElement, props: Archive
   notice.setAttribute('role', 'status');
   const actions = el('div', 'ag-actions');
   const clearKey = button('清空档案记录', '', () => {
+    if (clearKey.disabled) return;
     resetPrompt(true, '清空后，历次夜班记录无法恢复。');
     cancelKey.focus?.();
   });
@@ -295,7 +302,7 @@ export function renderArchiveGalleryPanel(container: HTMLElement, props: Archive
       draw();
     }
     resetPrompt(false, cleared ? '历次夜班记录已清空。' : '未能清空，原记录已保留。');
-    clearKey.focus?.();
+    (cleared ? pages : clearKey).focus?.();
   });
   function resetPrompt(armed: boolean, message = '') {
     confirming = armed;
@@ -326,7 +333,7 @@ export function renderArchiveGalleryPanel(container: HTMLElement, props: Archive
       close();
     } else if (event.key === 'Tab') {
       event.stopPropagation();
-      const last = props.onClear ? (confirming ? confirmKey : clearKey) : pages;
+      const last = props.onClear && !clearKey.disabled ? (confirming ? confirmKey : clearKey) : pages;
       if (event.shiftKey && (doc.activeElement === closeKey || doc.activeElement === folder)) {
         event.preventDefault();
         last.focus?.();

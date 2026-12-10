@@ -4,6 +4,7 @@ import { FloorFpsController, GameApp } from '../src/game/GameApp';
 import { SoundEngine } from '../src/audio/soundEngine';
 import { EXPANSION_DOCUMENTS, EXPANSION_ROOM_BOUNDS, EXPANSION_TAPES, EXPANSION_WAYPOINTS as W } from '../src/data/expansionData';
 import { LOFT_CLIMB_SECONDS } from '../src/graphics/act5Choreography';
+import { LOFT_STEP_OFF } from '../src/graphics/loftWorldBuilder';
 import { InspectViewer, type ExpansionInspectId } from '../src/graphics/inspectViewer';
 import { buildBunkerWorld, type BunkerWorld } from '../src/graphics/worldBuilder';
 import { createInitialLoftState, getLoftDialogueContext, type LoftState } from '../src/systems/loftEngine';
@@ -79,6 +80,31 @@ beforeEach(()=>{
 afterAll(()=>{player?.dispose();world?.dispose();vi.unstubAllGlobals();});
 
 describe('north loft geometry and interaction',()=>{
+  it('keeps the stool clear of every bench leg and exposes the lit bulb from the landing', () => {
+    const room=scene.getObjectByName('LOFT-08 · 北阁监控夹层')!;
+    room.updateWorldMatrix(true,true);
+    const bounds=(part: THREE.Object3D)=>new THREE.Box3().setFromObject(part,true);
+    const stool=bounds(room.getObjectByName('Folding canvas stool')!);
+    const legs=room.getObjectsByProperty('name','Bolted bench leg');
+    expect(legs.length).toBeGreaterThanOrEqual(4);
+    for (const leg of legs) expect(stool.intersectsBox(bounds(leg))).toBe(false);
+    const bulb=room.getObjectByName('Amber bulb') as THREE.Mesh<THREE.BufferGeometry,THREE.MeshStandardMaterial>;
+    const filament=room.getObjectByName('Tungsten filament') as typeof bulb;
+    for (const part of [bulb,filament]) {
+      expect(part.material.emissive.getHex()).toBe(0xffcf88);
+      expect(part.material.emissiveIntensity).toBeGreaterThan(0);
+    }
+    const [,y,z]=W.loft_landing.position;
+    const eye=new THREE.Vector3(LOFT_STEP_OFF,y+1.57,z);
+    const toward=bounds(filament).getCenter(new THREE.Vector3()).sub(eye);
+    const ray=new THREE.Raycaster(eye,toward.clone().normalize(),0,toward.length());
+    expect(ray.intersectObjects([room.getObjectByName('Pressed enamel shade')!,room.getObjectByName('Warm reflector lining')!])).toHaveLength(0);
+    const hook=bounds(room.getObjectByName('Key hook on dispatch shelf')!);
+    expect(hook.intersectsBox(bounds(room.getObjectByName('Dispatch key rest')!))).toBe(true);
+    expect(hook.intersectsBox(bounds(room.getObjectByName('Twisted retaining wire')!))).toBe(true);
+    expect(bounds(room.getObjectByName('Dispatch slip spring clip')!).intersectsBox(bounds(room.getObjectByName('Dispatch pinboard')!))).toBe(true);
+  });
+
   it('opens the same square through the shaft and deck, with four solid floor edges and bounded lamp ranges',()=>{
     const [x,y,z]=W.loft_landing.position;
     const loft={...createInitialLoftState(),playerInLoft:true};

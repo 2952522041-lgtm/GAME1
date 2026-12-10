@@ -6,7 +6,7 @@ import {
 } from '../data/expansionData';
 import { getAct5Cover, getVanPatrolPose, type Act5State } from '../systems/act5Engine';
 import type { InteractableDef } from '../types';
-import { ACT5_ENDING_DURATIONS, type Act5EndingFrame } from './act5Choreography';
+import { ACT5_ENDING_DURATIONS, samplePatrolBeacons, type Act5EndingFrame } from './act5Choreography';
 import { EXIT_STAIRS } from './endingChoreography';
 import { buildGuardhouseCabinet, buildMountainPine, buildPickupVan, buildSurfaceDriver, buildYardBreakerBox } from './expansionAssets';
 import { buildFeaturePhoneProp, buildGuStubLedgerProp, ExpansionGroup, expansionGeometry } from './expansionProps';
@@ -66,15 +66,20 @@ function rutDistance(x: number, z: number) {
   const center = W.driver_van.position[0] - .215 * (z - W.driver_van.position[2]) - .11 * Math.max(0, 4.7 - z) ** 2;
   return Math.abs(Math.abs(x - center) - .745);
 }
-function mudAt(x: number, z: number) {
-  if (z > -4.6 && rutDistance(x, z) < .18) return true;
-  if (Math.abs(z + 2.7) < .43 && Math.abs(x - 26.8) < 1.6) return true;
-  return pools.some(p => ((x - p.x) / (p.rx + .28)) ** 2 + ((z - p.z) / (p.rz + .21)) ** 2 < 1);
+function siltRadiusSquared(x: number, z: number) {
+  const rut = Math.max(rutDistance(x,z)/.18, 1 + (-4.6-z)/.32);
+  const churn = Math.max(Math.abs(z+2.7)/.43, Math.abs(x-26.8)/1.6);
+  let nearest = Math.min(rut*rut, churn*churn);
+  for (const p of pools) {
+    const dx=(x-p.x)/(p.rx+.28), dz=(z-p.z)/(p.rz+.21);
+    nearest = Math.min(nearest, dx*dx + dz*dz);
+  }
+  return nearest;
 }
 function getOutdoorSurface(x: number, z: number): ReturnType<Act5World['getOutdoorSurface']> {
   if (inGate(x, z)) return 'tin';
   if (x < yard.minX || (x <= landingEnd && Math.abs(z) <= stairSide) || Math.abs(z) >= 9.62) return 'concrete';
-  return mudAt(x, z) ? 'mud' : 'gravel';
+  return siltRadiusSquared(x,z) < 1 ? 'mud' : 'gravel';
 }
 function isInOutdoorCover(x: number, z: number, crouching: boolean) {
   if (inGate(x, z)) return z < doorSouth || x > windowX;
@@ -109,7 +114,7 @@ function puddleShore() {
     const u = (x + .5) * 2 / size - 1, v = (y + .5) * 2 / size - 1, a = Math.atan2(v, u);
     const shore = .83 + .056 * Math.sin(3*a) + .037 * Math.cos(5*a + .7) + .032 * Math.sin(9*a);
     const silt = .017 * Math.sin(31*u + 7*v) * Math.cos(27*v - 4*u);
-    const wet = 255 * (1 - smoothstep(Math.hypot(u, v) + silt, shore - .26, shore + .065));
+    const wet = 255 * (1 - smoothstep(Math.hypot(u, v) + silt, shore - .48, shore + .065));
     // Three samples the green channel of alphaMap, including on a canvas texture.
     pixels.set([wet, wet, wet, 255], i);
   }
@@ -155,17 +160,18 @@ function buildYardFloor(root: THREE.Group) {
   const color = new Uint8Array(w * h * 4), relief = new Uint8Array(color.length);
   for (let iz = 0, i = 0; iz < h; iz++) for (let ix = 0; ix < w; ix++, i += 4) {
     const x = lerp(yard.minX, yard.maxX, (ix + .5) / w), z = lerp(yard.minZ, yard.maxZ, (iz + .5) / h);
-    const silt = mudAt(x, z), grain = random(), stone = silt ? grain * 9 : grain ** 3 * 49;
+    const silt = 1 - smoothstep(siltRadiusSquared(x,z), .24, 1.85), grain = random();
+    const stone = lerp(46,29,silt) * grain**3 + 5*silt*grain;
     const mottling = 4 * Math.sin(x * 1.7 + .8 * Math.sin(z * 2.4)) + 3 * Math.sin(z * 3.1 + x);
-    const tread = z > -4.6 && rutDistance(x, z) < .145 ? 7 * Math.cos(z * 35 + x * 16) : 0;
-    const v = (silt ? 46 : 55) + stone + mottling + tread;
-    color.set([v + (silt ? 9 : 2), v + 1, v - (silt ? 6 : 2), 255], i);
-    relief.set([58 + stone * 3 + tread, (silt ? 61 : 116) + grain * 69, 0, 255], i);
+    const tread = 7 * smoothstep(z,-4.83,-4.37) * (1-smoothstep(rutDistance(x,z),.10,.19)) * Math.cos(z*35+x*16);
+    const v = 55 - 2*silt + stone + mottling + tread;
+    color.set([v + 2 + 5*silt, v + 1, v - 2 - 3*silt, 255], i);
+    relief.set([58 + stone * 3 + tread, 238 - 12*silt + grain * 15, 0, 255], i);
   }
   const packed = dataMap('Yard aggregate height and wet roughness', relief, w, h);
   const aggregate = new THREE.MeshPhysicalMaterial({
     map: dataMap('Washed shale, tyre grooves and silt', color, w, h, true), roughnessMap: packed, bumpMap: packed,
-    bumpScale: .035, roughness: .93, clearcoat: .34, clearcoatRoughness: .32, clearcoatRoughnessMap: packed,
+    bumpScale: .023, roughness: .98, specularIntensity: .12,
   });
   const vertices: number[] = [], uvs: number[] = [];
   function patch(x0: number, x1: number, z0: number, z1: number) {
@@ -181,7 +187,7 @@ function buildYardFloor(root: THREE.Group) {
   ground.setAttribute('uv', new THREE.Float32BufferAttribute(uvs, 2)); ground.computeVertexNormals();
   mesh(root, 'Rain-soaked courtyard', ground, aggregate).castShadow = false;
   const shale = new THREE.InstancedMesh(new THREE.IcosahedronGeometry(1, 0),
-    new THREE.MeshStandardMaterial({ color: 0x555b58, roughness: .59 }), 680);
+    new THREE.MeshStandardMaterial({ color: 0x555b58, roughness: .91 }), 680);
   shale.name = 'Loose wet shale'; shale.receiveShadow = true;
   const pebble = new THREE.Object3D(), tint = new THREE.Color();
   for (let i = 0; i < shale.count; i++) {
@@ -193,15 +199,18 @@ function buildYardFloor(root: THREE.Group) {
   }
   root.add(shale);
 
-  const water = new THREE.MeshPhysicalMaterial({ color: 0x252c2c, metalness: .10, ior: 1.33,
-    roughness: .08, clearcoat: .95, clearcoatRoughness: .065, alphaMap: puddleShore(),
-    transparent: true, opacity: .84, depthWrite: false });
+  const water = new THREE.MeshPhysicalMaterial({ color: 0x61635a, ior: 1.33,
+    roughness: .20, clearcoat: .42, clearcoatRoughness: .24, alphaMap: puddleShore(),
+    transparent: true, opacity: .54, depthWrite: false });
   const clock = { value: 0 }, rainfall = { value: 1 };
   water.onBeforeCompile = shader => {
     shader.uniforms.poolClock = clock; shader.uniforms.rainfall = rainfall;
     shader.vertexShader = 'varying vec2 poolXZ;\n' + shader.vertexShader.replace('#include <begin_vertex>',
       '#include <begin_vertex>\n poolXZ=(modelMatrix*vec4(position,1.)).xz;');
-    shader.fragmentShader = 'varying vec2 poolXZ; uniform float poolClock,rainfall;\n' + shader.fragmentShader.replace('#include <normal_fragment_maps>', `
+    shader.fragmentShader = 'varying vec2 poolXZ; uniform float poolClock,rainfall;\n' + shader.fragmentShader
+      .replace('#include <roughnessmap_fragment>', `#include <roughnessmap_fragment>
+        roughnessFactor = mix(.56, roughnessFactor, diffuseColor.a / opacity);`)
+      .replace('#include <normal_fragment_maps>', `
       #include <normal_fragment_maps>
       vec2 grid=poolXZ*5.8, cell=floor(grid);
       vec2 seed=fract(sin(vec2(dot(cell,vec2(17.1,91.4)),dot(cell,vec2(61.7,27.3))))*3751.5);
@@ -638,10 +647,13 @@ color: 0x8da8a7, roughness: .22, metalness: .15, clearcoat: .92,
   porch.name = 'Sodium porch light'; porch.position.y = -.13; fixture.add(porch);
   const cold = new THREE.Color(0xe1efff), battery = new THREE.Color(0xe9aa7c);
   const phosphor = new THREE.MeshStandardMaterial({ color: 0xc4cfca, emissive: cold });
-  box(shack, 'Fluorescent ballast', 1.20, .079, .17, stock.iron, 38.47, eave - .11, -1.38);
-  rod(shack, 'Fluorescent tube', [37.92, eave - .174, -1.38], [39.02, eave - .174, -1.38], .022, .022, phosphor, 14);
+  box(shack, 'Fluorescent ballast', 1.20, .079, .17, stock.iron, 38.47, eave - .11, mid);
+  for (const x of [37.96,38.98]) {
+    rod(shack, 'Ballast hanger rod', [x,eave-.078,mid], [x,ridge-.05,mid], .013, .013, stock.iron);
+  }
+  rod(shack, 'Fluorescent tube', [37.92, eave - .174, mid], [39.02, eave - .174, mid], .022, .022, phosphor, 14);
   const tube = new THREE.SpotLight(cold, 49, 6.2, 1.19, .50, 2);
-  tube.name = 'Duty room fluorescent'; tube.position.set(38.47, eave - .24, -1.38);
+  tube.name = 'Duty room fluorescent'; tube.position.set(38.47, eave - .24, mid);
   tube.target.position.set(38.94, deck + .12, -1.53); shack.add(tube, tube.target);
   tube.castShadow = true; tube.shadow.mapSize.set(512, 512); tube.shadow.normalBias = .011;
   tube.shadow.camera.near = .12; tube.shadow.autoUpdate = false; tube.shadow.needsUpdate = true;
@@ -759,10 +771,12 @@ function opacityControl(root: THREE.Object3D) {
 
 function buildRainFigure(root: THREE.Group) {
   const actor = group(root, 'Shen Lan in the rain', ...meeting);
-  const coat = createExpansionFinish('cloth', 0x55646a, .83), cuffs = createExpansionFinish('cloth', 0x58626a, .55);
+  const coat = createExpansionFinish('cloth', 0x404e52, .44), cuffs = createExpansionFinish('cloth', 0x465153, .35);
+  coat.specularIntensity = cuffs.specularIntensity = .36;
   const pants = createExpansionFinish('cloth', 0x454744, .60);
-  const skin = new THREE.MeshPhysicalMaterial({ color: 0xa48d7c, roughness: .66, clearcoat: .22, clearcoatRoughness: .31 });
-  const hair = new THREE.MeshPhysicalMaterial({ color: 0x242723, roughness: .48, clearcoat: .31, clearcoatRoughness: .24 });
+  const skin = new THREE.MeshPhysicalMaterial({ color: 0x806b5e, roughness: .84, specularIntensity: .20, clearcoat: .05, clearcoatRoughness: .55 });
+  const muddySkin = new THREE.MeshPhysicalMaterial({ color: 0x504a40, roughness: .91, specularIntensity: .12 });
+  const hair = new THREE.MeshPhysicalMaterial({ color: 0x151719, roughness: .74, clearcoat: .12, clearcoatRoughness: .43 });
   const lips = new THREE.MeshStandardMaterial({ color: 0x66504b, roughness: .72 });
   const torso = group(actor, 'Soaked coat and shoulders');
   const profile = [[.49, .234, .157], [.515, .238, .159], [.71, .210, .145], [.94, .186, .126], [1.08, .157, .126],
@@ -839,28 +853,42 @@ function buildRainFigure(root: THREE.Group) {
   }
   const hips: THREE.Group[] = [], arms: THREE.Group[] = [];
   for (const s of [-1, 1]) {
-    const hip = group(actor, 'Walking leg', s * .081, .782, s * .021); hips.push(hip);
+    const hip = group(actor, 'Walking leg', s * .081, .782, s * .053); hips.push(hip);
     rod(hip, 'Trouser leg', [0, 0, 0], [s * .005, -.568, .009], .074, .048, pants, 16);
-    rod(hip, 'Bare wet ankle', [s * .005, -.554, .008], [s * .009, -.733, .014], .038, .028, skin, 16);
-    oval(hip, 'Bare foot', .038, .037, .093, skin, s * .009, -.745, .046);
-    const arm = group(torso, 'Coat sleeve', s * .163, 1.321, -.006); arms.push(arm);
-    rod(arm, 'Sleeve shoulder', [0, .014, 0], [s * .067, -.235, .011], .074, .053, coat, 16);
-    rod(arm, 'Soaked cuff', [s * .066, -.225, .012], [s * .065, -.447, .062], .055, .039, cuffs, 16);
-    oval(arm, 'Relaxed fingers', .027, .060, .021, skin, s * .067, -.481, .062);
-    oval(arm, 'Bent thumb', .013, .029, .013, skin, s * .045, -.477, .081).rotation.z = s * .24;
+    rod(hip, 'Bare wet ankle', [s * .005, -.554, .008], [s * .009, -.733, .014], .038, .028, muddySkin, 16);
+    oval(hip, 'Bare foot', .038, .037, .093, muddySkin, s * .009, -.745, .046).rotation.y = s * .13;
+    const arm = group(torso, 'Coat sleeve', s * .162, 1.321, .002); arms.push(arm);
+    // The sleeve head rolls from the collar over the deltoid, then hangs off the upper arm.
+    const rings = [[-.24,.052],[-.15,.057],[-.068,.066],[-.022,.073],[.009,.070],[.032,.057],[.047,.033],[.051,0]];
+    const upper = new THREE.LatheGeometry(rings.map(([y,r]) => new THREE.Vector2(r,y)), 24);
+    const p = upper.attributes.position;
+    for (let i = 0; i < p.count; i++) {
+      const y = p.getY(i), drop = smoothstep(y, -.24, .052);
+      p.setXYZ(i, p.getX(i) + s * lerp(.062,-.026,drop), y, .93*p.getZ(i) + .025*(1-drop));
+    }
+    upper.computeVertexNormals();
+    mesh(arm, 'Sleeve shoulder', upper, coat);
+    const elbow = group(arm, 'Bent raincoat elbow', s * .062, -.238, .025);
+    elbow.rotation.set(s > 0 ? -1.0 : -.29, 0, s > 0 ? -.67 : .13);
+    oval(elbow, 'Gathered elbow', .052, .053, .050, coat, 0, 0, 0);
+    rod(elbow, 'Soaked cuff', [0,0,0], [0,-.214,0], .052, .037, coat, 20);
+    rod(elbow, 'Turned cuff hem', [0,-.197,0], [0,-.218,0], .039, .039, cuffs, 20);
+    oval(elbow, 'Relaxed fingers', .024, .051, .018, skin, 0, -.247, .006);
+    oval(elbow, 'Bent thumb', .011, .025, .011, skin, -s*.017, -.240, .020).rotation.z = s * .24;
   }
-  const rim = new THREE.SpotLight(0xafcee4, 9, 3.7, .64, .75, 2);
+  const rim = new THREE.SpotLight(0xafcee4, 3.6, 3.7, .64, .78, 2);
   rim.name = 'Shen cold dawn rim'; rim.position.set(-.96, 2.34, -.73);
   rim.target.position.set(0, 1.13, .02); actor.add(rim, rim.target);
   const fade = opacityControl(actor); actor.visible = false;
-  head.rotation.x = .068; head.rotation.z = -.035;
+  head.rotation.x = .11; head.rotation.z = -.057;
   return {
 actor, head, pose(stride: number, opacity: number) {
       fade(opacity);
-      rim.intensity = 9 * opacity;
+      rim.intensity = 3.6 * opacity;
       hips.forEach((hip, i) => { hip.rotation.x = (i ? 1 : -1) * .32 * stride; });
-      arms.forEach((arm, i) => { arm.rotation.x = (i ? -1 : 1) * .22 * stride - (i ? .17 : .05); });
-      torso.rotation.set(.045, 0, -.030 + .013 * stride); torso.position.set(-.010, -.016 * Math.abs(stride), 0);
+      arms.forEach((arm, i) => { arm.rotation.x = (i ? -1 : 1) * .18 * stride - (i ? .24 : .065); });
+      torso.rotation.set(.083, -.17, -.042 + .013 * stride);
+      torso.position.set(-.010, -.016 * Math.abs(stride), -.048);
     }
 };
 }
@@ -902,11 +930,15 @@ function buildMountainRim(root: THREE.Group, stock: Stock, solid: Solid) {
     peaks.push(x0, -2, z0, x0, heights[i], z0, x1, heights[j], z1, x0, -2, z0, x1, heights[j], z1, x1, -2, z1);
   }
   const geo = new THREE.BufferGeometry(); geo.setAttribute('position', new THREE.Float32BufferAttribute(peaks, 3));
-  const ridge = mesh(rim, 'Far mountain ridgeline', geo, new THREE.MeshBasicMaterial({ color: 0x101b20, side: THREE.DoubleSide, fog: false }));
+  const nightRidge = new THREE.Color(0x101b20), dawnRidge = new THREE.Color(0x687b86);
+  const ridge = mesh(rim, 'Far mountain ridgeline', geo, new THREE.MeshBasicMaterial({ color: nightRidge, side: THREE.DoubleSide, fog: false }));
   ridge.castShadow = ridge.receiveShadow = false;
   // A short concrete verge follows the mountain road beyond the red and white boom.
   box(rim, 'Mountain road verge', 8.20, .15, .21, stock.concrete, 39.17, deck + .018, 9.48);
-  return (time: number) => trees.forEach((tree, i) => tree.update(time + i * .37));
+  return (time: number, dawn = 0) => {
+    ridge.material.color.lerpColors(nightRidge, dawnRidge, dawn);
+    trees.forEach((tree, i) => tree.update(time + i * .37));
+  };
 }
 
 // At the perimeter, adjacent whorls share a moving pivot. Keep the original needle and wood
@@ -939,13 +971,18 @@ side: THREE.BackSide, depthWrite: false, fog: false,
       void main(){
         vec3 d=normalize(direction); float t=smoothstep(-.025,.87,d.y);
         float cloud=.91+.075*sin(18.*d.y+3.4*d.z+sin(8.*d.x))+.025*sin(41.*d.y-7.*d.x);
-        vec3 sky=(mix(horizon,zenith,t)*cloud+dawn*mix(vec3(.16,.20,.23),vec3(.038,.059,.081),t))*smoothstep(-.30,-.018,d.y);
+        float east=smoothstep(-.32,.92,d.x)*(1.-smoothstep(.08,.53,d.y));
+        vec3 horizonLight=mix(vec3(.43,.57,.71),vec3(.83,.68,.51),east);
+        vec3 sky=mix(mix(horizon,zenith,t),mix(horizonLight,vec3(.15,.25,.39),t),dawn);
+        sky*=cloud*smoothstep(-.30,-.018,d.y);
         gl_FragColor=vec4(sky,1.);
         #include <colorspace_fragment>
       }`});
   const sky = mesh(root, 'Cold overcast sky', new THREE.SphereGeometry(58, 48, 20), skyMat, 30, deck, 0);
   sky.renderOrder = -100; sky.frustumCulled = false; sky.castShadow = sky.receiveShadow = false;
-  const fill = new THREE.HemisphereLight(0xa4bfd4, 0x535951, .73); fill.name = 'Mountain skylight'; root.add(fill);
+  const nightFill = new THREE.Color(0xa4bfd4), dawnFill = new THREE.Color(0xd2e3ef);
+  const nightGround = new THREE.Color(0x535951), dawnGround = new THREE.Color(0x968c7c);
+  const fill = new THREE.HemisphereLight(nightFill, nightGround, .73); fill.name = 'Mountain skylight'; root.add(fill);
   const skyLight = new THREE.DirectionalLight(0xaec9dc, .48);
   skyLight.name = 'Cloud bank over the yard'; skyLight.position.set(38, 15, 6); skyLight.target.position.set(28, deck, 0);
   skyLight.castShadow = true; Object.assign(skyLight.shadow.camera, { left: -14, right: 14, top: 13, bottom: -13, near: 1, far: 37 });
@@ -1018,7 +1055,10 @@ side: THREE.DoubleSide, transparent: true, depthWrite: false,
       const u = rainMat.uniforms, center = u.center.value;
       center.set(damp(center.x, clamp(x, 27, 32), 2.3, dt), damp(center.y, clamp(z, -2.3, 2.3), 2.3, dt));
       u.clock.value = mistMat.uniforms.clock.value = time; u.amount.value = water; rain.visible = water > .001;
-      mistMat.uniforms.amount.value = mist; skyMat.uniforms.dawn.value = dawn; fill.intensity = .73 + 1.35 * dawn;
+      mistMat.uniforms.amount.value = mist; skyMat.uniforms.dawn.value = dawn;
+      fill.color.lerpColors(nightFill,dawnFill,dawn); fill.groundColor.lerpColors(nightGround,dawnGround,dawn);
+      fill.intensity = .73 + 2.27 * dawn;
+      skyLight.intensity = .48 + 1.12 * dawn;
       if (time < shadowTime || time - shadowTime >= .20) { skyLight.shadow.needsUpdate = true; shadowTime = time; }
     }
 };
@@ -1027,11 +1067,23 @@ side: THREE.DoubleSide, transparent: true, depthWrite: false,
 function buildRidgeLights(root: THREE.Group) {
   const lights = group(root, 'Approaching ridge patrol');
   function beacon(name: string, color: number, offset: number) {
-    const light = new THREE.PointLight(color, 0, 12, 2); light.name = name; light.position.x = offset;
-    lights.add(light);
+    const light = new THREE.SpotLight(color, 0, 26, .50, .78, 2); light.name = name; light.position.x = offset;
+    lights.add(light); root.add(light.target);
     const lens = new THREE.MeshBasicMaterial({ color, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false });
     oval(lights, name + ' lens', .095, .061, .075, lens, offset, 0, 0);
-    return (power: number) => { light.intensity = power * 21; lens.opacity = Math.min(1, power); };
+    return (power: number, frame?: Act5EndingFrame, seconds = 0) => {
+      const atPines = frame?.ending === 'act5_dawn_witness';
+      light.intensity = power * (atPines ? 235 : 440); lens.opacity = power;
+      if (!frame) return;
+      const pass = Math.sin(seconds * 1.7 + offset);
+      if (atPines) {
+        const [x,y,z] = W.pine_shadow.position;
+        light.target.position.set(x + .7 + 1.55*pass, y + 1.55 + .43*pass, z - .95);
+      } else {
+        const [x,y,z] = W.road_barrier.position;
+        light.target.position.set(x + .41, y + 1.14 + .30*pass, z - 1.1 + 2.05*pass);
+      }
+    };
   }
   const red = beacon('Ridge red beacon', 0xf04739, -.34), blue = beacon('Ridge blue beacon', 0x537fff, .34);
   const sweep = new THREE.SpotLight(0xdae7ec, 0, 25, .30, .65, 2);
@@ -1041,11 +1093,9 @@ function buildRidgeLights(root: THREE.Group) {
     lights.visible = !!pos && frame?.ending !== 'act5_hushed_disappearance';
     if (!lights.visible || !pos || !frame) { red(0); blue(0); sweep.intensity = 0; return; }
     lights.position.copy(pos);
-    // The witness shot cues the siren by position alone; its beacons crest the ridge after Shen leaves.
-    const crest = frame.ending === 'act5_dawn_witness' ? .57 * smoothstep(frame.seconds, 5.16, 5.64) : 0;
-    const phase = .5 + .5 * Math.cos((dossierTime ?? frame.seconds) * tau * 1.12);
-    const flash = dossierTime === undefined ? crest : 2.3;
-    red(frame.patrolRed + flash * phase ** 3); blue(frame.patrolBlue + flash * (1 - phase) ** 3);
+    const time = dossierTime ?? frame.seconds;
+    const levels = dossierTime === undefined ? frame : samplePatrolBeacons(frame.ending,time);
+    red(levels.patrolRed,frame,time); blue(levels.patrolBlue,frame,time);
     if (frame.patrolAim) sweep.target.position.copy(frame.patrolAim);
     if (dossierTime !== undefined && frame.patrolAim) sweep.target.position.x += 1.35 * Math.sin((dossierTime-frame.seconds) * .86);
     sweep.intensity = frame.patrolHeadlights * 70;
@@ -1200,7 +1250,7 @@ export function buildAct5World(scene: THREE.Scene): Act5World {
       shen.actor.rotation.y = turnToward(shen.actor.rotation.y, toward, dt * .32);
       const delta = toward - shen.actor.rotation.y;
       const gaze = clamp(Math.atan2(Math.sin(delta), Math.cos(delta)), -.57, .57);
-      shen.head.rotation.y = turnToward(shen.head.rotation.y, gaze, dt);
+      shen.head.rotation.y = turnToward(shen.head.rotation.y, gaze + .10, dt);
       shen.pose(0, 1);
       return;
     }
@@ -1302,9 +1352,9 @@ export function buildAct5World(scene: THREE.Scene): Act5World {
       shen.pose(frame.shen.stride, frame.shen.opacity);
     } else shen.pose(0, 0);
     patrolLights(frame, dossierFrame?.seconds);
-    wind(time);
     puddles(time, frame.rain);
-    const dawn = frame.ending === 'act5_hushed_disappearance' ? 0 : smoothstep(frame.exposure, .46, 1);
+    const dawn = frame.ending === 'act5_hushed_disappearance' ? 0 : smoothstep(frame.exposure, .34, 1);
+    wind(time,dawn);
     weather.update(frame.camera.x, frame.camera.z, step, time, frame.rain, frame.mist, dawn);
   }
   setMountainReflections(root);

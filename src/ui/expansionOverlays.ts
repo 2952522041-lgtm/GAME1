@@ -180,12 +180,24 @@ export function renderGateCabinetPanel(container: HTMLElement, props: GateCabine
   head.append(el('h2', '', title), key('合上', 'exp-key', props.onClose));
   const slots = el('div', 'exp-compartments');
   slots.setAttribute('role', 'list'); slots.setAttribute('aria-label', '柜格锁扣');
+  const svgNS = 'http://www.w3.org/2000/svg';
   const badges = ['壹','贰','叁'].map((numeral, index) => {
     const tab = el('div', index === 2 ? 'exp-slot is-third' : 'exp-slot');
-    const icon = el('i','exp-lock-icon'), state = el('small','','已锁');
+    const icon = document.createElementNS(svgNS, 'svg'), state = el('small','','已锁');
+    icon.setAttribute('class', 'exp-lock-icon');
+    icon.setAttribute('viewBox', '0 0 18 18');
+    const shackle = document.createElementNS(svgNS, 'path');
+    shackle.setAttribute('d', 'M5 10V6a4 4 0 0 1 8 0v4');
+    shackle.setAttribute('fill', 'none');
+    shackle.setAttribute('stroke', 'currentColor');
+    shackle.setAttribute('stroke-width', '2');
+    const body = document.createElementNS(svgNS, 'path');
+    body.setAttribute('d', 'M3 9h12v7H3z');
+    body.setAttribute('fill', 'currentColor');
+    icon.append(shackle, body);
     tab.setAttribute('role','listitem'); icon.setAttribute('aria-hidden','true');
     tab.append(icon, el('b','',numeral), state); slots.append(tab);
-    return { tab, state };
+    return { tab, state, shackle };
   });
   const controls = el('div'), result = el('p', 'exp-lock-result');
   result.setAttribute('role', 'status');
@@ -196,6 +208,7 @@ export function renderGateCabinetPanel(container: HTMLElement, props: GateCabine
   const opened = () => {
     controls.hidden = true; result.textContent = '第三格已打开';
     badges[2].tab.className = 'exp-slot is-third is-open'; badges[2].state.textContent = '已开';
+    badges[2].shackle.setAttribute('d', 'M5 10V6a4 4 0 0 1 8 0');
   };
   if (props.state.gateCabinetUnlocked) {
     opened();
@@ -210,8 +223,8 @@ export function renderGateCabinetPanel(container: HTMLElement, props: GateCabine
   const refresh = () => {
     wheels.forEach((wheel, i) => {
       wheel.textContent = digits[i] || '·';
-      wheel.setAttribute('data-next', String(digits[i] ? (Number(digits[i]) + 1) % 10 : 0));
-      wheel.setAttribute('data-prev', String(digits[i] ? (Number(digits[i]) + 9) % 10 : 9));
+      wheel.setAttribute('data-next', digits[i] && String((Number(digits[i]) + 1) % 10));
+      wheel.setAttribute('data-prev', digits[i] && String((Number(digits[i]) + 9) % 10));
     });
     submit.disabled = digits.includes('');
     result.textContent = '';
