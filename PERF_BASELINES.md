@@ -99,7 +99,33 @@
 
 ## 05 · Pages 工作流的测试门禁
 
+### R6a 运行记录(2026-12-12)
+
 `.github/workflows/deploy-pages.yml` 在 `npm ci` 后、构建前运行 `npm test`;测试退出状态非零时 build 任务失败,后续 `Setup Pages`、`Upload Pages artifact` 与 `deploy` 均跳过。
+
+**成功路径** — 提交 `dbae68d`(main),运行 [48841883170](https://github.com/2952522041-lgtm/GAME1/actions/runs/48841883170)(`push`):
+
+| 步骤 | 结果 |
+|---|---|
+| Install dependencies | success |
+| Run regression tests | success |
+| Build | success |
+| Setup Pages | success |
+| Upload Pages artifact | success |
+| deploy 任务 / Deploy to GitHub Pages | success |
+
+**失败路径** — 隔离探针分支 `pages-gate-failure-check`,提交 `25e9ad5`(仅加入一个故意失败的 `tests/pages_gate_probe.test.ts`,不合并),运行 [48841988308](https://github.com/2952522041-lgtm/GAME1/actions/runs/48841988308)(`workflow_dispatch`):
+
+| 步骤 | 结果 |
+|---|---|
+| Install dependencies | success |
+| Run regression tests | **failure** |
+| Build | skipped |
+| Setup Pages | skipped |
+| Upload Pages artifact | skipped |
+| deploy 任务 | skipped |
+
+结论:测试通过后才执行构建与产物上传并部署;测试失败时构建任务失败,上传与部署全部跳过。失败路径用同一仓库的隔离分支验证,未改动 main 的工作流与测试。
 
 ## 01 / 06 · 行为验收(vitest)
 
