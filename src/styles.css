@@ -1882,3 +1882,29 @@ canvas.webgl-stage {
 .exp-cabinet .exp-unlock:disabled { color: #d5c9a5; background: #565849; border-color: #8b8d77 #373c31 #32372c #717560; }
 .exp-lock-result { margin: 10px 0 0; padding-left: 9px; border-left: 2px solid #cab07a; color: #f0dfb3; }
 .exp-lock-result:empty { display: none; }
+
+@media (max-width: 1120px) {
+  .title-screen { gap: 24px; padding-inline: clamp(18px, 3.5vw, 38px); overflow-y: auto; }
+  .title-left { min-width: 0; }
+  .title-right { max-width: 340px; }
+  .title-actions { gap: 8px; }
+  .title-actions .btn { padding-inline: 16px; }
+  .case-tabs { flex-wrap: wrap; }
+  .case-3col { gap: 10px; }
+  .case-pane { padding-inline: 10px; }
+}
+
+@media (max-height: 700px) {
+  .title-screen { padding-block: 18px; overflow-y: auto; }
+  .title-premise { margin-block: 14px 18px; }
+  .modal-backdrop, .modal-layer .sub07-archive { padding-block: 12px; }
+  .modal-shell, .exp-device, .cctv-console { max-height: 100%; }
+  .modal-header { flex: none; padding-block: 10px; }
+  .pause-actions { padding-block: 8px; }
+  .case-tabs { flex: none; padding-top: 6px; }
+  .case-evidence .modal-body { padding-block: 12px; }
+  .cctv-console { width: min(890px, 96vw, 145dvh); padding: 14px; gap: 10px 16px; }
+  .exp-cabinet { padding-block: 14px; }
+  .exp-compartments { margin-block: 8px; }
+  .exp-earpiece { margin-block: clamp(8px, 2vh, 13px); }
+}

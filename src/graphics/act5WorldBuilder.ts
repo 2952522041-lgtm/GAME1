@@ -1216,26 +1216,39 @@ side: THREE.DoubleSide, transparent: true, depthWrite: false,
 
 function buildRidgeLights(root: THREE.Group) {
   const lights = group(root, 'Approaching ridge patrol');
-  function beacon(name: string, color: number, offset: number) {
+  function beacon(side: 'red' | 'blue', color: number, offset: number) {
+    const name = 'Ridge ' + side + ' beacon';
+    const gateIntensity = side === 'red' ? 540 : 480;
     const light = new THREE.SpotLight(color, 0, 26, .50, .78, 2); light.name = name; light.position.x = offset;
     lights.add(light); root.add(light.target);
     const lens = new THREE.MeshBasicMaterial({ color, transparent: true, blending: THREE.AdditiveBlending, depthWrite: false, toneMapped: false });
-    oval(lights, name + ' lens', .095, .061, .075, lens, offset, 0, 0);
+    const dome = oval(lights, name + ' lens', .095, .061, .075, lens, offset, 0, 0);
     return (power: number, frame?: Act5EndingFrame, seconds = 0) => {
-      const atPines = frame?.ending === 'act5_dawn_witness';
-      light.intensity = power * (atPines ? 115 : 480); lens.opacity = power;
+      lens.opacity = power;
+      light.intensity = power * (frame?.ending === 'act5_full_reckoning' ? gateIntensity : 115);
       if (!frame) return;
       const pass = Math.sin(seconds * 1.7 + offset);
-      if (atPines) {
+      if (frame.ending === 'act5_dawn_witness') {
         const [x,y,z] = W.pine_shadow.position;
+        dome.position.set(offset, 0, 0);
+        light.position.set(offset, 1, 0); light.angle = .50;
         light.target.position.set(x + .52 + 1.25*pass, y + .30 + .22*pass, z + .65);
-      } else {
-        const [x,y,z] = W.road_barrier.position;
-        light.target.position.set(x + .41, y + .96 + .28*pass, z - .55 + 1.55*pass);
+        return;
       }
+      const [x,y,z] = W.road_barrier.position;
+      const dawn = smoothstep(frame.seconds, 4, 6.3);
+      // The grille lamp skims the painted face while the roof lamp catches the top rail.
+      if (side === 'red') {
+        light.position.set(offset - .52, -.86, .64); light.angle = .43 - .17*dawn;
+        light.target.position.set(x + .375, y + .94 + .13*pass, z - 1.48 + .96*pass - .36*dawn);
+      } else {
+        light.angle = .50 - .16*dawn;
+        light.target.position.set(x + .41, y + .96 + .28*pass + .5*dawn, z - .55 + 1.55*pass + 1.4*dawn);
+      }
+      dome.position.copy(light.position);
     };
   }
-  const red = beacon('Ridge red beacon', 0xf03d4c, -.34), blue = beacon('Ridge blue beacon', 0x487dff, .34);
+  const red = beacon('red', 0xf03d4c, -.34), blue = beacon('blue', 0x487dff, .34);
   const sweep = new THREE.SpotLight(0xdae7ec, 0, 25, .30, .65, 2);
   sweep.name = 'Patrol headlights'; sweep.position.y = -.28; lights.add(sweep); root.add(sweep.target); lights.visible = false;
   return (frame: Act5EndingFrame | null, dossierTime?: number) => {

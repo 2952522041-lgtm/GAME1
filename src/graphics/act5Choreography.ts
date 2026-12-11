@@ -111,7 +111,9 @@ export function samplePatrolBeacons(ending: Act5EndingType, seconds: number) {
   // From the porch the blue side turns into view with the first distant siren.
   const rotation = (witness ? seconds - witnessSiren : seconds) * tau * 1.12;
   const phase = .5 + (witness ? -.5 : .5) * Math.cos(rotation);
-  return { patrolRed: crest * phase ** 2 * (witness ? .55 : 1), patrolBlue: crest * (1 - phase) ** 2 };
+  // At the gate the low grille lamp still grazes the paint between red sweeps.
+  const red = witness ? .55 * phase ** 2 : mix(phase ** 2, 1, .14 * ease(seconds, 4, 6.3));
+  return { patrolRed: crest * red, patrolBlue: crest * (1 - phase) ** 2 };
 }
 
 function fullReckoning(t: number) {

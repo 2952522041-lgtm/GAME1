@@ -125,6 +125,64 @@ function range(root: ViewNode, label: string) {
 }
 
 describe('preferences and the pause menu', () => {
+  it('bounds the title drift around the watch-office pose and settles exactly on the first reduced-motion frame', () => {
+    const { app } = game(), camera = app['camera'];
+    const rest = new THREE.PerspectiveCamera();
+    rest.rotation.order = 'YXZ';
+    rest.position.set(-.6, 1.58, 2.35); rest.lookAt(.1, 1.48, -5.2);
+    const travel = new THREE.Box3(), turn = new THREE.Box2();
+    const shift = new THREE.Vector3(), angles = new THREE.Vector2();
+    for (let seconds = 0; seconds <= 30; seconds += .5) {
+      app['tick'](seconds * 1000);
+      travel.expandByPoint(shift.subVectors(camera.position, rest.position));
+      turn.expandByPoint(angles.set(camera.rotation.x - rest.rotation.x, camera.rotation.y - rest.rotation.y));
+      expect(shift.z).toBe(0);
+      expect(camera.rotation.z).toBe(rest.rotation.z);
+    }
+    for (const axis of ['x', 'y'] as const) {
+      expect(travel.min[axis]).to.be.within(-.014001, -.005);
+      expect(travel.max[axis]).to.be.within(.005, .014001);
+      expect(turn.min[axis]).to.be.within(-.007001, -.002);
+      expect(turn.max[axis]).to.be.within(.002, .007001);
+    }
+    app['applySettings']({ reduceMotion: true });
+    for (const ms of [30016, 30200, 31900, 45500]) {
+      app['tick'](ms);
+      expect(camera.position.toArray()).toEqual(rest.position.toArray());
+      expect(camera.quaternion.toArray()).toEqual(rest.quaternion.toArray());
+    }
+  });
+
+  it('rolls the idle voltage band only on the desk CRTs and starts a new shift at the saved spawn pose', () => {
+    const { app, root } = game(), camera = app['camera'];
+    const bank = app['scene'].getObjectByName('cctv_desk')!;
+    const bands: { value: number }[] = [];
+    bank.traverse(part => {
+      if (!(part instanceof THREE.Mesh) || !part.name.endsWith(' phosphor')) return;
+      const shader = { uniforms: {}, fragmentShader: THREE.ShaderLib.basic.fragmentShader } as Parameters<THREE.Material['onBeforeCompile']>[0];
+      part.material.onBeforeCompile(shader, app['renderer']);
+      bands.push(shader.uniforms.titleBandY);
+    });
+    expect(bands).toHaveLength(3);
+    const levels = () => bands.map(band => band.value);
+    app['tick'](2800);
+    const first = levels();
+    app['tick'](3400);
+    levels().forEach((y, i) => expect(y).to.be.within(first[i] + .01, 1));
+    app['applySettings']({ reduceMotion: true });
+    app['tick'](3500);
+    levels().forEach(y => expect(y).toBeLessThan(-.15));
+    app['applySettings']({ reduceMotion: false });
+    app['tick'](3600);
+    expect(levels()[0]).toBeGreaterThan(0);
+    button(root, '开始夜班清场').click();
+    const spawn = createInitialGameState();
+    expect(camera.getWorldPosition(new THREE.Vector3()).toArray()).toEqual(spawn.playerPos);
+    expect(camera.rotation.toArray()).toEqual([spawn.playerPitch, spawn.playerYaw, 0, 'YXZ']);
+    expect(loadGameState()).toMatchObject({ playerPos: spawn.playerPos, playerYaw: spawn.playerYaw, playerPitch: spawn.playerPitch });
+    levels().forEach(y => expect(y).toBeLessThan(-.15));
+  });
+
   it('migrates a legacy settings slot independently of the V2 save and falls back on invalid values', () => {
     const legacy = { sensitivity: 0.0031, volume: 0.36, muted: true, ttsEnabled: true };
     entries.set(SETTINGS_KEY, JSON.stringify(legacy));
@@ -218,9 +276,12 @@ describe('preferences and the pause menu', () => {
     expect(loadGameState()).toMatchObject({ version: 2, started: true, playerPos: pos,
       playerYaw: 0.4, playerPitch: -0.15, discoveredEvidence: ['DOC-ORDER'] });
     expect(erase).not.toHaveBeenCalled();
+    app['tick'](app['lastFrameMs'] + 2400);
     button(root, '继续上次调查').click();
     expect(app['ui'].current).toBe('none');
     expect(app['player'].getPose()).toEqual({ pos, yaw: 0.4, pitch: -0.15 });
+    expect(app['camera'].getWorldPosition(new THREE.Vector3()).toArray()).toEqual(pos);
+    expect(app['camera'].rotation.toArray()).toEqual([-.15, .4, 0, 'YXZ']);
     expect(app['state'].discoveredEvidence).toContain('DOC-ORDER');
   });
 

@@ -2089,12 +2089,18 @@ export class GameApp {
     if (!this.endingSeq && this.ui.current !== 'ending') this.updateExposure(1, dt);
 
     if (!this.state.started || this.ui.current === 'title') {
-      // Atmospheric slow breathing camera inside CR-01 looking toward ISO-06 glass & CCTV desk
-      const sway = Math.sin(nowSec * 0.28);
-      this.camera.position.set(-0.6 + sway * 0.85, 1.58 + Math.sin(nowSec * 0.6) * 0.03, 2.35);
-      this.camera.lookAt(0.1 + sway * 0.35, 1.48, -5.2);
+      this.camera.position.set(-.6, 1.58, 2.35);
+      this.camera.lookAt(.1, 1.48, -5.2);
+      if (!this.settings.reduceMotion) {
+        this.camera.position.x += .014 * Math.sin(nowSec * .28);
+        this.camera.position.y += .010 * Math.sin(nowSec * .57);
+        this.camera.rotation.y += .007 * Math.sin(nowSec * .23);
+        this.camera.rotation.x += .004 * Math.sin(nowSec * .47);
+      }
+      this.world.setTitleMonitorTime(this.settings.reduceMotion ? null : nowSec);
+      this.camera.getWorldDirection(this.cinematicForward);
       this.world.updatePowerVisuals(this.state.zones, false, false, dt);
-      this.world.updateHorrorVisuals(this.state.horror, this.camera.position, new THREE.Vector3(0, 0, -1), 'off', dt, nowSec, this.state.elapsedSec);
+      this.world.updateHorrorVisuals(this.state.horror, this.camera.position, this.cinematicForward, 'off', dt, nowSec, this.state.elapsedSec);
       this.renderer.render(this.scene, this.camera);
       this.bodycam.update(this.state.horror, null, nowSec);
       return;

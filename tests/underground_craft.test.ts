@@ -179,6 +179,39 @@ describe('practical fixtures and their props', () => {
     expect([task.intensity,bulb.emissiveIntensity,led.emissiveIntensity]).toEqual([0,0,0]);
   });
 
+  it('resolves the domed lens, halo and dark bezel against the brushed fascia from the 720p flashlight mark', () => {
+    const fascia = named('Transport fascia');
+    const lens = named('Transport indicator lens', fascia) as THREE.Mesh<THREE.SphereGeometry, THREE.MeshPhysicalMaterial>;
+    const bezel = named('Transport indicator bezel', fascia);
+    const halo = named('Transport indicator halo', fascia) as THREE.Mesh<THREE.TorusGeometry, THREE.MeshStandardMaterial>;
+    const camera = new THREE.PerspectiveCamera(68, 1280 / 720, .06, 65);
+    camera.position.set(8.5, 1.65, -3.5); camera.lookAt(position(lens)); camera.updateMatrixWorld();
+    fascia.updateWorldMatrix(true, true);
+    const surface = (x: number) => fascia.localToWorld(lens.position.clone().add(new THREE.Vector3(x, 0, 0)));
+    const hit = (x: number) => new THREE.Raycaster(camera.position, surface(x).sub(camera.position).normalize())
+      .intersectObject(fascia, true)[0].object;
+    const pixels = (a: number, b: number) => (surface(b).project(camera).x - surface(a).project(camera).x) * 640;
+    const { radius, tube } = halo.geometry.parameters;
+    expect(pixels(-lens.scale.x, lens.scale.x)).toBeGreaterThan(7);
+    expect(pixels(radius + tube, bezel.scale.x)).toBeGreaterThan(1.5);
+    expect(hit(0)).toBe(lens);
+    expect(hit(radius)).toBe(halo);
+    expect(hit((radius + tube + bezel.scale.x) / 2)).toBe(bezel);
+    const collar = finish(bezel), alloy = finish(hit(bezel.scale.x + .012));
+    expect(collar.color.getHex()).toBe(0x15181a);
+    expect(collar.roughness).toBeGreaterThanOrEqual(.90);
+    expect(alloy.color.g).toBeGreaterThan(10 * collar.color.g);
+    expect(lens.material.specularIntensity).toBeLessThan(.3);
+    for (const powered of [false, true]) {
+      world.updatePowerVisuals({ ...state.zones, ZONE_DORM_ARC: powered }, false, false, .1);
+      const glow = lens.material.emissive.clone().multiplyScalar(lens.material.emissiveIntensity);
+      expect(powered ? glow.g / glow.r : glow.r / glow.g).toBeGreaterThan(2);
+      expect(Math.max(glow.r, glow.g)).toBeGreaterThan(.75);
+      expect(halo.material.emissive.equals(lens.material.emissive)).toBe(true);
+      expect(halo.material.emissiveIntensity).toBeGreaterThan(.5);
+    }
+  });
+
   it('gives the generator, infirmary and escape jamb finite low-key light and respects the pump trip', () => {
     const work = named('Sump worklight spill') as THREE.PointLight;
     const strip = named('Infirmary strip spill') as THREE.SpotLight;

@@ -766,6 +766,30 @@ describe('standalone Act 5 exterior', () => {
     }
   });
 
+  it('separates crimson on the striped face from blue on the wet upper rail in the sweep and dawn hold', () => {
+    const bands = node('Diagonal red warning bands');
+    const rail = node('act5_barrier').getObjectsByProperty('name', 'Tension rail').at(-1)!;
+    const red = node('Ridge red beacon') as THREE.SpotLight, blue = node('Ridge blue beacon') as THREE.SpotLight;
+    const onSurface = (object: THREE.Object3D, from: THREE.Vector3, toward: THREE.Vector3) => {
+      const hit = new THREE.Raycaster(from, toward, 0, 2).intersectObject(object)[0];
+      expect(hit, object.name).toBeDefined();
+      const normal = hit.normal!.transformDirection(object.matrixWorld);
+      return beaconIrradiance(red, hit.point, normal).add(beaconIrradiance(blue, hit.point, normal));
+    };
+    for (const seconds of [3.4, ACT5_ENDING_DURATIONS.act5_full_reckoning]) {
+      world.applyEndingFrame(sampleAct5Ending('act5_full_reckoning', seconds), .016, seconds);
+      world.root.updateMatrixWorld(true);
+      // The approach sees past the bumper to the last stripe. The close shot reveals the left bay.
+      const stripeZ = seconds === 3.4 ? 9.46 : 6.32;
+      const stripe = onSurface(bands, new THREE.Vector3(34.5, floor + 1.05, stripeZ), new THREE.Vector3(1, 0, 0));
+      const steel = onSurface(rail, new THREE.Vector3(35, floor + 2, 9.4), new THREE.Vector3(0, -1, 0));
+      expect(stripe.r).toBeGreaterThan(.09);
+      expect(stripe.r).toBeGreaterThan(4 * Math.max(stripe.g, stripe.b));
+      expect(steel.b).toBeGreaterThan(.012);
+      expect(steel.b).toBeGreaterThan(4 * Math.max(steel.r, steel.g));
+    }
+  });
+
   it('catches a cool patrol reflection in the wet rut below the witness pines after the siren', () => {
     const pine=new THREE.Vector3(...W.pine_shadow.position);
     const pools=world.root.getObjectsByProperty('name','Standing water in wheel rut');

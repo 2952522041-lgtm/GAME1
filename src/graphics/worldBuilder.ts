@@ -57,6 +57,7 @@ export interface BunkerWorld {
     flashlightMode: FlashlightMode, dt: number, nowSec: number, shiftElapsedSec?: number): void;
   renderCctvConsoleFrame(renderer: THREE.WebGLRenderer, source: CctvSource, state: MonitorState,
     screen: CctvScreen): void;
+  setTitleMonitorTime(seconds: number | null): void;
   setDormLockerOpened(opened: boolean): void;
   setArchiveCabinetOpened(opened: boolean): void;
   setSecretStashOpened(opened: boolean): void;
@@ -937,6 +938,7 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
         [camera.position.x,camera.position.y+.099,camera.position.z],.023);
       return {station,camera,baseYaw:camera.rotation.y};
     });
+    const titleBandY={value:-1};
     const feeds=mounts.slice(0,3).map(({station,camera},index)=>{
       const crt=group(bank,station.code+' CRT',-1.37+index*.94,.82,-.11,(1-index)*.09);
       box(crt,rubber,0,.048,-.05,.72,.096,.43);
@@ -950,7 +952,8 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
       const signal={value:0}, flash={value:0};
       material.onBeforeCompile=s=>{
         s.uniforms.liveCamera={value:target.texture}; s.uniforms.liveSignal=signal; s.uniforms.frameSlip=flash;
-        s.fragmentShader='uniform sampler2D liveCamera; uniform float liveSignal, frameSlip;\n'+s.fragmentShader
+        s.uniforms.titleBandY=titleBandY;
+        s.fragmentShader='uniform sampler2D liveCamera; uniform float liveSignal, frameSlip, titleBandY;\n'+s.fragmentShader
           .replace('#include <map_fragment>',[
             'vec3 tape=texture2D(map,vMapUv).rgb;',
             'vec2 shift=vec2(.013*frameSlip*step(.94,sin(vMapUv.y*53.)),0.);',
@@ -960,7 +963,8 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
             'float phosphor=(.027+1.16*pow(clamp(luma,0.,1.),.72))*scan;',
             'float osd=(step(.90,vMapUv.y)+step(vMapUv.y,.092))*smoothstep(.40,.64,tape.r);',
             'vec3 feed=mix(vec3(phosphor)*vec3(.92,1.,.96),vec3(.78),osd);',
-            'diffuseColor.rgb*=mix(tape,feed,liveSignal);',
+            'float voltageBand=1.-smoothstep(.02,.15,abs(vMapUv.y-titleBandY));',
+            'diffuseColor.rgb*=mix(tape,feed,liveSignal)*(1.-.045*voltageBand);',
           ].join('\n'));
       };
       const surface=plane(crt,material,-.033,.399,.28,.696,.522);
@@ -1044,6 +1048,10 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
     pipe(room,[-4.69,2.87,3.30],[4.66,2.87,3.30],.092);
     return {
       bank,mounts,
+      setTitleMonitorTime(seconds:number|null) {
+        // A shallow horizontal dip rolls off the glass before the next field begins.
+        titleBandY.value=seconds===null ? -1 : (seconds*.17)%1.4-.2;
+      },
       power(level:number) {
         for(const f of feeds) f.material.color.setScalar(level);
         phosphorSpill.intensity=level>.03 ? .29*level : 0;
@@ -1876,10 +1884,14 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
       box(hub,black,0,0,.061,.026,.003,.002).rotation.z=.39;
     }
     gauge(fascia,.327,.092,.032,.075,'VU');
-    const deckPower=indicator(fascia,.328,-.064,.033,0x536455,.020);
+    const ledX=.328, ledY=-.064;
+    rod(fascia,matte(0x15181a,.90,.18),[ledX,ledY,.019],[ledX,ledY,.036],.058).name='Transport indicator bezel';
+    // Keep the dyed signal glass saturated in the white torch hotspot.
+    const deckPower=new THREE.MeshPhysicalMaterial({roughness:.43,specularIntensity:.10,toneMapped:false});
     deckPower.name='Transport power LED';
-    const deckHalo=matte(0x3c453d,.55);
-    ring(fascia,deckHalo,.328,-.064,.026,.026,.0038).name='Transport indicator halo';
+    oval(fascia,deckPower,ledX,ledY,.037,.030,.030,.017).name='Transport indicator lens';
+    const deckHalo=matte(0x252927,.68); deckHalo.toneMapped=false;
+    ring(fascia,deckHalo,ledX,ledY,.038,.038,.0048).name='Transport indicator halo';
     for(let i=0;i<6;i++) box(fascia,i===1?enamel:rubber,-.39+i*.133,-.167,.058,.099,.047,.056);
     const lamp=group(desk,'Archive desk lamp',.66,.88,.35);
     rod(lamp,olive,[0,0,0],[0,.037,0],.124);
@@ -1908,9 +1920,10 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
       // The task lamp shares the watch circuit. The transport has its own breaker.
       taskLight.intensity=benchOn?3.2:0; bulb.emissiveIntensity=benchOn?1.84:0;
       greenGlass.emissiveIntensity=benchOn ? .32 : 0;
-      deckPower.emissive.setHex(deckOn?0x66d79a:0xe1a05a);
-      deckPower.emissiveIntensity=deckOn ? 2.05 : benchOn ? .96 : 0;
-      deckHalo.emissive.copy(deckPower.emissive); deckHalo.emissiveIntensity=.28*deckPower.emissiveIntensity;
+      deckPower.emissive.setHex(deckOn?0x18c373:0xf39b32);
+      deckPower.color.copy(deckPower.emissive).multiplyScalar(.10);
+      deckPower.emissiveIntensity=deckOn ? 1.55 : benchOn ? 1.25 : 0;
+      deckHalo.emissive.copy(deckPower.emissive); deckHalo.emissiveIntensity=.42*deckPower.emissiveIntensity;
     }};
   }
 
@@ -3517,7 +3530,7 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
   exit.set(0); exit.crank(0);
   return {
     colliders,interactables,getRoomAt,sightBlocked,isLookingAtObservationGlass,updatePowerVisuals,renderCctvConsoleFrame,
-    loftColliders:loft.colliders,
+    loftColliders:loft.colliders, setTitleMonitorTime:control.setTitleMonitorTime,
     getCollidersAtElevation(y) { return y>=4.5 ? loft.colliders : colliders; },
     updateLoftState(state,dt,serviceOpen=state.playerInLoft) {
       loft.update(state,dt); northLoft.service(serviceOpen,dt); invalidatePick();
@@ -3544,6 +3557,7 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
     consumeLoftAudioCues:actors.consumeLoftAudioCues,setEndingFrame,setShenViewportState:duct.viewport.set,
     releaseIsolationDoorFromInside: duct.releaseFromInside,
     resetTransientVisuals(isolationPowered = false, playerPos) {
+      control.setTitleMonitorTime(null);
       setEndingFrame(null);exit.reset();duct.viewport.reset();
       duct.restoreDoor(isolationPowered, playerPos);
       for(const mount of control.mounts) mount.camera.rotation.y=mount.baseYaw;
