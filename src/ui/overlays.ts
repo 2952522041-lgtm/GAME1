@@ -2313,7 +2313,7 @@ export class OverlayManager {
     const resume = action('继续调查', 'btn btn-primary', this.cb.onResume);
     primary.append(resume, action('立即存档', 'btn', this.cb.onSave), action('返回标题', 'btn', this.cb.onReturnTitle));
     const reset = action('重开本夜班', 'btn btn-danger', () =>
-      this.beginNewShift('重开本夜班会覆盖当前存档里的调查进度，该操作无法撤销。', () => this.cb.onReset(), reset));
+      this.requestOverwriteConfirm('重开后将从头开始，当前夜班的调查进度会被替换。', () => this.cb.onReset(), reset));
     footer.append(primary, reset);
     shell.append(header, body, footer);
     backdrop.append(shell);

@@ -357,7 +357,7 @@ export class GameApp {
         const ok = this.persist();
         this.ui.toast(ok ? '已保存当前调查进度。' : '存档失败，浏览器存储受限。', ok ? 'green' : 'amber');
       },
-      onReset: () => this.startNewInvestigation(),
+      onReset: () => this.startNewInvestigation('restart'),
       onCloseOverlay: () => this.closeOverlay(),
       onOpenArchiveGallery: () => this.openOverlay('archive_gallery'),
       onOpenCaseBoard: () => this.openOverlay('case_board'),
@@ -822,15 +822,13 @@ export class GameApp {
     this.openOverlay('feature_phone', { mode, source:'ridge_signal' });
   }
 
-  private startNewInvestigation(): void {
-    // Stage and write the fresh checkpoint first: when a slot already exists, a failed
-    // write must leave the live investigation and the old slot untouched (01c).
+  private startNewInvestigation(action: 'start' | 'restart' = 'start'): void {
     const fresh: GameState = { ...createInitialGameState(), started: true, flashlightMode: 'white',
       expansion: restoreExpansion() };
     const hadSave = hasSavedGame();
     const saved = saveGameState(fresh);
-    if (!saved && hadSave) {
-      this.ui.setHasSave(true);
+    if (!saved && (action === 'restart' || hadSave)) {
+      this.ui.setHasSave(hadSave);
       this.ui.toast('新夜班存档写入失败，浏览器存储受限；当前进度已保留，可稍后重试。', 'amber');
       return;
     }

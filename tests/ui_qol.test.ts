@@ -532,6 +532,41 @@ describe('preferences and the pause menu', () => {
     expect(resumed.app['state'].notes).toBe('存储恢复前的备忘');
   });
 
+  it('preserves a memory-only investigation until a confirmed restart can write its checkpoint', () => {
+    const { root, app } = game();
+    const blocked = vi.spyOn(localStorage, 'setItem').mockImplementation(() => { throw new Error('quota'); });
+    button(root, '开始夜班清场').click();
+    press('Tab');
+    const memo = root.querySelector('.notes-area') as Element & { value: string };
+    memo.value = '未存档的调查笔记';
+    memo.dispatchEvent(new Event('input'));
+    press('Escape');
+    press('Escape');
+    const investigation = structuredClone(app['state']);
+    expect(investigation.notes).toBe(memo.value);
+    expect(entries.has(SAVE_KEY)).toBe(false);
+
+    button(root, '重开本夜班').click();
+    expect(app['ui'].confirmPending).toBe(true);
+    press('Escape');
+    expect(app['ui'].current).toBe('pause');
+    expect(app['state']).toEqual(investigation);
+
+    button(root, '重开本夜班').click();
+    button(root, '确认覆盖并重开').click();
+    expect(root.querySelector('.toast-stack').text).toContain('写入失败');
+    expect(app['ui'].current).toBe('pause');
+    expect(app['state']).toEqual(investigation);
+    expect(entries.has(SAVE_KEY)).toBe(false);
+
+    blocked.mockRestore();
+    button(root, '重开本夜班').click();
+    button(root, '确认覆盖并重开').click();
+    expect(app['ui'].current).toBe('none');
+    expect(app['state'].notes).toBe('');
+    expect(loadGameState()).toMatchObject({ started: true, act: 1, notes: '' });
+  });
+
   it('R4a/R4b traps Tab inside the overwrite warning and returns focus to the trigger on cancel', () => {
     const { root, app } = game();
     button(root, '开始夜班清场').click();
