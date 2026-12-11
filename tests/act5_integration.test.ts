@@ -102,7 +102,7 @@ function crank(game: GameState) {
   key('KeyE',false);
 }
 function interact(site: ExpansionWaypointId, id: string, aim: THREE.Vector3, crouch = false) {
-  const [x,,z] = W[site].position, floor = app['act5World'].getGroundHeight(x,z);
+  const [x,,z] = W[site].position, floor = app['act5World']!.getGroundHeight(x,z);
   const eye: [number,number,number] = [x,floor + (crouch ? 1.05 : 1.65),z];
   const dir = aim.clone().sub(new THREE.Vector3(...eye)).normalize();
   qa().teleport!(eye,Math.atan2(-dir.x,-dir.z),Math.asin(dir.y));
@@ -123,7 +123,7 @@ function unlock(code: string) {
 }
 function pickCabinetProp(id: 'DOC-GU-STUB'|'ITEM-PLAYER-PHONE') {
   const meshName = id==='DOC-GU-STUB' ? 'Signed top copy' : 'Recessed olive LCD';
-  const prop = app['act5World'].interactables.find(o=>o.userData.interactable.id===id)!;
+  const prop = app['act5World']!.interactables.find(o=>o.userData.interactable.id===id)!;
   interact('gate_cabinet',id,prop.getObjectByName(meshName)!.getWorldPosition(new THREE.Vector3()),true);
   expect(app['ui']['inspectViewer']?.scene.getObjectByName(id)).toBeDefined();
 }
@@ -139,18 +139,20 @@ beforeAll(() => {
   vi.stubGlobal('requestAnimationFrame',()=>1);
   vi.stubGlobal('cancelAnimationFrame',()=>{});
 });
-beforeEach(() => { store.clear(); root = new Element(); app = new GameApp(root as unknown as HTMLElement); });
+beforeEach(() => { store.clear(); root = new Element(); app = new GameApp(root as unknown as HTMLElement); app.completeStartup(); });
 afterEach(() => { app.dispose(); vi.restoreAllMocks(); });
 afterAll(() => vi.unstubAllGlobals());
 
 describe('the EXIT-00 handoff', () => {
   it.each(['SEAL_CHEN','SEAL_BOTH'] as const)('cranks %s into a traversable yard and retains a valid V2 checkpoint', route => {
-    const yard = app['act5World'], bunker = app['world'];
-    expect(yard.root.visible).toBe(false);
-    expect(yard.colliders.every(box=>!box.active)).toBe(true);
-    expect(yard.interactables).toHaveLength(0);
+    // 02c: an underground investigation must not build the courtyard at startup.
+    expect(app['act5World']).toBeNull();
+    expect(app['act5WorldBuilds']).toBe(0);
     const horn = vi.spyOn(app['sound'],'playVanHornSignal');
     crank(exitSave(route));
+    const yard = app['act5World']!;
+    expect(app['act5WorldBuilds']).toBe(1);
+    const bunker = app['world'];
     expect(state()).toMatchObject({ending:'none',horror:{escapeAlarmActive:false,stalker:{active:false}}, expansion:{act5:{active:true,route}}});
     expect(app['endingSeq']).toBeNull();
     expect(yard.root.visible).toBe(true);
@@ -169,7 +171,7 @@ describe('the EXIT-00 handoff', () => {
     crank(exitSave('SEAL_SHEN'));
     expect(state().ending).toBe('bad_freed_killer');
     expect(app['endingSeq']?.ending).toBe('bad_freed_killer');
-    expect(app['act5World'].root.visible).toBe(false);
+    expect(app['act5World']!.root.visible).toBe(false);
     frame(9); expect(app['ui'].current).toBe('ending');
     const dead = exitSave('SEAL_BOTH');
     dead.ending='bad_killed_underground'; dead.horror.injuries=2; dead.horror.escapeAlarmActive=false;
@@ -177,7 +179,7 @@ describe('the EXIT-00 handoff', () => {
     const underground = vi.spyOn(app['world'],'setEndingFrame');
     continueFromTitle();
     expect(underground.mock.calls.some(([f])=>f?.ending==='bad_killed_underground')).toBe(true);
-    expect(app['act5World'].root.visible).toBe(false);
+    expect(app['act5World']!.root.visible).toBe(false);
     expect(loadCaseArchive().unlockedEndings).toEqual(['bad_freed_killer', 'bad_killed_underground']);
   });
   it('walks across the sill, all risers and the old landing stop, then restores a crouched tin-floor save', () => {
@@ -190,7 +192,7 @@ describe('the EXIT-00 handoff', () => {
     for (let i=0; i<260 && app['player'].getPose().pos[0]<36; i++) {
       frame();
       const [x,y,z] = app['player'].getPose().pos;
-      expect(y).toBeCloseTo(1.65+app['act5World'].getGroundHeight(x,z),6);
+      expect(y).toBeCloseTo(1.65+app['act5World']!.getGroundHeight(x,z),6);
       if (y>1.65 && y<3.47) risers.push(y);
     }
     key('KeyW',false);
@@ -208,7 +210,7 @@ describe('the EXIT-00 handoff', () => {
     key('KeyC',false);
     continueFromTitle();
     expect(app['player'].getPose().pos).toEqual(saved.playerPos);
-    expect(app['act5World'].root.visible).toBe(true);
+    expect(app['act5World']!.root.visible).toBe(true);
     expect(rain).toHaveBeenLastCalledWith(expect.objectContaining({zone:'guardhouse',vanRunning:true}));
     expect(app['world'].colliders.find(c=>c.id==='exit_door')!.active).toBe(false);
     qa().teleport!([25.6,3.47,-2.7],-Math.PI/2);
@@ -216,8 +218,13 @@ describe('the EXIT-00 handoff', () => {
     expect(footsteps).toHaveBeenCalledWith('mud',true);
     app['startNewInvestigation']();
     expect(app['player'].getPose().pos[1]).toBe(1.65);
-    expect(app['act5World'].root.visible).toBe(false);
+    expect(app['act5World']!.root.visible).toBe(false);
     expect(app['world'].colliders.find(c=>c.id==='Surface landing')!.active).toBe(true);
+    // 02c: repeated escapes inside one instance reuse the single courtyard build.
+    expect(app['act5WorldBuilds']).toBe(1);
+    qa().enterAct5!();
+    expect(app['act5WorldBuilds']).toBe(1);
+    expect(app['act5World']!.root.visible).toBe(true);
   });
   it('opens a pre-expansion V2 survival save at the crank', () => {
     const game = attemptExitEscape(exitSave('SEAL_CHEN'));
@@ -252,7 +259,7 @@ describe('the EXIT-00 handoff', () => {
     expect(outside()).toMatchObject({active:true,policeCall:'gate_phone',evidence:expect.arrayContaining(['CLUE-GU-CALL','CLUE-110-CALLED'])});
     expect(state()).toMatchObject({currentRoom:'GATE-09',ending:'none',horror:{escapeAlarmActive:false}});
     expect(app['player'].getPose().pos[1]).toBeCloseTo(3.47);
-    expect(app['act5World'].root.getObjectByName('Sodium porch light')!.visible).toBe(false);
+    expect(app['act5World']!.root.getObjectByName('Sodium porch light')!.visible).toBe(false);
     expect(app['persist']()).toBe(true);
   });
 });
@@ -277,12 +284,12 @@ describe('yard, evidence and phone circuits', () => {
     expect(outside().shenOutcome).toBe('distracted_driver');
     expect(clang).toHaveBeenCalledWith(W.fuel_drums.position);
     frame();
-    expect(app['act5World'].interactables.some(o=>o.name==='act5_shen_rain')).toBe(false);
+    expect(app['act5World']!.interactables.some(o=>o.name==='act5_shen_rain')).toBe(false);
     const breaker = vi.spyOn(app['sound'],'playYardBreakerTrip');
     interact('yard_breaker','act5_yard_breaker',new THREE.Vector3(27.25,2.75,6.46));
     frame();
     expect(outside().vanPatrol.diversion?.source).toBe('yard_breaker');
-    expect(app['act5World'].root.getObjectByName('Sodium porch light')!.visible).toBe(false);
+    expect(app['act5World']!.root.getObjectByName('Sodium porch light')!.visible).toBe(false);
     expect(breaker).toHaveBeenCalledTimes(1);
     interact('fuel_drums','act5_fuel_drums',new THREE.Vector3(28.57,2.35,4.20),true);
     expect(root.text).toContain('桶沿挡住了手电');
@@ -306,7 +313,8 @@ describe('yard, evidence and phone circuits', () => {
     press('Tab');
     const keyCard = root.querySelectorAll('.evidence-card').find(card=>card.text.includes('山口值班亭三号铁柜钥匙'));
     expect(keyCard?.text).toContain('SUR-08 · 实物');
-    press('Tab');
+    // 06b: the dossier closes with Esc; a second Tab would walk its controls instead.
+    press('Escape');
     cabinet(); button('使用三号柜黄铜钥匙开锁').click();
     expect(loadGameState()?.expansion?.act5?.gateCabinetUnlocked).toBe(true);
   });
@@ -321,7 +329,7 @@ describe('yard, evidence and phone circuits', () => {
     cabinet(); unlock('1111');
     expect(root.text).toContain('拨轮没咬合'); expect(outside().gateCabinetUnlocked).toBe(false);
     unlock('0919'); press('Escape'); playFrames(20);
-    const yard = app['act5World'];
+    const yard = app['act5World']!;
     expect(yard.root.getObjectByName('Compartment 3 hinge')!.rotation.y).toBeCloseTo(-1.92,2);
     expect(yard.root.getObjectByName('Compartment 2 hinge')!.rotation.y).toBe(0);
     pickCabinetProp('DOC-GU-STUB'); press('Escape');
@@ -361,7 +369,7 @@ describe('yard, evidence and phone circuits', () => {
     button('解锁第 1 级提示',root.querySelectorAll('.hint-card').find(card=>card.text.includes(hint.title))).click();
     expect(root.text).toContain(hint.tier1);
     expect(loadGameState()?.hintLevelsUnlocked[hint.id]).toBe(1);
-    press('Tab'); barrier(); expect(outside().ending).toBe('act5_full_reckoning');
+    press('Escape'); barrier(); expect(outside().ending).toBe('act5_full_reckoning');
     expect(app['endingSeq']?.ending).toBe('act5_full_reckoning');
     frame(8); expect(root.querySelector('.ending-stats').text).toContain('松脊手机');
     expect(loadCaseArchive().runs.at(-1)).toMatchObject({ endingId: 'act5_full_reckoning', act5Reached: true,
@@ -459,6 +467,7 @@ describe('QA entry points and the outdoor debrief', () => {
     store.set(SAVE_KEY, raw);
     root = new Element();
     app = new GameApp(root as unknown as HTMLElement);
+    app.completeStartup();
     expect(root.querySelectorAll('button').some(b => b.text.includes('继续'))).toBe(false);
     button('案卷归档 (0 / 7)').click(); press('Escape');
     app['continueSavedInvestigation']();
@@ -544,7 +553,8 @@ describe('QA entry points and the outdoor debrief', () => {
     if (mode==='dial_110') expect((button('拨打 110 报警') as Element).disabled).toBe(false);
   });
   it.each(Object.keys(ACT5_ENDING_DURATIONS) as Act5EndingType[])('plays every shot and sound edge of %s once', ending => {
-    const yard = vi.spyOn(app['act5World'],'applyEndingFrame'), lens=vi.spyOn(app['bodycam'],'update');
+    qa().enterAct5!();  // the yard exists only after an activation (02c)
+    const yard = vi.spyOn(app['act5World']!,'applyEndingFrame'), lens=vi.spyOn(app['bodycam'],'update');
     const sound = app['sound'];
     const siren=vi.spyOn(sound,'playDawnSirens'), pickup=vi.spyOn(sound,'playEmergency110Connect'),
       shutdown=vi.spyOn(sound,'playBodycamPowerOff'), slam=vi.spyOn(sound,'playAirlockTrapSlam'), rev=vi.spyOn(sound,'playVanEngineRev');
@@ -575,6 +585,64 @@ describe('QA entry points and the outdoor debrief', () => {
     expect(root.querySelector('.ending-stats').text).toContain('LOFT-08'); expect(root.querySelector('.ending-stats').text).toContain('GATE-09');
     expect(store.has(SAVE_KEY)).toBe(false);
   });
+  it('04b stops presenting the field while a document is under the loupe and restores it on exit', () => {
+    qa().startNew!();
+    const renders = vi.spyOn(app['renderer'], 'render');
+    playFrames(4);
+    const before = renders.mock.calls.length;
+    expect(before).toBeGreaterThan(0);
+    // Field entry: open the work order straight from the desk.
+    qa().openOverlay!('inspect', 'DOC-ORDER');
+    playFrames(8);
+    // The covered main scene keeps its last frame; only the loupe itself draws.
+    expect(renders.mock.calls.length).toBe(before);
+    expect(app['ui']['inspectViewer']?.['running']).toBe(true);
+    press('Escape');
+    playFrames(3);
+    expect(renders.mock.calls.length).toBeGreaterThan(before);
+    // A second inspection freezes presentation again; each exit resumes it.
+    qa().openOverlay!('inspect', 'DOC-ORDER');
+    playFrames(3);
+    expect(app['ui'].current).toBe('inspect');
+    const frozen = renders.mock.calls.length;
+    press('Escape');
+    expect(app['ui'].current).toBe('none');
+    playFrames(2);
+    expect(renders.mock.calls.length).toBeGreaterThan(frozen);
+  });
+
+  it('R1b restores a SUR-08 checkpoint in a fresh instance after the saving instance is destroyed', () => {
+    // Instance A reaches the courtyard and files a surface checkpoint.
+    crank(exitSave('SEAL_CHEN'));
+    qa().teleport!([25.6, 3.47, -2.7], -Math.PI / 2);
+    frame();
+    expect(app['persist']()).toBe(true);
+    const saved = loadGameState()!;
+    expect(saved.currentRoom).toBe('SUR-08');
+    app.dispose();
+    // Instance B boots from the title with only the slot surviving (a page refresh).
+    root = new Element();
+    app = new GameApp(root as unknown as HTMLElement);
+    app.completeStartup();
+    expect(app['act5WorldBuilds']).toBe(0);
+    button('继续上次调查').click();
+    expect(app['act5WorldBuilds']).toBe(1);
+    expect(app['ui'].current).toBe('none');
+    expect(state().currentRoom).toBe('SUR-08');
+    expect(app['player'].getPose().pos).toEqual(saved.playerPos);
+    // The restored investigator can walk and use a nearby yard fixture.
+    key('KeyW'); playFrames(12); key('KeyW', false);
+    expect(app['player'].getPose().pos[0]).toBeGreaterThan(saved.playerPos[0] + .1);
+    interact('yard_breaker', 'act5_yard_breaker', new THREE.Vector3(27.25, 2.75, 6.46));
+    expect(outside().yardBreakerOff).toBe(true);
+    // Re-reading the same slot inside this instance keeps the single courtyard build.
+    expect(app['persist']()).toBe(true);
+    continueFromTitle();
+    expect(app['act5WorldBuilds']).toBe(1);
+    expect(app['ui'].current).toBe('none');
+    expect(app['player'].getPose().pos[1]).toBeCloseTo(3.47, 5);
+  });
+
   it.each(['Space','click'])('skips with %s after 1.5 seconds without playing future cues', input => {
     const pressSkip = () => input==='Space' ? press('Space')
       : app['renderer'].domElement.dispatchEvent(Object.assign(new Event('mousedown'),{button:0}));

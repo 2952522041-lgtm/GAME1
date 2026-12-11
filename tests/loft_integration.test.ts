@@ -422,8 +422,9 @@ it('lists recovered loft cards and their contradiction on Tab, with a working 3D
 });
 
 it('opens the QA loft from the title, steps a real play frame, and inspects a prop without awarding it',()=>{
-  vi.stubGlobal('requestAnimationFrame',()=>1);
+  vi.stubGlobal('requestAnimationFrame', () => 1);
   const root=new PanelNode(), app=new GameApp(root as unknown as HTMLElement);
+  app.completeStartup();
   try {
     const qa=window.__SUB07_DEBUG__!;
     qa.enterLoft!();

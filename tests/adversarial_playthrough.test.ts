@@ -116,7 +116,11 @@ function crank(game: GameState) {
   const beginEndingSequence = vi.fn();
   Object.assign(app, {
     state: visit(game, 'COR-02', exit), target: { def: { kind: 'exit_door' } }, exitCrankProgress: 0, eHeld: true,
-    world: { setExitCrankProgress() {} }, syncWorldFromState() {}, lungs: new HidingBreath(),
+    world: { setExitCrankProgress() {}, colliders: [] },
+    // 02c: the courtyard is normally built lazily here; this suite stubs all visuals,
+    // so a stand-in yard keeps the crank's lazy-ensure path without scene access.
+    act5World: { setVisible() {}, colliders: [] },
+    syncWorldFromState() {}, lungs: new HidingBreath(),
     sound: { playWheelCrankTick() {}, playWheelCrankRelease() {}, playBlastDoorOpen() {}, playVanHornSignal() {} },
     ui: { current: 'none', setCrankProgress() {}, setHasSave() {}, clearRoomCallout() {}, showActBanner() {}, toast() {} }, beginEndingSequence,
     player: { getPose: () => ({ pos: exit, yaw: -Math.PI / 2, pitch: 0 }), flashlightMode: 'off', battery: game.battery },

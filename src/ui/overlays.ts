@@ -160,6 +160,8 @@ export interface OverlayCallbacks {
   onNotesChange: (notes: string) => void;
   onSettingsChange: (patch: Partial<UserSettings>) => void;
   onGraphicsQualityChange?: (quality: 'low' | 'medium' | 'high') => void;
+  /** R2a: read the slot again at click time — another tab may have filed one since the title painted. */
+  hasSaveNow?: () => boolean;
 }
 
 const ROOM_TITLES: Record<PlayableRoomId, string> = {
@@ -466,6 +468,14 @@ export class OverlayManager {
   private ductVisited = false;
   private syncPauseControls?: () => void;
   private hasSave = false;
+  // GameApp flips this once the world is built; a bare OverlayManager keeps true so
+  // standalone panel tests render usable controls.
+  private startupReady = true;
+  private overwriteAction: (() => void) | null = null;
+  // R4: the warning owns the keyboard while open, and hands focus back to its trigger on cancel.
+  private overwriteButtons: [HTMLButtonElement, HTMLButtonElement] | null = null;
+  private overwriteFocusIndex = 0;
+  private overwriteReturnFocus: HTMLElement | null = null;
 
   private inspectTarget: InspectTarget | null = null;
   private inspectReturnBoard = false;
@@ -487,6 +497,7 @@ export class OverlayManager {
   private pickA: ExpansionEvidenceId | null = null;
   private pickB: ExpansionEvidenceId | null = null;
   private hintsExpanded = false;
+  private boardFocusIndex = 0;
 
   private renderedDialogueKey = '';
   private statusBadgeKey = '';
@@ -534,7 +545,7 @@ export class OverlayManager {
 
     const br = el('div', 'hud-corner hud-br');
     const sc = el('div', 'hud-shortcuts');
-    sc.innerHTML = `<kbd>Tab</kbd> 卷宗 (<span class="js-case-count">0/${TOTAL_EVIDENCE}</span>) · <kbd>F</kbd> 白光 · <kbd>U</kbd> 紫外 · <kbd>C</kbd> 蹲伏 · <kbd>Esc</kbd> 暂停`;
+    sc.innerHTML = `<kbd>Tab</kbd> 卷宗 (<span class="js-case-count">0/${TOTAL_EVIDENCE}</span>) · <kbd>F</kbd> 白光 · <kbd>U</kbd> 紫外 · <kbd>C</kbd> 蹲伏 · <kbd>Esc</kbd> 合上面板/暂停`;
     this.hudCaseCount = sc.querySelector('.js-case-count') as HTMLSpanElement;
     br.append(sc);
 
@@ -607,6 +618,16 @@ export class OverlayManager {
 
   setHasSave(hasSave: boolean): void {
     this.hasSave = hasSave;
+  }
+
+  /** While false the title still paints, but shift entry waits for the world to finish building. */
+  setStartupReady(ready: boolean): void {
+    if (this.startupReady === ready) return;
+    this.startupReady = ready;
+    if (this.activeOverlay === 'title' && ready && this.lastState) {
+      this.renderedModalKey = '';
+      this.renderModal(this.lastState);
+    }
   }
 
   setGraphicsQuality(quality: 'low' | 'medium' | 'high'): void {
@@ -738,6 +759,10 @@ export class OverlayManager {
     if (overlay !== 'none') this.clearRoomCallout();
     this.lastState = state;
     if (opts?.phone) this.phoneView = opts.phone;
+    if (overlay === 'case_board') {
+      // 06a: opening the dossier from the field hands the keyboard to its own controls.
+      this.boardFocusIndex = 0;
+    }
     if (overlay === 'inspect' && opts?.inspectTarget) {
       this.inspectTarget = opts.inspectTarget;
       this.inspectReturnBoard = Boolean(opts.returnToBoard);
@@ -756,7 +781,34 @@ export class OverlayManager {
     this.renderModal(state);
     if (opts?.liftingGrate) this.modalLayer.firstElementChild?.classList.add('grate-inspection');
     this.updateHud(state, null, false);
+    if (overlay === 'case_board') this.focusBoardEntry();
     if (returningFromArchive) this.modalLayer.querySelector<HTMLButtonElement>('.js-archive-gallery')?.focus?.();
+  }
+
+  /** Focusable dossier controls in DOM order: the close button, tabs, cards' buttons, the memo. */
+  private boardControls(): HTMLElement[] {
+    const controls = [...this.modalLayer.querySelectorAll('button, textarea, input')] as HTMLElement[];
+    return controls.filter(node => !node.hidden && !(node as HTMLButtonElement).disabled);
+  }
+
+  /** Hand the keyboard to the dossier: the first control owns focus right after opening. */
+  private focusBoardEntry(): void {
+    const controls = this.boardControls();
+    if (!controls.length) return;
+    this.boardFocusIndex = 0;
+    controls[0].focus?.({ preventScroll: true });
+  }
+
+  /** 06a: Tab/Shift+Tab walk the dossier controls, wrapping around at both ends. */
+  moveBoardFocus(backwards: boolean): void {
+    const controls = this.boardControls();
+    if (!controls.length) return;
+    const active = 'activeElement' in document ? (document.activeElement as HTMLElement | null) : null;
+    let index = active ? controls.indexOf(active) : -1;
+    if (index < 0) index = Math.min(this.boardFocusIndex, controls.length - 1);
+    index = (index + (backwards ? -1 : 1) + controls.length) % controls.length;
+    this.boardFocusIndex = index;
+    controls[index].focus?.({ preventScroll: true });
   }
 
   refresh(state: GameState): void {
@@ -987,6 +1039,9 @@ export class OverlayManager {
 
   private cleanupTransientModal(): void {
     this.syncPauseControls = undefined;
+    this.overwriteAction = null;
+    this.overwriteButtons = null;
+    this.overwriteReturnFocus = null;
     this.cctv?.dispose();
     this.cctv = null;
     if (this.inspectViewer) {
@@ -1100,6 +1155,91 @@ export class OverlayManager {
     return button;
   }
 
+  get confirmPending(): boolean {
+    return this.overwriteAction !== null;
+  }
+
+  /** One shared overwrite warning for the title and the pause menu. Esc or 取消 keeps the current screen. */
+  requestOverwriteConfirm(summary: string, action: () => void, trigger?: HTMLElement): void {
+    this.cancelOverwriteConfirm(false);
+    const backdrop = el('div', 'modal-backdrop overwrite-backdrop');
+    const shell = el('section', 'modal-shell is-narrow overwrite-dialog');
+    shell.setAttribute('role', 'alertdialog');
+    shell.setAttribute('aria-modal', 'true');
+    shell.setAttribute('aria-labelledby', 'sub07-overwrite-title');
+    shell.setAttribute('aria-describedby', 'sub07-overwrite-note');
+    const header = el('div', 'modal-header');
+    const tg = el('div', 'modal-title-group');
+    const title = el('h2', 'modal-title', '覆盖存档确认');
+    title.id = 'sub07-overwrite-title';
+    tg.append(el('span', 'modal-kicker', 'CAM-04 // SAVE OVERWRITE'), title);
+    header.append(tg);
+    const body = el('div', 'modal-body');
+    const note = el('p', 'overwrite-summary', summary);
+    note.id = 'sub07-overwrite-note';
+    body.append(note);
+    const footer = el('footer', 'pause-actions');
+    const confirmBtn = el('button', 'btn btn-danger', '确认覆盖并重开');
+    confirmBtn.type = 'button';
+    const cancelBtn = el('button', 'btn', '取消 (Esc)');
+    cancelBtn.type = 'button';
+    confirmBtn.addEventListener('click', () => {
+      const run = this.overwriteAction;
+      this.cancelOverwriteConfirm(false);
+      run?.();
+    });
+    cancelBtn.addEventListener('click', () => this.cancelOverwriteConfirm());
+    this.overwriteAction = action;
+    this.overwriteButtons = [cancelBtn, confirmBtn];
+    this.overwriteFocusIndex = 0;
+    this.overwriteReturnFocus = trigger
+      ?? ('activeElement' in document ? (document.activeElement as HTMLElement | null) : null);
+    footer.append(confirmBtn, cancelBtn);
+    shell.append(header, body, footer);
+    backdrop.append(shell);
+    this.modalLayer.append(backdrop);
+    cancelBtn.focus?.({ preventScroll: true });
+  }
+
+  /** Removes the pending warning. Returns true when a dialog was open, so Esc can stay on the current screen. */
+  cancelOverwriteConfirm(restoreFocus = true): boolean {
+    const action = this.overwriteAction;
+    if (!action) return false;
+    this.overwriteAction = null;
+    this.overwriteButtons = null;
+    const trigger = this.overwriteReturnFocus;
+    this.overwriteReturnFocus = null;
+    this.modalLayer.querySelectorAll('.overwrite-backdrop').forEach(node => node.remove());
+    // R4b: cancelling hands focus back to the control that opened the warning.
+    if (restoreFocus) trigger?.focus?.({ preventScroll: true });
+    return true;
+  }
+
+  /** R4a: Tab/Shift+Tab cycle between the two warning buttons instead of escaping to the page. */
+  moveOverwriteFocus(backwards: boolean): void {
+    const buttons = this.overwriteButtons;
+    if (!buttons) return;
+    const active = 'activeElement' in document ? (document.activeElement as HTMLElement | null) : null;
+    let index = active ? buttons.indexOf(active as HTMLButtonElement) : -1;
+    if (index < 0) index = Math.min(this.overwriteFocusIndex, buttons.length - 1);
+    index = (index + (backwards ? -1 : 1) + buttons.length) % buttons.length;
+    this.overwriteFocusIndex = index;
+    buttons[index].focus?.({ preventScroll: true });
+  }
+
+  /** Ask before a stored investigation is replaced. First-time runs with no slot start in one click. */
+  private beginNewShift(summary: string, action: () => void, trigger: HTMLElement): void {
+    // The shift entries stay inert until the world has finished building behind the loading title.
+    if (!this.startupReady) return;
+    // R2a: decide from the slot readable right now, not from the one seen when this screen painted.
+    const hasSave = this.cb.hasSaveNow?.() ?? this.hasSave;
+    if (!hasSave) {
+      action();
+      return;
+    }
+    this.requestOverwriteConfirm(summary, action, trigger);
+  }
+
   private renderTitleScreen(): void {
     const screen = el('div', 'title-screen');
     const left = el('div', 'title-left');
@@ -1114,18 +1254,30 @@ export class OverlayManager {
       ),
     );
     const actions = el('div', 'title-actions');
-    const startBtn = el('button', 'btn btn-primary', '开始夜班清场');
+    const startBtn = el('button', `btn${this.hasSave ? '' : ' btn-primary'}`, '开始夜班清场');
     startBtn.type = 'button';
-    startBtn.addEventListener('click', () => this.cb.onStartNew());
-    actions.append(startBtn);
-
+    startBtn.disabled = !this.startupReady;
+    startBtn.addEventListener('click', () =>
+      this.beginNewShift('存档里还留着上一轮调查的进度。开始新的夜班会把它整个覆盖，该操作无法撤销。', () => this.cb.onStartNew(), startBtn));
     if (this.hasSave) {
-      const contBtn = el('button', 'btn', '继续上次调查');
+      // A returning investigator should land on their own case first, not on a destructive restart.
+      const contBtn = el('button', 'btn btn-primary', '继续上次调查');
       contBtn.type = 'button';
-      contBtn.addEventListener('click', () => this.cb.onContinue());
-      actions.append(contBtn);
+      contBtn.disabled = !this.startupReady;
+      contBtn.addEventListener('click', () => {
+        if (!this.startupReady) return;
+        this.cb.onContinue();
+      });
+      actions.append(contBtn, startBtn);
+    } else {
+      actions.append(startBtn);
     }
     actions.append(this.archiveButton());
+    if (!this.startupReady) {
+      const loading = el('div', 'title-loading', '正在准备封存站场景…');
+      loading.setAttribute('role', 'status');
+      left.append(loading);
+    }
     left.append(actions);
 
     const right = el('aside', 'title-right');
@@ -1137,10 +1289,10 @@ export class OverlayManager {
       ['F / U', '白光手电 / 365nm 紫外检漏灯'],
       ['E', '检视实物、躲入掩体、按住摇闸、', '操作设备'],
       ['空格', '在藏身处按住屏息，松开换气'],
-      ['Tab', '打开案件卷宗、人物档案与拆谎台'],
+      ['Tab', '打开卷宗并把焦点移入其中；再按 Tab / Shift+Tab', '在卷宗控件间移动'],
       ['P', '取出或收起自己的手机（取回后）'],
       ['1 - 5', '对讲机对话分支快速回应'],
-      ['Esc', '关闭界面 / 暂停与音量设置'],
+      ['Esc', '合上卷宗或关闭面板；探索时打开暂停与音量设置'],
     ];
     for (const [k, v, finalAction] of items) {
       const detail = el('span', '', v);
@@ -1764,7 +1916,7 @@ export class OverlayManager {
       el('span', 'modal-kicker', `${ACT_META[act5?.active ? 5 : state.act].title} // 物证 ${found.length}/${total} · 戳穿谎言 ${solvedIds.length}/${links.length}`),
       el('h2', 'modal-title', '许明的随身案件卷宗'),
     );
-    const close = el('button', 'btn btn-ghost', '合上卷宗 (Tab / Esc)');
+    const close = el('button', 'btn btn-ghost', '合上卷宗 (Esc)');
     close.type = 'button';
     close.addEventListener('click', () => this.cb.onCloseOverlay());
     header.append(tg, close);
@@ -2160,7 +2312,8 @@ export class OverlayManager {
     };
     const resume = action('继续调查', 'btn btn-primary', this.cb.onResume);
     primary.append(resume, action('立即存档', 'btn', this.cb.onSave), action('返回标题', 'btn', this.cb.onReturnTitle));
-    const reset = action('重开本夜班', 'btn btn-danger', this.cb.onReset);
+    const reset = action('重开本夜班', 'btn btn-danger', () =>
+      this.beginNewShift('重开本夜班会覆盖当前存档里的调查进度，该操作无法撤销。', () => this.cb.onReset(), reset));
     footer.append(primary, reset);
     shell.append(header, body, footer);
     backdrop.append(shell);

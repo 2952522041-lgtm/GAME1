@@ -95,6 +95,7 @@ beforeAll(() => {
   vi.stubGlobal('requestAnimationFrame', () => 1);
   vi.stubGlobal('cancelAnimationFrame', () => {});
   app = new GameApp(root as unknown as HTMLElement);
+  app.completeStartup();
 });
 beforeEach(() => {
   slots.clear();
@@ -463,7 +464,7 @@ describe('the ten playable locations', () => {
   });
 
   it('connects the ladder and exit stairs to labelled arrivals, evidence sites and the tin guardhouse floor', () => {
-    const exterior = app['act5World'];
+    const exterior = app['act5World']!;
     const arrivals = { 'LOFT-08': 'loft_arrival', 'SUR-08': 'yard_arrival', 'GATE-09': 'gate_arrival' } as const;
     expect(Object.keys(EXPANSION_ROOMS).sort()).toEqual(Object.keys(arrivals).sort());
     for (const room of Object.keys(arrivals) as (keyof typeof arrivals)[]) {

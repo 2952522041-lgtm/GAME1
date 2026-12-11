@@ -45,12 +45,20 @@ export interface HidingSpotPose {
   exitPos: [number, number, number];
 }
 
+/** One measured slice of the underground build: shared material prep, a room, or the final batch pass. */
+export interface BuildStage {
+  label: string;
+  ms: number;
+}
+
 export interface BunkerWorld {
   colliders: ColliderBox[];
   loftColliders: ColliderBox[];
   getCollidersAtElevation(y: number): ColliderBox[];
   updateLoftState(state: LoftState, dt: number, serviceOpen?: boolean): void;
   interactables: THREE.Object3D[];
+  /** Per-stage build timings (shared materials, each room, final batch pass) for startup profiling. */
+  buildProfile: readonly BuildStage[];
   updatePowerVisuals(zones: Record<PowerZoneId, boolean>, blackoutActive: boolean, overloaded: boolean, dt: number,
     player?: XYZ): void;
   releaseIsolationDoorFromInside(x: number, z: number): boolean;
@@ -392,6 +400,16 @@ function captureCamera(renderer: THREE.WebGLRenderer, scene: THREE.Scene, camera
 }
 
 export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
+  const buildProfile: BuildStage[] = [];
+  const prologueStart = performance.now();
+  const stage = <T>(label: string, run: () => T): T => {
+    const start = performance.now();
+    try {
+      return run();
+    } finally {
+      buildProfile.push({ label, ms: performance.now() - start });
+    }
+  };
   const root = group(scene, 'SUB-07 · Night clearance');
   const priorEnvironment = scene.environment, priorIntensity = scene.environmentIntensity;
   const environment = bunkerEnvironment();
@@ -3381,13 +3399,22 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
     }};
   }
 
-  const observationWindow=buildWindow();
-  const control=buildControl(), corridor=buildCorridor(), exit=buildExit();
-  const power=buildPower(), dorm=buildDorm(), archive=buildArchive(), duct=buildDuct();
-  const isolation=buildIsolation();
-  const northLoft=buildNorthLoft(), actors=buildActors(northLoft), lanternPass=buildLanternPass(), lights=buildLights(power);
-  const loft=buildLoftWorld(root,register,{concrete,wood,steel});
-  const runner=buildHuman('Shen Lan on the surface steps',true,exit.exterior,'steps');
+  buildProfile.push({ label: '共用材质 · PBR 贴图与几何原型', ms: performance.now() - prologueStart });
+  const observationWindow=stage('CR-01 · 观察窗与玻璃', buildWindow);
+  const control=stage('CR-01 · 值班总控室', buildControl);
+  const corridor=stage('COR-02 · 中央主廊', buildCorridor);
+  const exit=stage('EXIT-00 · 地表台阶与出口', buildExit);
+  const power=stage('PWR-03 · 配电与旧泵房', buildPower);
+  const dorm=stage('DOR-04 · 宿舍与医务角', buildDorm);
+  const archive=stage('ARC-05 · 监控档案室', buildArchive);
+  const duct=stage('DUCT-07 · 检修暗室', buildDuct);
+  const isolation=stage('ISO-06 · 隔离室', buildIsolation);
+  const northLoft=stage('LOFT-08 · 北阁夹层', buildNorthLoft);
+  const actors=stage('人物 · 橱窗人影与巡灯者', () => buildActors(northLoft));
+  const lanternPass=stage('提灯经过', buildLanternPass);
+  const lights=stage('灯光总装', () => buildLights(power));
+  const loft=stage('LOFT-08 · loftWorldBuilder 接入', () => buildLoftWorld(root,register,{concrete,wood,steel}));
+  const runner=stage('地表台阶上的沈岚', () => buildHuman('Shen Lan on the surface steps',true,exit.exterior,'steps'));
   runner.actor.scale.set(.92,.99,.95);
   const rainFinishes=new Set<THREE.MeshStandardMaterial>();
   runner.actor.traverse(o=>{
@@ -3398,12 +3425,14 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
   const stationFog=scene.fog instanceof THREE.FogExp2 ? scene.fog : null;
   const nightColor=stationFog?.color.clone(),nightDensity=stationFog?.density??0;
   const morningColor=new THREE.Color(0x99afb6);
-  bakeContactDecals();
-  batchHardware(root);
-  mergeStaticMeshes(root);
-  pruneSmallShadows(root);
-  root.updateWorldMatrix(true,true);
-  const invalidatePick=installPickOcclusion(root);
+  const invalidatePick=stage('收尾 · 贴花烘焙/合批/阴影裁剪/拾取遮挡', () => {
+    bakeContactDecals();
+    batchHardware(root);
+    mergeStaticMeshes(root);
+    pruneSmallShadows(root);
+    root.updateWorldMatrix(true,true);
+    return installPickOcclusion(root);
+  });
   const roomGroups: Partial<Record<RoomId | 'LOFT-08', THREE.Object3D>> = {
     'CR-01': root.getObjectByName('CR-01 · 值班总控室'),
     'COR-02': root.getObjectByName('COR-02 · 中央主廊'),
@@ -3707,6 +3736,7 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
   exit.set(0); exit.crank(0);
   return {
     colliders,interactables,getRoomAt,sightBlocked,isLookingAtObservationGlass,updatePowerVisuals,renderCctvConsoleFrame,
+    buildProfile,
     loftColliders:loft.colliders, setTitleMonitorTime:control.setTitleMonitorTime,
     getCollidersAtElevation(y) { return y>=4.5 ? loft.colliders : colliders; },
     updateLoftState(state,dt,serviceOpen=state.playerInLoft) {

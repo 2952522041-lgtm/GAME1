@@ -990,6 +990,9 @@ function beamDust() {
   return points;
 }
 
+/** Draw counter for the evidence loupe, published through the app's perf hook. */
+export const inspectViewerStats = { renders: 0 };
+
 export class InspectViewer {
   readonly renderer: THREE.WebGLRenderer;
   readonly scene = new THREE.Scene();
@@ -1372,6 +1375,7 @@ export class InspectViewer {
     this.camera.position.z = Math.max(this.radius + this.camera.near * 2, this.fit * this.smoothZoom);
     this.illuminate(dt);
     if (!this.running) return;
+    inspectViewerStats.renders++;
     this.renderer.render(this.scene, this.camera);
     if (this.running) this.frame = requestAnimationFrame(this.tick);
   };

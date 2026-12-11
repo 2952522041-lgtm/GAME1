@@ -25,10 +25,13 @@ export class ViewNode extends EventTarget {
   getAttribute(key: string) { return this.attributes.get(key); }
   click() { this.dispatchEvent(new Event('click')); }
   querySelectorAll(selector: string): ViewNode[] {
+    // Comma-separated selectors let callers walk controls of several tags in one pass.
+    const parts = selector.split(',').map(part => part.trim());
+    const matches = (node: ViewNode) => parts.some(part =>
+      part.startsWith('.') ? node.classList.contains(part.slice(1)) : node.tagName === part);
     return this.children.flatMap(child => {
       if (!(child instanceof ViewNode)) return [];
-      const matches = selector.startsWith('.') ? child.classList.contains(selector.slice(1)) : child.tagName === selector;
-      return [...(matches ? [child] : []), ...child.querySelectorAll(selector)];
+      return [...(matches(child) ? [child] : []), ...child.querySelectorAll(selector)];
     });
   }
   querySelector(selector: string) { return this.querySelectorAll(selector)[0]; }

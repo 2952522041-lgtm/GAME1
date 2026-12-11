@@ -5,6 +5,7 @@ import { GameApp, FloorFpsController } from '../src/game/GameApp';
 import { sampleAct5Ending } from '../src/graphics/act5Choreography';
 import { BODYCAM_EXPOSURE } from '../src/graphics/bodycamPost';
 import { createInitialAct5State } from '../src/systems/act5Engine';
+import { loadCaseArchive, recordRunOutcome, saveCaseArchive } from '../src/systems/dossierArchive';
 import { SAVE_KEY, loadGameState } from '../src/systems/saveSystem';
 import { createInitialGameState, discoverDocument } from '../src/systems/storyEngine';
 import { DEFAULT_USER_SETTINGS, type GameState } from '../src/types';
@@ -96,6 +97,7 @@ afterEach(() => {
 
 function game() {
   const root = new Element(), app = new GameApp(root as unknown as HTMLElement);
+  app.completeStartup();
   mounted.push(app);
   return { root, app };
 }
@@ -307,6 +309,268 @@ describe('preferences and the pause menu', () => {
     button(resumed.root, '继续上次调查').click();
     board();
     expect(chips()).toContain('??? 0/1');
+  });
+
+  it('02b paints the title with a loading state first and opens the entries exactly once the world is ready', () => {
+    const root = new Element(), app = new GameApp(root as unknown as HTMLElement);
+    mounted.push(app);
+    const entry = () => root.querySelector('.title-actions')!.querySelectorAll('button')[0] as Element & { disabled?: boolean };
+    // Phase 1: the title is up, the loading status is visible and the shift entries are inert.
+    expect(root.querySelector('.title-loading')?.text).toContain('正在准备封存站场景');
+    expect(entry().text).toBe('开始夜班清场');
+    expect(entry().disabled).toBe(true);
+    entry().click();
+    entry().click();
+    expect(app['ui'].current).toBe('title');
+    expect(entries.has(SAVE_KEY)).toBe(false);
+    // Phase 2: the status clears, the entry opens and one click starts the investigation.
+    app.completeStartup();
+    expect(root.querySelector('.title-loading')).toBeUndefined();
+    expect(entry().disabled).toBe(false);
+    entry().click();
+    expect(app['ui'].current).toBe('none');
+    expect(loadGameState()?.started).toBe(true);
+    // 02c: an underground start never builds the Act 5 courtyard.
+    expect(app['act5World']).toBeNull();
+    expect(app['act5WorldBuilds']).toBe(0);
+  });
+
+  it('06a hands the keyboard to the dossier: Tab walks in and around, the memo keeps Tab live, Esc exits', () => {
+    const { root, app } = game();
+    button(root, '开始夜班清场').click();
+    const tabPress = (shift = false) => {
+      const event = Object.assign(new Event('keydown', { cancelable: true }), { code: 'Tab', repeat: false, shiftKey: shift });
+      window.dispatchEvent(event);
+      return event;
+    };
+    // Exploring: Tab opens the dossier and lands focus on its first control.
+    expect(tabPress().defaultPrevented).toBe(true);
+    expect(app['ui'].current).toBe('case_board');
+    expect(focused?.text).toBe('合上卷宗 (Esc)');
+    // Shift+Tab wraps around the end of the control list…
+    tabPress(true);
+    expect(focused?.text).toContain('三级温和提示');
+    // …and Tab wraps back to the start.
+    tabPress();
+    expect(focused?.text).toBe('合上卷宗 (Esc)');
+    tabPress();
+    expect(focused?.text).toBe('物证与谎言拆穿台');
+    tabPress();
+    expect(focused?.text).toBe('人物档案与携带物品');
+    // Walk forward into the memo textarea, skipping disabled controls such as the compare button.
+    let guard = 0;
+    while ((focused?.tagName ?? '') !== 'textarea' && guard++ < 12) tabPress();
+    expect(focused?.tagName).toBe('textarea');
+    expect(app['ui']['caseTab']).toBe('evidence');
+    // Tab inside the memo moves focus instead of inserting a tab character.
+    const memo = focused as Element & { value: string };
+    memo.value = '怀疑对象：自称周海的人';
+    const inMemo = tabPress();
+    expect(inMemo.defaultPrevented).toBe(true);
+    expect(focused?.tagName).not.toBe('textarea');
+    // Shift+Tab walks back into the memo; another one leaves it again.
+    tabPress(true);
+    expect(focused?.tagName).toBe('textarea');
+    tabPress(true);
+    expect(focused?.tagName).not.toBe('textarea');
+    // Esc closes the dossier and hands input back to the field.
+    press('Escape');
+    expect(app['ui'].current).toBe('none');
+    // A fresh Tab reopens it with focus inside again.
+    tabPress();
+    expect(app['ui'].current).toBe('case_board');
+    expect(focused?.text).toBe('合上卷宗 (Esc)');
+    press('Escape');
+  });
+
+  it('01a ranks Continue first with the primary style whenever a slot exists and keeps a first run one-click', () => {
+    const { root, app } = game();
+    const order = () => root.querySelector('.title-actions')!.querySelectorAll('button');
+    expect(order().map(b => b.text)).toEqual(['开始夜班清场', '案卷归档 (0 / 7)']);
+    expect(order()[0].classList.contains('btn-primary')).toBe(true);
+    expect(root.querySelector('.title-loading')).toBeUndefined();
+    // A fresh storage area starts the shift in a single click with no warning.
+    button(root, '开始夜班清场').click();
+    expect(app['ui'].current).toBe('none');
+    expect(app['ui'].confirmPending).toBe(false);
+    press('Escape');
+    button(root, '返回标题').click();
+    // With a slot present, Continue leads the panel and owns the primary style.
+    const saved = order();
+    expect(saved.map(b => b.text)).toEqual(['继续上次调查', '开始夜班清场', '案卷归档 (0 / 7)']);
+    expect(saved[0].classList.contains('btn-primary')).toBe(true);
+    expect(saved[1].classList.contains('btn-primary')).toBe(false);
+    expect(root.querySelector('.title-loading')).toBeUndefined();
+  });
+
+  it('01b shares one overwrite warning between the title and the pause menu, with Cancel focused', () => {
+    const { root, app } = game();
+    button(root, '开始夜班清场').click();
+    const checkpoint = entries.get(SAVE_KEY)!;
+    press('Escape');
+    button(root, '重开本夜班').click();
+    expect(app['ui'].current).toBe('pause');
+    expect(app['ui'].confirmPending).toBe(true);
+    expect(focused!.text).toBe('取消 (Esc)');
+    // Esc or the Cancel button both return to the pause menu with the slot intact.
+    press('Escape');
+    expect(app['ui'].confirmPending).toBe(false);
+    expect(app['ui'].current).toBe('pause');
+    expect(entries.get(SAVE_KEY)).toBe(checkpoint);
+    button(root, '重开本夜班').click();
+    button(root, '取消 (Esc)').click();
+    expect(app['ui'].current).toBe('pause');
+    expect(app['ui'].confirmPending).toBe(false);
+    // The same dialog guards a new night started from the title.
+    button(root, '返回标题').click();
+    const stored = entries.get(SAVE_KEY)!;
+    button(root, '开始夜班清场').click();
+    expect(app['ui'].current).toBe('title');
+    expect(focused!.text).toBe('取消 (Esc)');
+    press('Escape');
+    expect(app['ui'].current).toBe('title');
+    expect(entries.get(SAVE_KEY)).toBe(stored);
+    expect(app['ui'].confirmPending).toBe(false);
+  });
+
+  it('R2b re-checks the slot at click time so a checkpoint filed by another page is never overwritten silently', () => {
+    // Page A opens the title while storage is empty; page B shares the same store.
+    const a = game();
+    expect(button(a.root, '开始夜班清场')).toBeDefined();
+    const b = game();
+    button(b.root, '开始夜班清场').click();
+    b.app['state'] = { ...b.app['state'], notes: '来自 B' };
+    expect(b.app['persist']()).toBe(true);
+    const filed = entries.get(SAVE_KEY)!;
+    // A never refreshed: its stale title must still ask before replacing B's slot.
+    button(a.root, '开始夜班清场').click();
+    expect(a.app['ui'].current).toBe('title');
+    expect(a.app['ui'].confirmPending).toBe(true);
+    // Esc keeps A on the title and B's checkpoint byte-for-byte intact.
+    press('Escape');
+    expect(a.app['ui'].confirmPending).toBe(false);
+    expect(a.app['ui'].current).toBe('title');
+    expect(entries.get(SAVE_KEY)).toBe(filed);
+    expect(loadGameState()?.notes).toBe('来自 B');
+    // Only an explicit confirmation writes the new night shift.
+    button(a.root, '开始夜班清场').click();
+    button(a.root, '确认覆盖并重开').click();
+    expect(a.app['ui'].current).toBe('none');
+    expect(loadGameState()).toMatchObject({ started: true, act: 1, notes: '' });
+    // B's page stays open with its own investigation untouched throughout.
+    expect(b.app['state'].notes).toBe('来自 B');
+  });
+
+  it('01c writes the replacement checkpoint before switching and keeps the old slot readable when the store fails', () => {
+    const { root, app } = game();
+    button(root, '开始夜班清场').click();
+    app['state'] = discoverDocument(app['state'], 'DOC-ORDER');
+    press('Escape');
+    button(root, '立即存档').click();
+    const checkpoint = entries.get(SAVE_KEY)!;
+    expect(loadGameState()?.discoveredDocuments).toContain('DOC-ORDER');
+    // A filed cross-run dossier must survive every restart attempt untouched.
+    const filed = recordRunOutcome(loadCaseArchive(), { endingId: 'true_dawn_escape', elapsedSec: 123,
+      evidenceIds: [], contradictions: [], loftVisited: false, act5Reached: false });
+    expect(saveCaseArchive(filed)).toBe(true);
+    // A rejected write leaves the player paused, the old slot readable and the failure surfaced.
+    const failing = vi.spyOn(localStorage, 'setItem').mockImplementation(() => { throw new Error('quota'); });
+    button(root, '重开本夜班').click();
+    button(root, '确认覆盖并重开').click();
+    expect(app['ui'].current).toBe('pause');
+    expect(root.querySelector('.toast-stack').text).toContain('写入失败');
+    expect(entries.get(SAVE_KEY)).toBe(checkpoint);
+    expect(loadGameState()?.discoveredDocuments).toContain('DOC-ORDER');
+    expect(loadCaseArchive().unlockedEndings).toContain('true_dawn_escape');
+    failing.mockRestore();
+    // Once the store recovers the retry switches to the fresh night and the archive survives.
+    button(root, '重开本夜班').click();
+    button(root, '确认覆盖并重开').click();
+    expect(app['ui'].current).toBe('none');
+    expect(loadGameState()).toMatchObject({ started: true, act: 1, ending: 'none' });
+    expect(loadGameState()?.discoveredDocuments).toEqual([]);
+    expect(loadCaseArchive().unlockedEndings).toContain('true_dawn_escape');
+    press('Escape');
+    button(root, '返回标题').click();
+    button(root, '继续上次调查').click();
+    expect(app['ui'].current).toBe('none');
+    expect(app['state'].discoveredDocuments).toEqual([]);
+    expect(app['state'].discoveredEvidence).toEqual([]);
+  });
+
+  it('R3a/R3b lets a first night run in memory when the store is blocked and saves it once storage recovers', () => {
+    const { root, app } = game();
+    const failing = vi.spyOn(localStorage, 'setItem').mockImplementation(() => { throw new Error('quota'); });
+    // One click enters the control room even though the fresh checkpoint cannot be written.
+    button(root, '开始夜班清场').click();
+    expect(app['ui'].current).toBe('none');
+    expect(app['state'].currentRoom).toBe('CR-01');
+    expect(root.querySelector('.toast-stack').text).toContain('尚未保存');
+    expect(entries.has(SAVE_KEY)).toBe(false);
+    // The investigator can move and open the dossier while the save is pending.
+    window.__SUB07_DEBUG__!.teleport!([-0.6, 1.65, 2.35], Math.PI);
+    document.dispatchEvent(Object.assign(new Event('keydown'), { code: 'KeyW' }));
+    for (let i = 0; i < 30; i++) app['tick'](app['lastFrameMs'] + 16);
+    document.dispatchEvent(Object.assign(new Event('keyup'), { code: 'KeyW' }));
+    expect(app['player'].getPose().pos[2]).toBeGreaterThan(2.45);
+    press('Tab');
+    expect(app['ui'].current).toBe('case_board');
+    const memo = root.querySelector('.notes-area') as Element & { value: string };
+    memo.value = '存储恢复前的备忘';
+    memo.dispatchEvent(new Event('input'));
+    expect(app['state'].notes).toBe('存储恢复前的备忘');
+    press('Escape');
+    // Storage recovers; a manual save files the memo and re-enables Continue after a refresh.
+    failing.mockRestore();
+    press('Escape');
+    button(root, '立即存档').click();
+    expect(root.querySelector('.toast-stack').text).toContain('已保存');
+    expect(loadGameState()?.notes).toBe('存储恢复前的备忘');
+    const resumed = game();
+    button(resumed.root, '继续上次调查').click();
+    expect(resumed.app['ui'].current).toBe('none');
+    expect(resumed.app['state'].notes).toBe('存储恢复前的备忘');
+  });
+
+  it('R4a/R4b traps Tab inside the overwrite warning and returns focus to the trigger on cancel', () => {
+    const { root, app } = game();
+    button(root, '开始夜班清场').click();
+    press('Escape');
+    button(root, '返回标题').click();
+    const stored = entries.get(SAVE_KEY)!;
+    const tab = (shift = false) => {
+      const event = Object.assign(new Event('keydown', { cancelable: true }), { code: 'Tab', repeat: false, shiftKey: shift });
+      window.dispatchEvent(event);
+      return event;
+    };
+    // Title entry: a full forward and backward circle stays on the two warning buttons.
+    const start = button(root, '开始夜班清场');
+    start.click();
+    expect(app['ui'].confirmPending).toBe(true);
+    expect(focused!.text).toBe('取消 (Esc)');
+    expect(tab().defaultPrevented).toBe(true);
+    expect(focused!.text).toBe('确认覆盖并重开');
+    tab(); expect(focused!.text).toBe('取消 (Esc)');
+    tab(true); expect(focused!.text).toBe('确认覆盖并重开');
+    tab(true); expect(focused!.text).toBe('取消 (Esc)');
+    // Esc closes only the warning; focus returns to the title trigger and the slot is intact.
+    press('Escape');
+    expect(app['ui'].confirmPending).toBe(false);
+    expect(app['ui'].current).toBe('title');
+    expect(focused).toBe(start);
+    expect(entries.get(SAVE_KEY)).toBe(stored);
+    // Pause entry: the Cancel button restores focus to 重开本夜班.
+    button(root, '继续上次调查').click();
+    press('Escape');
+    const reset = button(root, '重开本夜班');
+    reset.click();
+    expect(focused!.text).toBe('取消 (Esc)');
+    tab(); expect(focused!.text).toBe('确认覆盖并重开');
+    button(root, '取消 (Esc)').click();
+    expect(app['ui'].current).toBe('pause');
+    expect(app['ui'].confirmPending).toBe(false);
+    expect(focused).toBe(reset);
+    expect(entries.get(SAVE_KEY)).toBe(stored);
   });
 });
 

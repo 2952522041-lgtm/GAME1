@@ -393,7 +393,7 @@ describe('breathing under cover', () => {
     const player = { setFlashlightMode: vi.fn(), setEnabled: vi.fn(), setPose: vi.fn(), flashlightMode: 'off',
       getPose: () => ({ pos: [5.62, 1.5, -3.19], yaw: 0, pitch: 0 }), battery: 80 };
     const ui = { current: 'none', setHidingOverlay: vi.fn(), handleDialogueHotkeys: () => false,
-      handleCctvKey: vi.fn(), stopCctvPan: vi.fn(), setHasSave: vi.fn() };
+      handleCctvKey: vi.fn(), stopCctvPan: vi.fn(), setHasSave: vi.fn(), cancelOverwriteConfirm: () => false };
     Object.assign(app, { state: { ...createInitialGameState(), started: true }, lungs, sound, player, ui, listeners,
       camera: new THREE.PerspectiveCamera(), hideFromPos: new THREE.Vector3(), renderer: { domElement: new EventTarget() } });
     const locker: HidingSpotPose = { id: 'hide_arc_cabinet', roomId: 'ARC-05', label: '档案室空铁皮柜',

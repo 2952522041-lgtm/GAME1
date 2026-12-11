@@ -7,7 +7,7 @@ import { ACT5_CALL_CLUES, EXPANSION_CALLOUTS, EXPANSION_CONTRADICTIONS, EXPANSIO
 import { ACT5_ENDING_DURATIONS, crossedAct5Cues, LOFT_CLIMB_SECONDS, sampleAct5Ending, sampleLoftClimb,
   type Act5Cue, type Act5EndingType } from '../graphics/act5Choreography';
 import { buildAct5World, type Act5World, type Act5InteractableDef } from '../graphics/act5WorldBuilder';
-import { isExpansionInspectId, type ExpansionInspectId } from '../graphics/inspectViewer';
+import { inspectViewerStats, isExpansionInspectId, type ExpansionInspectId } from '../graphics/inspectViewer';
 import { LOFT_FLOOR_Y, LOFT_STEP_OFF } from '../graphics/loftWorldBuilder';
 import { BODYCAM_EXPOSURE, BodycamOverlay, configureRealisticRenderer } from '../graphics/bodycamPost';
 import { ENDING_SECONDS, SKIP_AFTER_SECONDS, crossedEndingCues, fallSightline, sampleEnding,
@@ -22,7 +22,7 @@ import { acceptGuCall, answerGatePhone, atAct5Waypoint, attemptAct5Escape, callA
   type Act5StealthInput, type PolicePhone } from '../systems/act5Engine';
 import { stepHorrorDirector } from '../systems/horrorDirector';
 import { loadCaseArchive, recordRunOutcome, saveCaseArchive, type ArchiveEndingId } from '../systems/dossierArchive';
-import { SAVE_KEY, clearGameState, hasSavedGame, loadGameState, restoreExpansion, saveGameState } from '../systems/saveSystem';
+import { SAVE_KEY, hasSavedGame, loadGameState, restoreExpansion, saveGameState } from '../systems/saveSystem';
 import { collectLoftItem, collectLoftTape, createInitialLoftState, discoverLoftDocument, dropLoftBolt,
   enterLoft, exitLoft, getLoftConfrontation, getLoftDialogueContext, getLoftSurveillance, readLoftLogUnderUv,
   releaseLoftHatch, sabotageLoftPa, stepLoftUrgency, type LoftState } from '../systems/loftEngine';
@@ -218,10 +218,12 @@ export class GameApp {
   private readonly renderer: THREE.WebGLRenderer;
   private readonly scene: THREE.Scene;
   private readonly camera: THREE.PerspectiveCamera;
-  private readonly world: BunkerWorld;
-  private readonly act5World: Act5World;
-  private readonly exteriorColliders: readonly ColliderBoxLike[];
-  private readonly player: FloorFpsController;
+  // Phase-2 fields: assigned in completeStartup() so the title can paint first.
+  private world!: BunkerWorld;
+  /** Built lazily at the surface exit; every activation path funnels through ensureAct5World(). */
+  private act5World: Act5World | null = null;
+  private exteriorColliders: readonly ColliderBoxLike[] = [];
+  private player!: FloorFpsController;
   private readonly sound: SoundEngine;
   private readonly bodycam: BodycamOverlay;
   private readonly ui: OverlayManager;
@@ -276,8 +278,53 @@ export class GameApp {
   private lampBeforeCctv: FlashlightMode = 'off';
   private relockAfterCctv = false;
   private readonly listeners = new AbortController();
+  // Startup telemetry (02a/02d) and scene-draw counters (04a). Cheap scalars, always on.
+  private readonly startupMarks: Record<string, number> = {};
+  private mainRenders = 0;
+  private act5WorldBuilds = 0;
+  private act5WorldBuildMs = 0;
+
+  private markStartup(label: string): void {
+    this.startupMarks[label] = performance.now();
+    this.publishStartupPerf();
+  }
+
+  /** The Act 5 courtyard is only built once the investigation can actually reach it (02c). */
+  private ensureAct5World(): Act5World {
+    if (this.act5World) return this.act5World;
+    const start = performance.now();
+    this.act5World = buildAct5World(this.scene);
+    this.act5WorldBuilds++;
+    this.act5WorldBuildMs = performance.now() - start;
+    this.act5World.setVisible(false);
+    this.exteriorColliders = [...this.world.colliders, ...this.act5World.colliders];
+    this.publishStartupPerf();
+    return this.act5World;
+  }
+
+  private publishStartupPerf(): void {
+    const host = window as unknown as Record<string, unknown>;
+    const perf = (host.__SUB07_PERF__ ?? {}) as Record<string, unknown>;
+    // Merge so a titlePainted stamp written by main.ts survives later publishes.
+    perf.marks = { ...(perf.marks ?? {}), ...this.startupMarks };
+    perf.bunkerStages = this.world?.buildProfile ?? [];
+    perf.act5WorldBuilds = this.act5WorldBuilds;
+    perf.act5WorldBuildMs = this.act5WorldBuildMs;
+    perf.mainRenders = () => this.mainRenders;
+    perf.inspectRenders = () => inspectViewerStats.renders;
+    host.__SUB07_PERF__ = perf;
+  }
+
+  /** Every presented main-scene frame goes through here so the draw counter (04a) stays exact. */
+  private renderMainScene(): void {
+    this.mainRenders++;
+    this.renderer.render(this.scene, this.camera);
+  }
 
   constructor(host: HTMLElement) {
+    // Phase 1 is deliberately light so the browser can paint the title before the
+    // synchronous underground build runs in completeStartup().
+    this.markStartup('constructorStart');
     this.host = host;
     this.settings = this.loadSettings();
     this.graphicsQuality = this.loadGraphicsQuality();
@@ -293,14 +340,6 @@ export class GameApp {
 
     this.bodycam = new BodycamOverlay(this.host, this.renderer.domElement);
     this.applyGraphicsQuality(this.graphicsQuality, false);
-    this.world = buildBunkerWorld(this.scene);
-    this.act5World = buildAct5World(this.scene);
-    this.act5World.setVisible(false);
-    this.exteriorColliders = [...this.world.colliders, ...this.act5World.colliders];
-    this.player = new FloorFpsController(this.camera, this.renderer.domElement, this.scene, this.world.colliders);
-    this.player.sensitivity = this.settings.sensitivity;
-    this.player.reduceMotion = this.settings.reduceMotion;
-    this.player.setEnabled(false);
 
     this.sound = new SoundEngine();
     this.sound.setMasterVolume(this.settings.volume);
@@ -318,11 +357,7 @@ export class GameApp {
         const ok = this.persist();
         this.ui.toast(ok ? '已保存当前调查进度。' : '存档失败，浏览器存储受限。', ok ? 'green' : 'amber');
       },
-      onReset: () => {
-        clearGameState();
-        this.ui.setHasSave(false);
-        this.startNewInvestigation();
-      },
+      onReset: () => this.startNewInvestigation(),
       onCloseOverlay: () => this.closeOverlay(),
       onOpenArchiveGallery: () => this.openOverlay('archive_gallery'),
       onOpenCaseBoard: () => this.openOverlay('case_board'),
@@ -363,18 +398,37 @@ export class GameApp {
       },
       onSettingsChange: (patch) => this.applySettings(patch),
       onGraphicsQualityChange: (q) => this.applyGraphicsQuality(q, true),
+      hasSaveNow: () => hasSavedGame(),
     });
 
     this.ui.setHasSave(hasSavedGame());
     this.ui.setSettings(this.settings);
     this.ui.setGraphicsQuality(this.graphicsQuality);
+    this.ui.setStartupReady(false);
     this.ui.show('title', this.state);
+    this.markStartup('titleShown');
 
     this.bindEvents();
     this.exposeDebugHook();
+  }
+
+  /** Phase 2 of boot: build the playable world and open the loop. Paints the title first in the browser. */
+  completeStartup(): void {
+    if (this.world) return;
+    this.markStartup('worldBuildStart');
+    this.world = buildBunkerWorld(this.scene);
+    this.markStartup('worldBuildEnd');
+    // Act 5 courtyard is deferred until the investigation approaches the surface exit (02c).
+    this.exteriorColliders = [...this.world.colliders];
+    this.player = new FloorFpsController(this.camera, this.renderer.domElement, this.scene, this.world.colliders);
+    this.player.sensitivity = this.settings.sensitivity;
+    this.player.reduceMotion = this.settings.reduceMotion;
+    this.player.setEnabled(false);
     this.syncWorldFromState(true);
+    this.ui.setStartupReady(true);
     this.lastFrameMs = performance.now();
     this.renderer.setAnimationLoop(this.tick);
+    this.markStartup('startupReady');
   }
 
   private loadGraphicsQuality(): GraphicsQuality {
@@ -558,6 +612,11 @@ export class GameApp {
       const typing = tag === 'TEXTAREA' || tag === 'INPUT';
 
       if (e.code === 'Escape') {
+        // A pending overwrite warning owns Esc first: cancelling keeps the current screen untouched.
+        if (this.ui.cancelOverwriteConfirm()) {
+          e.preventDefault();
+          return;
+        }
         if (this.ui.current === 'title' || this.ui.current === 'ending' || this.endingSeq) return;
         e.preventDefault();
         if (this.ui.current === 'none') {
@@ -575,11 +634,19 @@ export class GameApp {
         if (this.ui.handleCctvKey(e.code, true)) e.preventDefault();
         return;
       }
+      // R4a: while the overwrite warning is open it owns Tab, wherever focus currently sits.
+      if (e.code === 'Tab' && this.ui.confirmPending) {
+        e.preventDefault();
+        this.ui.moveOverwriteFocus(e.shiftKey);
+        return;
+      }
       if (e.code === 'Tab' && (this.ui.current === 'none' || this.ui.current === 'case_board')
         && this.state.started && !this.endingSeq && this.state.ending === 'none') {
         e.preventDefault();
-        if (this.ui.current === 'case_board') this.closeOverlay();
-        else if (this.ui.current === 'none') this.openOverlay('case_board');
+        // 06a: Tab opens the dossier with focus inside; further Tabs (also from the
+        // memo textarea) walk its controls, Shift+Tab walks back, Esc closes it.
+        if (this.ui.current === 'case_board') this.ui.moveBoardFocus(e.shiftKey);
+        else this.openOverlay('case_board');
         return;
       }
 
@@ -756,6 +823,25 @@ export class GameApp {
   }
 
   private startNewInvestigation(): void {
+    // Stage and write the fresh checkpoint first: when a slot already exists, a failed
+    // write must leave the live investigation and the old slot untouched (01c).
+    const fresh: GameState = { ...createInitialGameState(), started: true, flashlightMode: 'white',
+      expansion: restoreExpansion() };
+    const hadSave = hasSavedGame();
+    const saved = saveGameState(fresh);
+    if (!saved && hadSave) {
+      this.ui.setHasSave(true);
+      this.ui.toast('新夜班存档写入失败，浏览器存储受限；当前进度已保留，可稍后重试。', 'amber');
+      return;
+    }
+    if (saved) {
+      try {
+        // The duct-visit board marker belongs to the checkpoint that was just replaced.
+        if (localStorage.getItem(DUCT_VISIT_KEY) !== null) localStorage.removeItem(DUCT_VISIT_KEY);
+      } catch { /* A blocked store also cannot hold a stale marker. */ }
+    }
+    // R3a: with no old slot to protect, a blocked store must not trap the player on the
+    // title — the first night runs in memory and says so until a save succeeds.
     void this.sound.unlock().catch(() => {});
     this.endingSeq = null;
     this.loftClimb = null;
@@ -767,18 +853,20 @@ export class GameApp {
     this.ui.setHidingOverlay(null, false);
     this.ui.setCrankProgress(null);
     this.lastSpokenDialogueId = null;
-    this.state = { ...createInitialGameState(), started: true, expansion:restoreExpansion() };
+    this.state = fresh;
     this.lastActBanner = 1;
     this.setWalkingSurface();
-    this.player.battery=this.state.battery;
-    this.player.setPose(this.state.playerPos, this.state.playerYaw, this.state.playerPitch);
+    this.player.battery = fresh.battery;
+    this.player.setPose(fresh.playerPos, fresh.playerYaw, fresh.playerPitch);
     this.player.setFlashlightMode('white');
-    this.state = { ...this.state, flashlightMode: 'white' };
     this.syncWorldFromState(true);
     this.openOverlay('none');
     this.ui.showActBanner(1);
     this.ui.toast('进入七号封存站总控室。看看桌上的派工单，再往主廊查一圈。', 'default');
-    this.persist();
+    if (!saved) this.ui.toast('浏览器存储受限：本次夜班进度尚未保存，可在暂停菜单「立即存档」重试。', 'amber');
+    this.ui.setHasSave(saved);
+    this.lastSaveAt = fresh.elapsedSec;
+    this.roomCalloutPending = true;
     void this.player.requestPointerLock().catch(() => {});
   }
 
@@ -800,6 +888,9 @@ export class GameApp {
     this.ui.setCrankProgress(null);
     this.lastSpokenDialogueId = saved.activeDialogueId;
     this.state = { ...saved, started: true, expansion: restoreExpansion(saved.expansion) };
+    // R1a: a surface checkpoint must prepare the courtyard through the same lazy entry
+    // before any walking height, pose or collider is restored on a cold instance.
+    if (this.act5.active) this.ensureAct5World();
     this.lungs.reserve = saved.breathReserve ?? 1;
     this.lungs.gaspSec = saved.breathGaspSec ?? 0;
     const legacyYard = !!saved.expansion?.act5?.route && saved.expansion.act5.active === undefined && !this.loft.playerInLoft;
@@ -884,7 +975,7 @@ export class GameApp {
     this.releaseCrank();
     this.releaseBreath();
     this.roomCalloutPending = true;
-    this.player.setEnabled(
+    this.player?.setEnabled(
       overlay === 'none' && !this.hidingSpot && this.state.started && !this.endingSeq && this.state.ending === 'none'
         && !this.act5.activeDialogueId && this.act5.ending === 'none',
     );
@@ -926,7 +1017,7 @@ export class GameApp {
   }
 
   private outdoorFloor(x: number, z: number): number {
-    return x >= W.exit_sill.position[0] ? this.act5World.getGroundHeight(x,z) : 0;
+    return x >= W.exit_sill.position[0] ? this.act5World!.getGroundHeight(x,z) : 0;
   }
 
   private readonly followOutdoorFloor = (x: number, z: number) => this.player.setFloorY(this.outdoorFloor(x,z));
@@ -1023,7 +1114,7 @@ export class GameApp {
     this.world.updateLoftState(this.loft,dt,true);
     this.world.updatePowerVisuals(this.state.zones,false,isPowerOverloaded(this.state.zones),dt);
     this.world.updateHorrorVisuals(this.state.horror,this.camera.position,this.cinematicForward,this.player.flashlightMode,dt,now,this.state.elapsedSec);
-    this.renderer.render(this.scene,this.camera);
+    this.renderMainScene();
     this.bodycam.update(this.state.horror,null,now);
     if (p<1) return;
     this.loftClimb=null;
@@ -1116,7 +1207,7 @@ export class GameApp {
       this.updateExposure();
       this.driverStride = 0;
       this.outdoorCrouched = false;
-      this.act5World.setVisible(false);
+      this.act5World?.setVisible(false);
       this.world.resetTransientVisuals(isZonePowered(this.state, 'ZONE_ISO'), this.state.playerPos);
       this.ui.resetCctvMounts();
       const escaped = this.state.ending !== 'none' && this.state.ending !== 'bad_killed_underground';
@@ -1124,8 +1215,10 @@ export class GameApp {
       this.world.setExitCrankProgress(this.act5.active || escaped ? 1 : 0);
       this.world.setExitDoorOpenProgress(this.act5.active || (escaped && this.state.ending !== 'bad_freed_killer') ? 1 : 0);
       if (this.act5.active) {
-        this.act5World.setVisible(true);
-        this.act5World.update(this.act5, this.act5.playerPos, 4, performance.now()/1000);
+        // A direct surface save funnels through the same lazy yard initialisation as a live escape.
+        const yard = this.ensureAct5World();
+        yard.setVisible(true);
+        yard.update(this.act5, this.act5.playerPos, 4, performance.now()/1000);
         this.updateYardEnvironment(this.state.currentRoom, 0);
       }
       this.cranking = false;
@@ -1259,6 +1352,7 @@ export class GameApp {
     if (exit.ending !== 'true_dawn_escape' && exit.ending !== 'secret_seal_both') return false;
     const act5 = enterAct5FromExit(this.act5, exit, this.loft);
     if (!act5.active) return false;
+    this.ensureAct5World();
     if (fileExit) this.fileEnding(exit.ending, { ...exit, expansion: { ...exit.expansion, act5 } });
     this.eHeld = this.cranking = false;
     this.exitCrankProgress = 0;
@@ -1577,7 +1671,7 @@ export class GameApp {
         this.ui.toast(before.yardBreakerOff ? '闸刀已经落下。门廊的黄灯灭着。' : EXPANSION_CALLOUTS.breaker_off, 'amber');
         break;
       case 'act5_fuel_drums':
-        if (this.act5World.isInOutdoorCover(before.playerPos[0], before.playerPos[2], this.outdoorCrouched)) {
+        if (this.act5World!.isInOutdoorCover(before.playerPos[0], before.playerPos[2], this.outdoorCrouched)) {
           this.ui.toast('桶沿挡住了手电。贴低身子，等脚步走远。', 'green');
           return;
         }
@@ -1630,7 +1724,7 @@ export class GameApp {
   private meetShen(next: Act5State): void {
     const pose = this.player.getPose();
     // The encounter waypoint is a feet mark. The actor stands beside it under the roof.
-    const shen = this.act5World.root.getObjectByName('act5_shen_rain')!;
+    const shen = this.act5World!.root.getObjectByName('act5_shen_rain')!;
     const dx = shen.position.x - pose.pos[0], dz = shen.position.z - pose.pos[2];
     this.player.setPose(pose.pos, Math.atan2(-dx,-dz), Math.atan2(shen.position.y+1.52-pose.pos[1], Math.hypot(dx,dz)));
     this.act5 = { ...next, playerPos: this.feetAt(pose.pos) };
@@ -1984,6 +2078,7 @@ export class GameApp {
   }
 
   private beginAct5Ending(ending: Act5EndingType, atSec = 0): void {
+    this.ensureAct5World();
     this.endingSeq = { ending, elapsedSec: THREE.MathUtils.clamp(Number.isFinite(atSec) ? atSec : 0, 0, ACT5_ENDING_DURATIONS[ending]) };
     this.target = null;
     this.openOverlay('none');
@@ -2063,13 +2158,13 @@ export class GameApp {
       this.camera.getWorldDirection(this.cinematicForward);
       this.cinematicUp.set(0,1,0).applyQuaternion(this.camera.quaternion);
       this.sound.updateListener(this.camera.position, this.cinematicForward, this.cinematicUp);
-      this.act5World.applyEndingFrame(frame, dt, nowSec);
+      this.act5World!.applyEndingFrame(frame, dt, nowSec);
       if (!skip) {
         this.sound.updateEnvironment({ zone: 'courtyard', rainIntensity: frame.rain, vanRunning: frame.vanHeadlights > 0,
           vanPos: W.driver_van.position, dt });
         for (const cue of crossedAct5Cues(seq.ending, previous, seq.elapsedSec)) this.playAct5Cue(cue);
       }
-      this.renderer.render(this.scene, this.camera);
+      this.renderMainScene();
       this.bodycam.update(this.fieldHorror, frame, nowSec);
       if (seq.elapsedSec >= duration - 1e-6) {
         this.endingSeq = null;
@@ -2100,7 +2195,7 @@ export class GameApp {
     this.world.setEndingFrame(frame);
     this.world.updatePowerVisuals(this.state.zones, fallen, false, dt);
     this.world.updateHorrorVisuals(this.state.horror, this.camera.position, this.cinematicForward, lamp, dt, nowSec, this.state.elapsedSec);
-    this.renderer.render(this.scene, this.camera);
+    this.renderMainScene();
     this.bodycam.update(this.state.horror, frame, nowSec);
     if (seq.elapsedSec >= duration - 1e-6) {
       this.endingSeq = null;
@@ -2151,7 +2246,7 @@ export class GameApp {
   }
 
   private tick = (nowMs: number): void => {
-    if (this.disposed) return;
+    if (this.disposed || !this.world) return;
     const frameSeconds=Math.max(0,(nowMs-this.lastFrameMs)/1000);
     const dt = Math.min(0.1,frameSeconds);
     this.lastFrameMs = nowMs;
@@ -2179,7 +2274,7 @@ export class GameApp {
       this.camera.getWorldDirection(this.cinematicForward);
       this.world.updatePowerVisuals(this.state.zones, false, false, dt);
       this.world.updateHorrorVisuals(this.state.horror, this.camera.position, this.cinematicForward, 'off', dt, nowSec, this.state.elapsedSec);
-      this.renderer.render(this.scene, this.camera);
+      this.renderMainScene();
       this.bodycam.update(this.state.horror, null, nowSec);
       return;
     }
@@ -2241,7 +2336,7 @@ export class GameApp {
       if (motion.stepped) {
         if (this.loft.playerInLoft) this.sound.playSurfaceFootstep('loft_wood',motion.isCrouching);
         else if (exterior && motion.position.x >= W.exit_sill.position[0]) {
-          const surface = this.act5World.getOutdoorSurface(motion.position.x, motion.position.z);
+          const surface = this.act5World!.getOutdoorSurface(motion.position.x, motion.position.z);
           if (surface === 'concrete') this.sound.playFootstep(surface, motion.isCrouching, this.outdoorFloor(motion.position.x,motion.position.z));
           else this.sound.playSurfaceFootstep(surface, motion.isCrouching);
         } else this.sound.playFootstep(motion.surface, motion.isCrouching);
@@ -2270,7 +2365,7 @@ export class GameApp {
         const [x,,z] = pose.pos;
         inHeadlights = this.stepOutdoor({ playerPos:this.feetAt(pose.pos), playerForward:activeForward.toArray(),
           isMoving, isSprinting, isCrouching, flashlightMode:this.player.flashlightMode,
-          inCover:this.act5World.isInOutdoorCover(x,z,isCrouching) }, dt);
+          inCover:this.act5World!.isInOutdoorCover(x,z,isCrouching) }, dt);
         if (this.endingSeq) { this.renderEnding(0,nowSec); return; }
         this.camera.getWorldPosition(activePos);
         this.camera.getWorldDirection(activeForward);
@@ -2353,9 +2448,12 @@ export class GameApp {
       if (this.state.elapsedSec - this.lastSaveAt >= 10) this.persist();
     }
     if (!watching && this.ui.current === 'none' && this.state.ending === 'none' && !this.act5.activeDialogueId) {
-      const picks = exterior ? [...this.world.interactables, ...this.act5World.interactables] : this.world.interactables;
+      const picks = exterior ? [...this.world.interactables, ...this.act5World!.interactables] : this.world.interactables;
       this.target = this.hidingSpot ? null : this.player.getTargetedInteractable(picks, 2.8);
       if (this.target && (this.target.def.roomId==='LOFT-08')!==this.loft.playerInLoft) this.target=null;
+      // Approaching the surface exit is the cue to prepare the Act 5 courtyard (02c):
+      // it is ready before the crank, so the handoff itself never stalls on a build.
+      if (this.target?.def.kind === 'exit_door' && !this.act5.active) this.ensureAct5World();
 
       // Auto-discover blood trail if aiming UV flashlight directly at it
       if (
@@ -2379,7 +2477,7 @@ export class GameApp {
     this.sound.updateListener(activePos, activeForward, this.camera.up);
     if (this.act5.active) {
       this.updateYardEnvironment(roomId, dt);
-      this.act5World.update(this.act5, this.act5.playerPos, dt, nowSec);
+      this.act5World!.update(this.act5, this.act5.playerPos, dt, nowSec);
     } else {
       this.sound.updateEnvironment({zone:this.loft.playerInLoft?'loft':'none',dt,rainIntensity:0,vanRunning:false});
       this.sound.updateAmbience(this.state.zones, this.state.horror, dt);
@@ -2409,8 +2507,12 @@ export class GameApp {
 
     if (this.ui.current === 'cctv_monitor') {
       this.ui.updateCctvMonitor(this.state, dt, nowSec);
+    } else if (this.ui.current === 'inspect') {
+      // 04b: the evidence loupe owns the frame. Keep the last presented field frame
+      // beneath the modal instead of re-drawing the covered main scene every tick.
+      this.bodycam.update(this.fieldHorror, null, nowSec, this.lungs.holding);
     } else {
-      this.renderer.render(this.scene, this.camera);
+      this.renderMainScene();
       this.bodycam.update(this.fieldHorror, null, nowSec, this.lungs.holding);
       this.stepAdaptivePerformance(frameSeconds * 1000);
     }
@@ -2433,11 +2535,11 @@ export class GameApp {
     this.renderer.setAnimationLoop(null);
     this.listeners.abort();
     this.ui.dispose();
-    this.player.dispose();
+    this.player?.dispose();
     this.sound.dispose();
     this.bodycam.dispose();
-    this.act5World.dispose();
-    this.world.dispose();
+    this.act5World?.dispose();
+    if (this.world) this.world.dispose();
     this.renderer.dispose();
     this.renderer.domElement.remove();
   }
