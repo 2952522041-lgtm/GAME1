@@ -140,6 +140,9 @@ export class BodycamOverlay {
   private readonly resizeObserver: ResizeObserver;
   private width = 0;
   private height = 0;
+  private lastStaticKey = '';
+  private maxBackingWidth = 1280;
+  private lowCostMode = false;
   private disposed = false;
 
   constructor(host: HTMLElement = document.body, source?: HTMLCanvasElement) {
@@ -189,11 +192,21 @@ export class BodycamOverlay {
     }
   }
 
+  setPerformanceMode(lowCost: boolean): void {
+    if (this.lowCostMode === lowCost) return;
+    this.lowCostMode = lowCost;
+    this.maxBackingWidth = lowCost ? 854 : 1280;
+    this.lastStaticKey = '';
+    this.resize();
+  }
+
   resize(): void {
     if (this.disposed) return;
-    const dpr = Math.min(window.devicePixelRatio || 1, 1.5);
-    const w = Math.max(1, Math.floor((this.canvas.clientWidth || window.innerWidth) * dpr));
-    const h = Math.max(1, Math.floor((this.canvas.clientHeight || window.innerHeight) * dpr));
+    const cw = Math.max(1, this.canvas.clientWidth || window.innerWidth);
+    const ch = Math.max(1, this.canvas.clientHeight || window.innerHeight);
+    const scale = Math.min(1, this.maxBackingWidth / cw);
+    const w = Math.max(1, Math.floor(cw * scale));
+    const h = Math.max(1, Math.floor(ch * scale));
     if (w === this.width && h === this.height) return;
     this.width = w;
     this.height = h;
@@ -205,6 +218,7 @@ export class BodycamOverlay {
     this.beads = bakeRim(w, h);
     this.crackFacets = undefined;
     this.lightWash = undefined;
+    this.lastStaticKey = '';
   }
 
   private bakeLensMask(w: number, h: number): void {
@@ -412,10 +426,33 @@ export class BodycamOverlay {
     if (elapsed < 0 || frame?.ending === 'none') this.wetness = this.wetSeconds = 0;
     this.lastUpdateTime = nowSec;
     const dt = Math.max(0, elapsed);
-    g.clearRect(0, 0, w, h);
-
     const dropped = frame?.ending === 'bad_killed_underground';
     const cracked = horror.injuries >= 1 || dropped;
+    const rainTarget = frame ? frame.rain : this.courtyardRain();
+    const field = Math.floor(Math.max(0, nowSec) * (this.lowCostMode ? 8 : 24));
+    const grainAlpha = Math.min(0.45, 0.11 + horror.dread * 0.0018 + horror.cmosGlitch * 0.22 + (horror.blackoutActive ? 0.08 : 0));
+    const beat = Math.max(0, horror.heartbeatIntensity) * (1 - 0.48 * this.breathFocus);
+    const isCalmStatic =
+      !frame &&
+      !cracked &&
+      rainTarget === 0 &&
+      this.wetness === 0 &&
+      !holdingBreath &&
+      this.breathFocus <= 0.01 &&
+      beat <= 0.08 &&
+      !horror.blackoutActive &&
+      !horror.escapeAlarmActive &&
+      horror.cmosGlitch <= 0.01 &&
+      (horror.pumpBlackoutSec ?? 0) <= 0;
+    if (isCalmStatic) {
+      const key = `${w}x${h}:${field}:${Math.round(grainAlpha * 255)}`;
+      if (key === this.lastStaticKey) return;
+      this.lastStaticKey = key;
+    } else {
+      this.lastStaticKey = '';
+    }
+    g.clearRect(0, 0, w, h);
+
     if (cracked) {
       this.bakeCrackMask(w, h);
       const source = this.source;
@@ -433,7 +470,7 @@ export class BodycamOverlay {
     }
     // 1. Base optical vignette + subtle CMOS scanlines
     g.drawImage(this.lensMask, 0, 0);
-    this.drawRain(frame ? frame.rain : this.courtyardRain(), dt);
+    this.drawRain(rainTarget, dt);
     if (frame) this.breathFocus = 0;
     else this.breathFocus = THREE.MathUtils.damp(this.breathFocus, holdingBreath ? 1 : 0, 7,
       Math.min(.1, dt));
@@ -445,10 +482,8 @@ export class BodycamOverlay {
 
     // 2. Hold one sensor field across display frames. Integer-aligned bitmap
     // copies also stay inexpensive when Canvas2D uses its software rasterizer.
-    const field = Math.floor(Math.max(0, nowSec) * 24);
     const tile = this.grainTiles[field % this.grainTiles.length];
     if (tile) {
-      const grainAlpha = Math.min(0.45, 0.11 + horror.dread * 0.0018 + horror.cmosGlitch * 0.22 + (horror.blackoutActive ? 0.08 : 0));
       g.save();
       g.globalAlpha = grainAlpha;
       const ox = (field * 37) % grainSize, oy = (field * 29) % grainSize;
@@ -459,7 +494,6 @@ export class BodycamOverlay {
     }
 
     // 3. Adrenaline heartbeat & dread periphery darkening
-    const beat = Math.max(0, horror.heartbeatIntensity) * (1 - 0.48 * this.breathFocus);
     if (!frame && (beat > 0.08 || horror.injuries > 0)) {
       const pulse = Math.pow(Math.max(0, Math.sin(nowSec * (4.4 + beat * 4.2))), 4);
       const redAlpha = Math.min(0.55, beat * 0.22 * (0.4 + 0.6 * pulse) + (horror.injuries > 0 ? 0.16 + 0.1 * pulse : 0));

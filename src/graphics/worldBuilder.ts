@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { Reflector } from 'three/addons/objects/Reflector.js';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { DOCUMENTS, HIDING_SPOT_ROOMS, POWER_ZONE_LIST, TAPES } from '../data/storyData';
 import { CCTV_CHANNELS, CCTV_HEIGHT, CCTV_WIDTH, clampCctvPan, type CctvClip } from '../systems/cctv';
 import { HORROR_TIMING } from '../systems/storyEngine';
@@ -180,6 +181,7 @@ function matte(color: number, roughness = .84, metalness = 0) {
 
 // The hand torch can approach within centimetres of the inspection port.
 function softenTorchHighlight(material: THREE.MeshStandardMaterial, shoulder: number) {
+  material.customProgramCacheKey = () => 'sub07-soften-torch';
   material.onBeforeCompile = shader => {
     shader.uniforms.highlightShoulder = { value: shoulder };
     shader.fragmentShader = 'uniform float highlightShoulder;\n' + shader.fragmentShader.replace(
@@ -248,6 +250,80 @@ function batchHardware(parent: Parent) {
   }
 }
 
+function hasLightDescendant(node: THREE.Object3D): boolean {
+  if (node instanceof THREE.Light) return true;
+  for (const child of node.children) if (hasLightDescendant(child)) return true;
+  return false;
+}
+
+const SKIP_MERGE_RE = /hinge|door|leaf|locker|cabinet|stash|grate|wheel|lever|stalker|actor|occupant|shen|driver|van|bolt|plug|receiver|lead|lamp|lantern|rotor|ripple|drop|note|needle|bar|arm|head|torso|leg|hand|phone|pickup|puddle|reflector|viewport|sump|stool|bench|chair|motor|switch|desk|console|monitor|cctv|bank|hatch|ladder|interlock/i;
+
+function mergeStaticRoom(room: Parent) {
+  room.updateWorldMatrix(true, true);
+  const invRoom = room.matrixWorld.clone().invert();
+  const rel = new THREE.Matrix4();
+  const buckets = new Map<string, THREE.Mesh[]>();
+  const collect = (node: THREE.Object3D, skip: boolean) => {
+    const skipHere = skip || Boolean(node.userData.interactable) || (node !== room && SKIP_MERGE_RE.test(node.name));
+    for (const child of [...node.children]) {
+      if (child instanceof THREE.Group) {
+        collect(child, skipHere);
+        continue;
+      }
+      if (skipHere || !(child instanceof THREE.Mesh) || child instanceof THREE.InstancedMesh || child.name || child.children.length ||
+          child.userData.interactable || Array.isArray(child.material) || child.material.transparent || child.material.visible === false) continue;
+      const geo = child.geometry;
+      if (!geo || !geo.attributes.position || !geo.attributes.normal) continue;
+      const attrs = Object.keys(geo.attributes).sort().join(',');
+      const key = [child.material.uuid, child.castShadow ? 1 : 0, child.receiveShadow ? 1 : 0, attrs].join('|');
+      const list = buckets.get(key);
+      if (list) list.push(child); else buckets.set(key, [child]);
+    }
+  };
+  collect(room, false);
+  for (const list of buckets.values()) {
+    if (list.length < 2) continue;
+    const first = list[0];
+    const keepIndex = list.every(m => Boolean(m.geometry.index));
+    const parts: THREE.BufferGeometry[] = [];
+    for (const m of list) {
+      rel.multiplyMatrices(invRoom, m.matrixWorld);
+      const g = (!keepIndex && m.geometry.index) ? m.geometry.toNonIndexed() : m.geometry.clone();
+      g.applyMatrix4(rel);
+      parts.push(g);
+    }
+    const merged = mergeGeometries(parts, false);
+    for (const p of parts) p.dispose();
+    if (!merged) continue;
+    const combined = new THREE.Mesh(merged, first.material);
+    combined.castShadow = first.castShadow;
+    combined.receiveShadow = first.receiveShadow;
+    for (const m of list) m.removeFromParent();
+    room.add(combined);
+  }
+}
+
+function mergeStaticMeshes(root: Parent) {
+  for (const child of [...root.children]) {
+    if (child instanceof THREE.Group && !SKIP_MERGE_RE.test(child.name)) mergeStaticRoom(child);
+  }
+}
+
+function pruneSmallShadows(root: Parent, minExtent = 0.18) {
+  const bounds = new THREE.Box3(), size = new THREE.Vector3();
+  root.updateWorldMatrix(true, true);
+  root.traverse(node => {
+    if (!(node instanceof THREE.Mesh) || node instanceof THREE.InstancedMesh || !node.castShadow) return;
+    const geo = node.geometry;
+    if (!geo) return;
+    if (!geo.boundingBox) geo.computeBoundingBox();
+    if (!geo.boundingBox) return;
+    bounds.copy(geo.boundingBox).applyMatrix4(node.matrixWorld);
+    bounds.getSize(size);
+    if (Math.max(size.x, size.y, size.z) < minExtent) node.castShadow = false;
+  });
+}
+
 // The controller raycasts registered roots. Resolve the nearest piece of scenery
 // on the same ray so a thin shared wall, a tabletop or a shelf can hide evidence.
 function installPickOcclusion(root: Parent) {
@@ -264,16 +340,17 @@ function installPickOcclusion(root: Parent) {
     for (let node = object; node; node = node.parent) if (!node.visible) return false;
     return true;
   }
-  const obstacleHits: THREE.Intersection[] = [], targetHits: THREE.Intersection[] = [];
+  const visibleScenery: THREE.Mesh[] = [], obstacleHits: THREE.Intersection[] = [], targetHits: THREE.Intersection[] = [];
   const lastRay = new THREE.Ray();
   let cached: THREE.Raycaster | undefined, near = 0, far = 0, mask = 0, limit = Infinity;
   function distanceToScenery(ray: THREE.Raycaster) {
     if (cached !== ray || near !== ray.near || far !== ray.far ||
         mask !== ray.layers.mask || !lastRay.equals(ray.ray)) {
       cached = ray; near = ray.near; far = ray.far; mask = ray.layers.mask;
-      lastRay.copy(ray.ray); obstacleHits.length = 0;
-      ray.intersectObjects(scenery, false, obstacleHits);
-      limit = obstacleHits.find(hit => visible(hit.object))?.distance ?? Infinity;
+      lastRay.copy(ray.ray); obstacleHits.length = 0; visibleScenery.length = 0;
+      for (const obj of scenery) if (visible(obj)) visibleScenery.push(obj);
+      ray.intersectObjects(visibleScenery, false, obstacleHits);
+      limit = obstacleHits[0]?.distance ?? Infinity;
     }
     return limit;
   }
@@ -950,6 +1027,7 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
       const material=new THREE.MeshBasicMaterial({map:stamp,toneMapped:false});
       const target=new THREE.WebGLRenderTarget(240,180,{minFilter:THREE.LinearFilter,magFilter:THREE.LinearFilter});
       const signal={value:0}, flash={value:0};
+      material.customProgramCacheKey=()=>'sub07-crt-feed';
       material.onBeforeCompile=s=>{
         s.uniforms.liveCamera={value:target.texture}; s.uniforms.liveSignal=signal; s.uniforms.frameSlip=flash;
         s.uniforms.titleBandY=titleBandY;
@@ -979,7 +1057,8 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
       box(keys,(i===12?enamel:olive),-.54+i*.089,.047,-.072+j*.070,.072,.026,.054);
     const phosphorSpill=new THREE.PointLight(0x9dbbad,.29,1.38,2);
     phosphorSpill.name='Console phosphor spill';
-    phosphorSpill.position.set(-.51,1.13,.34); bank.add(phosphorSpill);
+    // Attach to desk (not bank) so captureCamera hiding bank never changes active light count.
+    phosphorSpill.position.set(-.51,1.13,.34); desk.add(phosphorSpill);
     const clipboard=group(desk,'Dispatch clipboard',1.52,.831,.31,-.12);
     box(clipboard,wood,0,0,0,.255,.017,.35);
     item(clipboard,'DOC-ORDER',0,.010,0);
@@ -1056,16 +1135,19 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
         for(const f of feeds) f.material.color.setScalar(level);
         phosphorSpill.intensity=level>.03 ? .29*level : 0;
       },
-      update(h:HorrorState, inRoom:boolean, time:number, shiftElapsedSec:number) {
+      update(h:HorrorState, inRoom:boolean, time:number, shiftElapsedSec:number, renderWithRoom?: (room: RoomId, fn: () => void) => void) {
         const renderer=seenBy; seenBy=undefined;
         if(!renderer || !inRoom || (time<nextField && time>=nextField-1)) return;
-        nextField=time+.12;
+        const onTitle = titleBandY.value !== -1;
+        nextField=time+(onTitle ? (sequence >= feeds.length ? 2.5 : .45) : .40);
         const f=feeds[sequence++%feeds.length];
         if(f.material.color.r<=.03) return;
         drawCctvFeedFrame(f.ctx,f.station.code,f.station.title,shiftElapsedSec);
         f.stamp.needsUpdate=true;
         f.flash.value=h.cmosGlitch;
-        captureCamera(renderer,scene,f.camera,f.target,bank); f.signal.value=1;
+        const paint = () => captureCamera(renderer,scene,f.camera,f.target,bank);
+        if (renderWithRoom) renderWithRoom(f.station.room, paint); else paint();
+        f.signal.value=1;
       },
       dispose() { for(const f of feeds) f.target.dispose(); seenBy=undefined; },
     };
@@ -1158,9 +1240,13 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
     let lastReflection=-Infinity;
     const reflect=pool.onBeforeRender.bind(pool);
     pool.onBeforeRender=(...args)=>{
-      const camera=args[2],time=film.uniforms.waterTime.value;
-      if(camera.userData.securityCamera || (time>=lastReflection && time-lastReflection<.085)) return;
-      lastReflection=time;reflect(...args);
+      const renderer=args[0], camera=args[2], time=film.uniforms.waterTime.value;
+      if(camera.userData.securityCamera || (time>=lastReflection && time-lastReflection<.22)) return;
+      if(camera.position.distanceToSquared(pool.position)>81) return;
+      lastReflection=time;
+      const auto=renderer.shadowMap.autoUpdate, dirty=renderer.shadowMap.needsUpdate;
+      renderer.shadowMap.autoUpdate=renderer.shadowMap.needsUpdate=false;
+      try { reflect(...args); } finally { renderer.shadowMap.autoUpdate=auto; renderer.shadowMap.needsUpdate=dirty; }
     };
     const drop=oval(room,wet,10.2,2.413,.2,.011,.018,.011); drop.name='Falling condensation';
     const rippleGeo=new THREE.TorusGeometry(1,.015,6,48);
@@ -1368,11 +1454,15 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
     dawn.name='Mountain dawn through EXIT-00';dawn.position.set(32,4.05,1.05);dawn.target.position.set(10.2,.025,.20);
     dawn.castShadow=true;Object.assign(dawn.shadow.camera,{left:-6,right:6,top:5,bottom:-5,near:.2,far:39});
     dawn.shadow.camera.updateProjectionMatrix();dawn.shadow.mapSize.set(1024,512);dawn.shadow.bias=-.00019;dawn.shadow.normalBias=.014;
+    dawn.shadow.autoUpdate=false;dawn.shadow.needsUpdate=true;
     exterior.add(dawn,dawn.target);
     let opening=0, weatherTime=0, playable=false;
     function showSurface() {
+      const wasVisible = exterior.visible;
       exterior.visible=!playable && opening>0;
       dawn.intensity=opening*3.6;
+      dawn.visible=exterior.visible && dawn.intensity>0.001;
+      if (exterior.visible && !wasVisible) dawn.shadow.needsUpdate=true;
       water.uniforms.level.value=opening; fog(opening,weatherTime);
     }
     return {stairs,exterior, open(p:number) { opening=p; showSurface(); },
@@ -1913,6 +2003,7 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
     taskLight.castShadow=true;
     taskLight.shadow.mapSize.set(256,256); taskLight.shadow.camera.near=.045;
     taskLight.shadow.bias=-.00028; taskLight.shadow.normalBias=.005;
+    taskLight.shadow.autoUpdate=false; taskLight.shadow.needsUpdate=true;
     const cabinet=wardrobe(room,'archive_cabinet','ARC-05','带锁监控物证柜',11.51,-7.15,-halfPi,1.28,1.95,.63);
     item(cabinet.casing,'DOC-PHOTO',.11,.959,.152,-.81,.065,false);
     box(cabinet.casing,leather,.11,.928,.096,.12,.068,.042);
@@ -3151,7 +3242,7 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
     const rig=group(root,'Station practical lighting');
     const ambient=new THREE.HemisphereLight(0xc1d3d6,0x756b5b,.56);rig.add(ambient);
     const fixtures:{lamp:THREE.SpotLight; diffuser:THREE.MeshStandardMaterial; haze:{value:number}|undefined; intensity:number;
-      feed:PowerZoneId | undefined; pilot:number; phase:number; level:number}[]=[];
+      feed:PowerZoneId | undefined; pilot:number; phase:number; level:number; room:RoomId}[]=[];
     function fixture(x:number,h:number,z:number,target:XYZ,intensity:number,tint:number,feed?:PowerZoneId,
       yaw=0,pilot=0,chair=false) {
       const unit=group(rig,chair?'Chair examination light':'Porcelain fluorescent fixture',x,h-.045,z,yaw);
@@ -3183,9 +3274,11 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
       if(chair) {
         lamp.name='Examination downlight';
         lamp.shadow.mapSize.set(512,512);lamp.shadow.bias=-.00022;lamp.shadow.normalBias=.012;
+        lamp.shadow.autoUpdate=false;lamp.shadow.needsUpdate=true;
       }
       rig.add(lamp,lamp.target);
-      const f={lamp,diffuser,haze,intensity,feed,pilot,phase:fixtures.length*1.73,level:0};
+      const room = getRoomAt(x, z) as RoomId;
+      const f={lamp,diffuser,haze,intensity,feed,pilot,phase:fixtures.length*1.73,level:0,room};
       fixtures.push(f);
       return f;
     }
@@ -3203,7 +3296,7 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
     const rearStrip=fixture(-1.05,3.51,-9.64,[.06,1.11,-7.84],36,0xa1b4ba,'ZONE_ISO',0,.43);
     rearStrip.lamp.name='Isolation chair side fluorescent';
     rearStrip.lamp.angle=.68; rearStrip.lamp.distance=4.7;
-    const emergencies:{lamp:THREE.PointLight; lens:THREE.MeshStandardMaterial; rotor?:THREE.Group; phase:number; escape:boolean}[]=[];
+    const emergencies:{lamp:THREE.PointLight; lens:THREE.MeshStandardMaterial; rotor?:THREE.Group; phase:number; escape:boolean; room:RoomId}[]=[];
     for(const [x,y,z,yaw,escape,spin] of [[5.11,2.38,1.68,halfPi,1,0],[16.70,2.26,-2.075,0,1,1],
       [8.81,2.18,-9.105,Math.PI,1,0],[14.20,2.22,-10.885,0,1,1],[-2.47,2.37,-10.80,0,0,0]]) {
       const sconce=group(rig,'Caged emergency bulkhead',x,y,z,yaw);
@@ -3219,7 +3312,7 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
         sweep.target.position.set(0,-.30,1);
         rotor.add(sweep,sweep.target); rotor.visible=false;
       }
-      emergencies.push({lamp,lens:red,rotor,escape:!!escape,phase:emergencies.length*.81});
+      emergencies.push({lamp,lens:red,rotor,escape:!!escape,phase:emergencies.length*.81,room:getRoomAt(x,z) as RoomId});
     }
     // The fluorescent is also the source of the pump room's baked bounce. Drop
     // only that bay's indirect term, leaving the handheld light and doorway spill.
@@ -3248,7 +3341,8 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
     }
     let pumpGain=1, alarm=false, emergencyPulse=.075, onBattery=false;
     function practical(f: typeof pump, level: number) {
-      f.lamp.intensity=f.intensity*level; f.diffuser.emissiveIntensity=2.25*level;
+      f.lamp.intensity=f.intensity*level;
+      f.diffuser.emissiveIntensity=2.25*level;
       if (f.haze) f.haze.value=.035*Math.sqrt(level);
       if (f===pump) pumpBay.workLamp(level);
     }
@@ -3306,8 +3400,87 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
   const morningColor=new THREE.Color(0x99afb6);
   bakeContactDecals();
   batchHardware(root);
+  mergeStaticMeshes(root);
+  pruneSmallShadows(root);
   root.updateWorldMatrix(true,true);
   const invalidatePick=installPickOcclusion(root);
+  const roomGroups: Partial<Record<RoomId | 'LOFT-08', THREE.Object3D>> = {
+    'CR-01': root.getObjectByName('CR-01 · 值班总控室'),
+    'COR-02': root.getObjectByName('COR-02 · 中央主廊'),
+    'PWR-03': root.getObjectByName('PWR-03 · 配电与旧泵房'),
+    'DOR-04': root.getObjectByName('DOR-04 · 值班宿舍与医务角'),
+    'ARC-05': root.getObjectByName('ARC-05 · 监控与磁带档案室'),
+    'ISO-06': root.getObjectByName('ISO-06 · 感官剥夺隔离室'),
+    'DUCT-07': root.getObjectByName('DUCT-07 · 地下检修暗室与双闸枢纽'),
+    'LOFT-08': root.getObjectByName('LOFT-08 · 北阁监控夹层'),
+  };
+  const groundRooms: RoomId[] = ['CR-01','COR-02','PWR-03','DOR-04','ARC-05','ISO-06','DUCT-07'];
+  const undergroundPointSpotLights: THREE.Light[] = [];
+  root.traverse(node => {
+    if (node instanceof THREE.SpotLight || node instanceof THREE.PointLight) {
+      let inLoft = false;
+      for (let p: THREE.Object3D | null = node; p; p = p.parent) {
+        if (p === roomGroups['LOFT-08']) { inLoft = true; break; }
+      }
+      if (!inLoft) undergroundPointSpotLights.push(node);
+    }
+  });
+  let undergroundLightsMuted = false;
+  function setUndergroundLightsActive(active: boolean) {
+    if (undergroundLightsMuted === !active) return;
+    undergroundLightsMuted = !active;
+    for (const l of undergroundPointSpotLights) l.visible = active;
+  }
+  // Collect light-free mesh branches per ground room so toggling room visibility
+  // skips draw calls and raycasts without EVER changing active light count (0 shader recompiles!).
+  const DYNAMIC_VIS_RE = /occupant|viewport|condensation|ripple|note|stalker|lantern|actor|runner|rain|vapour|mist/i;
+  const roomMeshNodes: Partial<Record<RoomId, THREE.Object3D[]>> = {};
+  for (const id of groundRooms) {
+    const grp = roomGroups[id];
+    if (!grp) continue;
+    const nodes: THREE.Object3D[] = [];
+    const gatherMeshOnly = (node: THREE.Object3D) => {
+      for (const child of node.children) {
+        if (child.userData.interactable || DYNAMIC_VIS_RE.test(child.name)) continue;
+        if (!hasLightDescendant(child)) nodes.push(child);
+        else if (child instanceof THREE.Group) gatherMeshOnly(child);
+      }
+    };
+    gatherMeshOnly(grp);
+    roomMeshNodes[id] = nodes;
+  }
+  const ROOM_PVS: Record<RoomId | 'LOFT-08', readonly RoomId[]> = {
+    'CR-01': ['CR-01','ISO-06','COR-02'],
+    'ISO-06': ['ISO-06','CR-01','COR-02','DUCT-07'],
+    'PWR-03': ['PWR-03','COR-02','ARC-05','DOR-04'],
+    'DOR-04': ['DOR-04','COR-02','DUCT-07','PWR-03'],
+    'ARC-05': ['ARC-05','COR-02','PWR-03','CR-01'],
+    'DUCT-07': ['DUCT-07','COR-02','DOR-04','ISO-06'],
+    'COR-02': groundRooms,
+    'LOFT-08': ['COR-02'],
+  };
+  let loftServiceOpen = false, exteriorMode = false;
+  let activeMask: Set<RoomId> | null = null, activeLoftVis = true;
+  function applyRoomCulling(mask: Set<RoomId> | null, showLoft: boolean) {
+    activeMask = mask; activeLoftVis = showLoft;
+    for (const id of groundRooms) {
+      const show = !mask || mask.has(id);
+      const nodes = roomMeshNodes[id];
+      if (nodes) for (const node of nodes) node.visible = show;
+    }
+    if (roomGroups['LOFT-08']) roomGroups['LOFT-08'].visible = showLoft;
+  }
+  function withRoomVisible(camRoom: RoomId, fn: () => void) {
+    const prevMask = activeMask, prevLoft = activeLoftVis;
+    const camSet = new Set<RoomId>(ROOM_PVS[camRoom]);
+    applyRoomCulling(camSet, prevLoft);
+    try { fn(); } finally { applyRoomCulling(prevMask, prevLoft); }
+  }
+  function withAllGroundRoomsVisible(fn: () => void) {
+    const prevMask = activeMask, prevLoft = activeLoftVis;
+    applyRoomCulling(null, prevLoft);
+    try { fn(); } finally { applyRoomCulling(prevMask, prevLoft); }
+  }
   // The controller can mount its torch before or after the bunker is built.
   let handheld: THREE.SpotLight | undefined, originalPenumbra=0;
   function fitHandheld({child}: {child: Parent}) {
@@ -3454,7 +3627,11 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
       recordings.pose(source.clip.image,source.playhead);
       fieldScene=recordings.reel; camera=recordings.camera;
     }
-    captureCamera(renderer,fieldScene,camera,consoleTarget,control.bank,source.mode==='live');
+    if (source.mode==='live') {
+      withAllGroundRoomsVisible(() => captureCamera(renderer,fieldScene,camera,consoleTarget!,control.bank,true));
+    } else {
+      captureCamera(renderer,fieldScene,camera,consoleTarget,control.bank,false);
+    }
     // The console replaces the main view. Read its small, rate-limited field in this
     // paint so a pending GPU fence can never strand a newly selected input on snow.
     renderer.readRenderTargetPixels(consoleTarget,0,0,CCTV_WIDTH,CCTV_HEIGHT,fieldPixels);
@@ -3533,12 +3710,28 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
     loftColliders:loft.colliders, setTitleMonitorTime:control.setTitleMonitorTime,
     getCollidersAtElevation(y) { return y>=4.5 ? loft.colliders : colliders; },
     updateLoftState(state,dt,serviceOpen=state.playerInLoft) {
-      loft.update(state,dt); northLoft.service(serviceOpen,dt); invalidatePick();
+      loftServiceOpen = state.playerInLoft || serviceOpen;
+      loft.update(state,dt); northLoft.service(serviceOpen,dt);
+      if (loftServiceOpen && roomGroups['LOFT-08']) roomGroups['LOFT-08'].visible = true;
+      invalidatePick();
     },
     getHidingSpotPose(id) {return hidingSpots.get(id) ?? null;},
     updateHorrorVisuals(horror,playerPos,playerForward,flashlightMode,dt,nowSec,shiftElapsedSec=nowSec) {
       invalidatePick();
       const room=getRoomAt(playerPos.x,playerPos.z,playerPos.y), elapsed=Math.max(0,dt);
+      if (endingFrame) {
+        setUndergroundLightsActive(true);
+        applyRoomCulling(null, loftServiceOpen);
+      } else if (exteriorMode && playerPos.x > 22.8) {
+        const deepOut = playerPos.x > 25.2;
+        setUndergroundLightsActive(!deepOut);
+        applyRoomCulling(deepOut ? new Set<RoomId>() : new Set<RoomId>(['COR-02']), false);
+      } else {
+        setUndergroundLightsActive(true);
+        const key = (room in ROOM_PVS ? room : 'COR-02') as keyof typeof ROOM_PVS;
+        const showLoft = room === 'LOFT-08' || (loftServiceOpen && (room === 'COR-02' || playerPos.y > 2.4));
+        applyRoomCulling(new Set<RoomId>(ROOM_PVS[key]), showLoft);
+      }
       patrolling=horror.stalker.active;
       if(patrolling) {
         sightline.origin.fromArray(horror.stalker.position);
@@ -3552,7 +3745,7 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
       corridor.update(horror,elapsed,nowSec);
       duct.viewport.update(playerPos,elapsed);
       if(!endingFrame) actors.update(horror,elapsed,nowSec);
-      control.update(horror,room==='CR-01',nowSec,shiftElapsedSec);
+      control.update(horror,room==='CR-01',nowSec,shiftElapsedSec,withRoomVisible);
     },
     consumeLoftAudioCues:actors.consumeLoftAudioCues,setEndingFrame,setShenViewportState:duct.viewport.set,
     releaseIsolationDoorFromInside: duct.releaseFromInside,
@@ -3566,7 +3759,7 @@ export function buildBunkerWorld(scene: THREE.Scene): BunkerWorld {
     setBulkheadChoice(value,immediate=false) {choice=value; if(immediate) {moveInterlocks(1);duct.viewport.restore();}},
     setExitWheelMounted(mounted) {exit.wheel.visible=mounted;},
     setExitDoorOpenProgress:exit.set,
-    setExteriorPlayable:exit.setExteriorPlayable,
+    setExteriorPlayable(value) { exteriorMode = value; exit.setExteriorPlayable(value); },
     setExitCrankProgress:exit.crank,setPumpGrateOpened:power.setGrate,
     setItemCollected(id,value) {
       if(!items.has(id)) return;

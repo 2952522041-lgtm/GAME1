@@ -1340,6 +1340,58 @@ export function buildAct5World(scene: THREE.Scene): Act5World {
   bellPick.enabled = shenPick.enabled = stubPick.enabled = phonePick.enabled = false;
   const wind = buildMountainRim(root, stock, solid);
   const weather = buildWeather(root), patrolLights = buildRidgeLights(root);
+  // Merge static unnamed opaque leaf meshes and prune tiny (<18cm) shadow casters for Act 5 smoothness.
+  {
+    const skipRe = /hinge|door|leaf|cabinet|van|driver|shen|bell|phone|stub|barrier|breaker|patrol|lantern|searchlight|beam|wind|pine|rain|puddle|stool/i;
+    const mergeSubtree = (room: THREE.Object3D) => {
+      room.updateWorldMatrix(true, true);
+      const invRoom = room.matrixWorld.clone().invert();
+      const rel = new THREE.Matrix4();
+      const buckets = new Map<string, THREE.Mesh[]>();
+      const collect = (node: THREE.Object3D, skip: boolean) => {
+        const skipHere = skip || Boolean(node.userData.interactable) || (node !== room && skipRe.test(node.name));
+        for (const obj of [...node.children]) {
+          if (obj instanceof THREE.Group) { collect(obj, skipHere); continue; }
+          if (skipHere || !(obj instanceof THREE.Mesh) || obj instanceof THREE.InstancedMesh || obj.name || obj.children.length ||
+              obj.userData.interactable || Array.isArray(obj.material) || obj.material.transparent || obj.material.visible === false) continue;
+          const g = obj.geometry;
+          if (!g || !g.attributes.position || !g.attributes.normal) continue;
+          const key = [obj.material.uuid, obj.castShadow ? 1 : 0, obj.receiveShadow ? 1 : 0, Object.keys(g.attributes).sort().join(',')].join('|');
+          const list = buckets.get(key);
+          if (list) list.push(obj); else buckets.set(key, [obj]);
+        }
+      };
+      collect(room, false);
+      for (const list of buckets.values()) {
+        if (list.length < 2) continue;
+        const first = list[0];
+        const keepIndex = list.every(m => Boolean(m.geometry.index));
+        const parts = list.map(m => { rel.multiplyMatrices(invRoom, m.matrixWorld); const c = (!keepIndex && m.geometry.index) ? m.geometry.toNonIndexed() : m.geometry.clone(); c.applyMatrix4(rel); return c; });
+        const merged = mergeGeometries(parts, false);
+        for (const p of parts) p.dispose();
+        if (!merged) continue;
+        const combined = new THREE.Mesh(merged, first.material);
+        combined.castShadow = first.castShadow; combined.receiveShadow = first.receiveShadow;
+        for (const m of list) m.removeFromParent();
+        room.add(combined);
+      }
+    };
+    for (const child of [...root.children]) {
+      if (child instanceof THREE.Group && !skipRe.test(child.name)) mergeSubtree(child);
+    }
+    const b = new THREE.Box3(), s = new THREE.Vector3();
+    root.updateWorldMatrix(true, true);
+    root.traverse(node => {
+      if (!(node instanceof THREE.Mesh) || node instanceof THREE.InstancedMesh || !node.castShadow) return;
+      const g = node.geometry;
+      if (!g) return;
+      if (!g.boundingBox) g.computeBoundingBox();
+      if (!g.boundingBox) return;
+      b.copy(g.boundingBox).applyMatrix4(node.matrixWorld);
+      b.getSize(s);
+      if (Math.max(s.x, s.y, s.z) < 0.18) node.castShadow = false;
+    });
+  }
   // Gameplay stops rendering when the dossier opens. Keep its actual final camera and
   // light sources for the two dawn vistas, without replaying the ending or its cues.
   let dossierFrame: Act5EndingFrame | null = null, dossierRequest = 0;

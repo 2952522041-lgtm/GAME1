@@ -159,6 +159,7 @@ export interface OverlayCallbacks {
   onUnlockHint: (hintId: string) => void;
   onNotesChange: (notes: string) => void;
   onSettingsChange: (patch: Partial<UserSettings>) => void;
+  onGraphicsQualityChange?: (quality: 'low' | 'medium' | 'high') => void;
 }
 
 const ROOM_TITLES: Record<PlayableRoomId, string> = {
@@ -461,6 +462,7 @@ export class OverlayManager {
   private activeOverlay: OverlayType = 'title';
   private lastState: GameState | null = null;
   private lastSettings: UserSettings = { ...DEFAULT_USER_SETTINGS };
+  private graphicsQuality: 'low' | 'medium' | 'high' = 'medium';
   private ductVisited = false;
   private syncPauseControls?: () => void;
   private hasSave = false;
@@ -605,6 +607,11 @@ export class OverlayManager {
 
   setHasSave(hasSave: boolean): void {
     this.hasSave = hasSave;
+  }
+
+  setGraphicsQuality(quality: 'low' | 'medium' | 'high'): void {
+    this.graphicsQuality = quality;
+    if (this.activeOverlay === 'pause') this.syncPauseControls?.();
   }
 
   setSettings(settings: UserSettings): void {
@@ -817,13 +824,14 @@ export class OverlayManager {
     }
     if (!showHud) return;
 
-    this.hudRoom.textContent = ROOM_TITLES[state.currentRoom] ?? state.currentRoom;
+    const setText = (node: HTMLElement, text: string) => { if (node.textContent !== text) node.textContent = text; };
+    setText(this.hudRoom, ROOM_TITLES[state.currentRoom] ?? state.currentRoom);
     const act5 = state.expansion?.act5;
     const indoors = act5?.active && state.currentRoom === 'GATE-09' && isInsideGuardhouse(state.playerPos);
     if (indoors) this.expansionHud.clear();
     else this.expansionHud.update({ roomId:state.currentRoom, loft:state.expansion?.loft, act5, inHeadlights:opts?.inHeadlights });
-    this.hudClock.textContent = act5?.active ? stationClock(act5.elapsedSec ?? 0, true) : stationClock(state.elapsedSec);
-    this.hudActPill.textContent = ACT_META[act5?.active ? 5 : state.act].title;
+    setText(this.hudClock, act5?.active ? stationClock(act5.elapsedSec ?? 0, true) : stationClock(state.elapsedSec));
+    setText(this.hudActPill, ACT_META[act5?.active ? 5 : state.act].title);
 
     const lampText =
       state.flashlightMode === 'white'
@@ -831,13 +839,13 @@ export class OverlayManager {
         : state.flashlightMode === 'uv'
           ? '[U] 365nm 紫外'
           : '[F] 照明关闭';
-    this.hudLampLabel.textContent = lampText;
+    setText(this.hudLampLabel, lampText);
     const pct = Math.round(state.battery);
-    this.hudBatPct.textContent = `${pct}%`;
-    this.hudBatFill.style.width = `${pct}%`;
-    this.hudBatFill.className = 'hud-bar-fill';
-    if (state.flashlightMode === 'uv') this.hudBatFill.classList.add('is-uv');
-    else if (pct <= 18) this.hudBatFill.classList.add('is-low');
+    setText(this.hudBatPct, `${pct}%`);
+    const batW = `${pct}%`;
+    if (this.hudBatFill.style.width !== batW) this.hudBatFill.style.width = batW;
+    const batCls = state.flashlightMode === 'uv' ? 'hud-bar-fill is-uv' : pct <= 18 ? 'hud-bar-fill is-low' : 'hud-bar-fill';
+    if (this.hudBatFill.className !== batCls) this.hudBatFill.className = batCls;
 
     const badges: [string, string][] = [];
     if (indoors && !act5.activeDialogueId && !act5.policeCall && act5.evidence.includes('ITEM-PLAYER-PHONE')) {
@@ -868,38 +876,40 @@ export class OverlayManager {
     }
 
     const db = opts?.holdingBreath ? HELD_BREATH_DB : Math.round(state.horror.noiseDb);
-    this.hudMicLabel.textContent = `收音 ${db} dB`;
+    setText(this.hudMicLabel, `收音 ${db} dB`);
     this.hudMicBars.classList.toggle('is-loud', db >= 65);
     const level = Math.max(0, Math.min(1, (db - 20) / 72));
     const bars = this.hudMicBars.children;
     for (let i = 0; i < bars.length; i++) {
-      const h = Math.max(2, Math.round(2 + 12 * Math.max(0, level * 1.15 - i * 0.12)));
-      (bars[i] as HTMLElement).style.height = `${h}px`;
+      const h = `${Math.max(2, Math.round(2 + 12 * Math.max(0, level * 1.15 - i * 0.12)))}px`;
+      const bar = bars[i] as HTMLElement;
+      if (bar.style.height !== h) bar.style.height = h;
     }
 
     const loft=state.expansion?.loft;
     const extra=loft ? loft.discoveredLoftDocs.length+loft.collectedLoftItems.length+Number(loft.zhaoTape!=='missing')
       +Number(loft.zhaoTape==='decoded')+Number(loft.logReadUnderUv) : 0;
-    this.hudCaseCount.textContent = act5?.active ? `${act5.evidence.length}/${fiveActCardCount}`
-      : `${state.discoveredEvidence.length+extra}/${TOTAL_EVIDENCE+(loftFileOpen(state)?loftCardCount:0)}`;
+    setText(this.hudCaseCount, act5?.active ? `${act5.evidence.length}/${fiveActCardCount}`
+      : `${state.discoveredEvidence.length+extra}/${TOTAL_EVIDENCE+(loftFileOpen(state)?loftCardCount:0)}`);
 
     if (opts?.hidingLabel) {
       this.reticleWrap.classList.remove('is-active');
     } else if (target) {
       this.reticleWrap.classList.add('is-active');
       if (target.kind === 'exit_door' && opts?.canCrankExit) {
-        this.promptTitle.textContent = '[按住 E] 强行摇开地表气密主闸';
-        this.promptSub.textContent = '持续按住 E 转动铸铁手轮（约 3.5 秒）';
-        this.promptSub.style.display = 'block';
+        setText(this.promptTitle, '[按住 E] 强行摇开地表气密主闸');
+        setText(this.promptSub, '持续按住 E 转动铸铁手轮（约 3.5 秒）');
+        if (this.promptSub.style.display !== 'block') this.promptSub.style.display = 'block';
       } else {
-        this.promptTitle.textContent = `[E] ${target.label}`;
+        setText(this.promptTitle, `[E] ${target.label}`);
         const sub = target.id==='loft_hatch_up' ? loftHatchStatus(state)
           : target.requiresZone && !isZonePowered(state, target.requiresZone)
             ? target.id === 'door_iso' && state.playerPos[0] < 5 && state.playerPos[2] < -4
               ? '拉下室内机械解锁柄' : '未通电 · 需先去配电井合闸'
             : target.sublabel ?? '';
-        this.promptSub.textContent = sub;
-        this.promptSub.style.display = sub ? 'block' : 'none';
+        setText(this.promptSub, sub);
+        const disp = sub ? 'block' : 'none';
+        if (this.promptSub.style.display !== disp) this.promptSub.style.display = disp;
       }
     } else {
       this.reticleWrap.classList.remove('is-active');
@@ -2117,6 +2127,26 @@ export class OverlayManager {
     toggle('reduceMotion', '减弱镜头晃动');
     slider('brightness', '画面亮度', v => v.toFixed(2) + '×');
     toggle('largeSubtitles', '大号高对比字幕');
+    {
+      const row = el('div', 'setting-row');
+      const badge = el('button', 'btn setting-badge');
+      badge.type = 'button';
+      badge.setAttribute('aria-label', '画质模式');
+      const labels: Record<'low' | 'medium' | 'high', string> = { low: '流畅优先', medium: '均衡（推荐）', high: '高画质' };
+      const order: ('low' | 'medium' | 'high')[] = ['low', 'medium', 'high'];
+      updates.push(() => {
+        badge.textContent = labels[this.graphicsQuality];
+        badge.setAttribute('aria-pressed', String(this.graphicsQuality !== 'low'));
+      });
+      badge.addEventListener('click', () => {
+        const next = order[(order.indexOf(this.graphicsQuality) + 1) % order.length];
+        this.graphicsQuality = next;
+        this.syncPauseControls?.();
+        this.cb.onGraphicsQualityChange?.(next);
+      });
+      row.append(el('span', '', '画质模式'), badge);
+      body.append(row);
+    }
     this.syncPauseControls = () => updates.forEach(update => update());
     this.syncPauseControls();
 

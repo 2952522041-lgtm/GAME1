@@ -185,7 +185,7 @@ export class FpsController {
     this.hadViewmodelLayer = camera.layers.isEnabled(VIEWMODEL_LAYER);
     camera.layers.enable(VIEWMODEL_LAYER);
     this.spot.castShadow = true;
-    this.spot.shadow.mapSize.set(1024, 1024);
+    this.spot.shadow.mapSize.set(512, 512);
     this.spot.shadow.bias = -0.00035;
     this.spot.shadow.normalBias = 0.036;
     this.spot.shadow.camera.near = 0.12;
@@ -649,7 +649,7 @@ export class FpsController {
   private updateLight(elapsed: number, threat: number): void {
     const dt = Math.min(elapsed, MAX_FRAME_TIME);
     this.updateHand(dt);
-    this.cuffBounce.intensity = .32 * this.handFit ** 2;
+    this.cuffBounce.intensity = this.viewmodel.body.visible ? .32 * this.handFit ** 2 : 0;
 
     const mode = this.flashlightMode;
     this.battery = clamp(this.battery + elapsed * (mode === 'off' ? 0.14 : mode === 'uv' ? -0.48 : -0.29), 0, 100);
@@ -664,9 +664,14 @@ export class FpsController {
       this.uvPower = damp(this.uvPower, uv, uv ? 19 : 50, dt);
     }
     const power = this.whitePower + this.uvPower;
-    this.viewmodel.emitter.visible = power > 0.001;
+    const beamOn = power > 0.001;
+    // Keep emitter lights mounted & visible so pressing F/U never triggers Three.js shader recompiles;
+    // pause shadow map updates whenever the torch is off to save full shadow rasterization.
+    this.viewmodel.emitter.visible = true;
+    this.cone.visible = beamOn;
+    this.spot.shadow.autoUpdate = beamOn;
     const uniforms = this.cone.material.uniforms;
-    if (!this.viewmodel.emitter.visible) {
+    if (!beamOn) {
       this.spot.intensity = this.fill.intensity = uniforms.opacity.value = 0;
       this.viewmodel.setEmission(0, 0);
       this.flickerIn = this.flickerDrop = 0;

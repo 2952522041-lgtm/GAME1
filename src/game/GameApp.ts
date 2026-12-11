@@ -73,6 +73,8 @@ import { DEFAULT_USER_SETTINGS, SETTING_RANGES } from '../types';
 import { DECK_TAPES, loftHatchStatus, OverlayManager, type InspectTarget, type PhoneMode, type PhoneView } from '../ui/overlays';
 
 const SETTINGS_KEY = 'station_sub07_v2_settings';
+const QUALITY_KEY = 'station_sub07_v2_quality';
+export type GraphicsQuality = 'low' | 'medium' | 'high';
 // V2 has no room-visit history. Bind the board's visit marker to the exact
 // checkpoint so replacing or restoring an older slot cannot spoil another run.
 const DUCT_VISIT_KEY = SAVE_KEY + '_duct_visit';
@@ -226,6 +228,10 @@ export class GameApp {
 
   private state: GameState;
   private settings: UserSettings;
+  private graphicsQuality: GraphicsQuality = 'medium';
+  private adaptiveScale = 1;
+  private slowFrameStreak = 0;
+  private fastFrameStreak = 0;
   private target: TargetedInteractable | null = null;
   private lastActBanner: StoryAct = 1;
   private lastSpokenDialogueId: string | null = null;
@@ -274,18 +280,19 @@ export class GameApp {
   constructor(host: HTMLElement) {
     this.host = host;
     this.settings = this.loadSettings();
+    this.graphicsQuality = this.loadGraphicsQuality();
 
     this.scene = new THREE.Scene();
     this.camera = new THREE.PerspectiveCamera(FIELD_FOV, window.innerWidth / window.innerHeight, 0.06, 65);
 
-    this.renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    this.renderer = new THREE.WebGLRenderer({ antialias: true, stencil: false, powerPreference: 'high-performance' });
     this.renderer.setSize(window.innerWidth, window.innerHeight);
     this.renderer.domElement.className = 'webgl-stage';
     configureRealisticRenderer(this.renderer, this.scene);
     this.host.append(this.renderer.domElement);
 
     this.bodycam = new BodycamOverlay(this.host, this.renderer.domElement);
+    this.applyGraphicsQuality(this.graphicsQuality, false);
     this.world = buildBunkerWorld(this.scene);
     this.act5World = buildAct5World(this.scene);
     this.act5World.setVisible(false);
@@ -355,10 +362,12 @@ export class GameApp {
         this.persist();
       },
       onSettingsChange: (patch) => this.applySettings(patch),
+      onGraphicsQualityChange: (q) => this.applyGraphicsQuality(q, true),
     });
 
     this.ui.setHasSave(hasSavedGame());
     this.ui.setSettings(this.settings);
+    this.ui.setGraphicsQuality(this.graphicsQuality);
     this.ui.show('title', this.state);
 
     this.bindEvents();
@@ -366,6 +375,67 @@ export class GameApp {
     this.syncWorldFromState(true);
     this.lastFrameMs = performance.now();
     this.renderer.setAnimationLoop(this.tick);
+  }
+
+  private loadGraphicsQuality(): GraphicsQuality {
+    try {
+      const raw = localStorage.getItem(QUALITY_KEY);
+      if (raw === 'low' || raw === 'medium' || raw === 'high') return raw;
+    } catch {
+      /* ignore */
+    }
+    return 'medium';
+  }
+
+  private targetPixelRatio(): number {
+    const dpr = window.devicePixelRatio || 1;
+    if (this.graphicsQuality === 'low') return Math.min(dpr, 0.78);
+    if (this.graphicsQuality === 'high') return Math.min(dpr, 1.5);
+    const base = window.innerWidth >= 1100 ? Math.min(dpr, 1.0) : Math.min(dpr, 1.25);
+    return Math.max(0.65, base * this.adaptiveScale);
+  }
+
+  private applyGraphicsQuality(quality: GraphicsQuality, persist: boolean): void {
+    this.graphicsQuality = quality;
+    this.adaptiveScale = 1;
+    this.slowFrameStreak = 0;
+    this.fastFrameStreak = 0;
+    const shadowsOn = quality !== 'low';
+    if (this.renderer.shadowMap) {
+      this.renderer.shadowMap.enabled = shadowsOn;
+      this.renderer.shadowMap.needsUpdate = shadowsOn;
+    }
+    this.renderer.setPixelRatio(this.targetPixelRatio());
+    this.bodycam.setPerformanceMode(quality === 'low');
+    this.ui?.setGraphicsQuality(quality);
+    if (persist) {
+      try { localStorage.setItem(QUALITY_KEY, quality); } catch { /* ignore */ }
+    }
+  }
+
+  private stepAdaptivePerformance(frameMs: number): void {
+    if (this.graphicsQuality !== 'medium' || document.hidden || frameMs <= 0 || frameMs > 400) return;
+    if (frameMs > 42) {
+      this.slowFrameStreak++;
+      this.fastFrameStreak = 0;
+      if (this.slowFrameStreak >= 24 && this.adaptiveScale > 0.68) {
+        this.adaptiveScale = this.adaptiveScale > 0.85 ? 0.80 : 0.68;
+        this.slowFrameStreak = 0;
+        this.renderer.setPixelRatio(this.targetPixelRatio());
+        this.bodycam.setPerformanceMode(this.adaptiveScale <= 0.70);
+      }
+    } else if (frameMs < 24) {
+      this.fastFrameStreak++;
+      this.slowFrameStreak = 0;
+      if (this.fastFrameStreak >= 90 && this.adaptiveScale < 1) {
+        this.adaptiveScale = this.adaptiveScale < 0.75 ? 0.80 : 1;
+        this.fastFrameStreak = 0;
+        this.renderer.setPixelRatio(this.targetPixelRatio());
+        this.bodycam.setPerformanceMode(false);
+      }
+    } else {
+      this.slowFrameStreak = 0;
+    }
   }
 
   private loadSettings(): UserSettings {
@@ -406,6 +476,7 @@ export class GameApp {
     window.addEventListener('resize', () => {
       this.camera.aspect = window.innerWidth / window.innerHeight;
       this.camera.updateProjectionMatrix();
+      this.renderer.setPixelRatio(this.targetPixelRatio());
       this.renderer.setSize(window.innerWidth, window.innerHeight);
       this.bodycam.resize();
     }, opts);
@@ -2086,7 +2157,14 @@ export class GameApp {
     this.lastFrameMs = nowMs;
     const nowSec = nowMs / 1000;
     if (this.ui.current === 'archive_gallery') return;
-    if (!this.endingSeq && this.ui.current !== 'ending') this.updateExposure(1, dt);
+    if (!this.endingSeq && this.ui.current !== 'ending') {
+      const prevExp = this.renderer.toneMappingExposure;
+      this.updateExposure(1, dt);
+      if ((this.ui.current === 'pause' || this.ui.current === 'case_board') &&
+          Math.abs(this.renderer.toneMappingExposure - prevExp) < 1e-4) {
+        return;
+      }
+    }
 
     if (!this.state.started || this.ui.current === 'title') {
       this.camera.position.set(-.6, 1.58, 2.35);
@@ -2334,6 +2412,7 @@ export class GameApp {
     } else {
       this.renderer.render(this.scene, this.camera);
       this.bodycam.update(this.fieldHorror, null, nowSec, this.lungs.holding);
+      this.stepAdaptivePerformance(frameSeconds * 1000);
     }
     if (this.hidingSpot) {
       const s = this.state.horror.stalker;

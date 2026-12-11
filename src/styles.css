@@ -113,9 +113,8 @@ canvas.webgl-stage {
   flex-direction: column;
   gap: 5px;
   padding: 9px 13px;
-  background: var(--bg-scrim);
-  border: 1px solid rgba(255, 255, 255, 0.06);
-  backdrop-filter: blur(3px);
+  background: rgba(7, 10, 12, 0.88);
+  border: 1px solid rgba(255, 255, 255, 0.08);
   text-shadow: 0 1px 4px rgba(0, 0, 0, 0.95);
   border-radius: var(--radius-xs);
 }
@@ -298,10 +297,9 @@ canvas.webgl-stage {
 .interact-prompt {
   margin-top: 14px;
   padding: 6px 12px;
-  background: rgba(6, 9, 11, 0.84);
+  background: rgba(6, 9, 11, 0.92);
   border: 1px solid rgba(216, 143, 59, 0.35);
   border-left: 2.5px solid var(--rust-amber);
-  backdrop-filter: blur(4px);
   text-align: center;
   opacity: 0;
   transform: translateY(4px);
@@ -381,10 +379,9 @@ canvas.webgl-stage {
 
 .toast-item {
   padding: 9px 16px;
-  background: rgba(9, 12, 14, 0.9);
+  background: rgba(9, 12, 14, 0.94);
   border: 1px solid var(--border-iron);
   border-left: 3px solid var(--ink-bone);
-  backdrop-filter: blur(5px);
   font-size: 13px;
   letter-spacing: 0.04em;
   color: var(--ink-bone);
@@ -448,14 +445,13 @@ canvas.webgl-stage {
   max-height: 29.5dvh;
   overflow-y: auto;
   overscroll-behavior: contain;
-  background: linear-gradient(180deg, rgba(8, 11, 13, 0.84), rgba(5, 7, 9, 0.92));
+  background: linear-gradient(180deg, rgba(8, 11, 13, 0.90), rgba(5, 7, 9, 0.96));
   border: 1px solid rgba(214, 206, 190, 0.18);
   border-left: 3px solid var(--rust-amber);
   box-shadow: 0 14px 40px rgba(0, 0, 0, 0.68);
   padding: 8px 14px 10px;
   z-index: 30;
   pointer-events: auto;
-  backdrop-filter: blur(6px);
 }
 .dialogue-dock.chan-duct_handset,
 .dialogue-dock.chan-slot_whisper {
