@@ -103,7 +103,7 @@
 
 `.github/workflows/deploy-pages.yml` 在 `npm ci` 后、构建前运行 `npm test`;测试退出状态非零时 build 任务失败,后续 `Setup Pages`、`Upload Pages artifact` 与 `deploy` 均跳过。
 
-**成功路径** — 提交 `dbae68d`(main),运行 [48841883170](https://github.com/2952522041-lgtm/GAME1/actions/runs/48841883170)(`push`):
+**成功路径** — 提交 `dbae68d`(main,首次记录)运行 [48841883170](https://github.com/2952522041-lgtm/GAME1/actions/runs/48841883170);放宽超时后的最终提交 `2b731e9` 运行 [48844498166](https://github.com/2952522041-lgtm/GAME1/actions/runs/48844498166)(均为 `push`,步骤状态一致):
 
 | 步骤 | 结果 |
 |---|---|
