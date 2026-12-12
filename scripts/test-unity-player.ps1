@@ -2,6 +2,7 @@ param(
     [string]$Player = "$PSScriptRoot/../Unity/StationSub07/Builds/Windows/StationSub07.exe",
     [string]$Output = "$PSScriptRoot/../Unity/StationSub07/Logs",
     [ValidateSet("Smoke", "Profile", "Startup")][string]$Mode = "Smoke",
+    [ValidateSet("all", "720p-off", "1080p-off", "1080p-on")][string]$Only = "all",
     [switch]$RequireVoice,
     [ValidateRange(30, 360)][int]$Cap = 120
 )
@@ -18,7 +19,22 @@ function Invoke-StationPlayer {
     $options = '-force-d3d11 -screen-fullscreen 0 -screen-width {0} -screen-height {1} -logFile "{2}" {3}' -f $Width,$Height,$log,$Flags
     $process = Start-Process -FilePath $exe -ArgumentList $options -WindowStyle Hidden -PassThru
     try {
-        if (!$process.WaitForExit($Timeout * 1000)) { throw "Timeout: $log" }
+        # Mono does not report working set peaks on every Windows player. Query the OS
+        # from outside the game, with no allocations inside the frame being measured.
+        $peak = [long]0
+        $timer = [Diagnostics.Stopwatch]::StartNew()
+        while (!$process.WaitForExit(500)) {
+            if ($timer.Elapsed.TotalSeconds -gt $Timeout) { throw "Timeout: $log" }
+            try {
+                $process.Refresh()
+                $peak = [Math]::Max($peak, [long]$process.PeakWorkingSet64)
+            }
+            catch [InvalidOperationException] {
+                if (!$process.HasExited) { throw }
+            }
+        }
+        [PSCustomObject]@{run=$Name; working_set_peak_bytes=$peak; seconds=[Math]::Round($timer.Elapsed.TotalSeconds, 3)} |
+            Export-Csv -LiteralPath (Join-Path $folder 'processes.csv') -NoTypeInformation -Encoding UTF8 -Append
         if (!(Test-Path -LiteralPath $log)) { throw "Player did not create $log" }
         $lines = Get-Content -LiteralPath $log -Encoding UTF8
         Write-Output "$Name ($($process.ExitCode))"
@@ -52,9 +68,9 @@ else {
     if ($Mode -eq "Profile") {
         powercfg /getactivescheme | Out-File (Join-Path $folder "power.txt") -Encoding utf8
         Get-CimInstance Win32_VideoController | Select-Object Name,DriverVersion | Export-Csv (Join-Path $folder "gpu.csv") -NoTypeInformation -Encoding utf8
-        Invoke-StationPlayer "720p-off" "$flags -sub07-shadows off" '^SUB07_PERF_OK' 1280 720 480
-        Invoke-StationPlayer "1080p-off" "$flags -sub07-shadows off" '^SUB07_PERF_OK' 1920 1080 480
-        Invoke-StationPlayer "1080p-on" "$flags -sub07-shadows on" '^SUB07_PERF_OK' 1920 1080 480
+        if ($Only -in "all","720p-off") { Invoke-StationPlayer "720p-off" "$flags -sub07-shadows off" '^SUB07_PERF_OK' 1280 720 480 }
+        if ($Only -in "all","1080p-off") { Invoke-StationPlayer "1080p-off" "$flags -sub07-shadows off" '^SUB07_PERF_OK' 1920 1080 480 }
+        if ($Only -in "all","1080p-on") { Invoke-StationPlayer "1080p-on" "$flags -sub07-shadows on" '^SUB07_PERF_OK' 1920 1080 480 }
     }
     else {
         foreach ($trial in 1..3) {
