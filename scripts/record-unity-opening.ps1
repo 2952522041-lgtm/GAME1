@@ -1,53 +1,38 @@
 param(
-    [Parameter(Mandatory)][string]$Player,
+    [string]$Player,
     [Parameter(Mandatory)][string]$Output,
     [string]$Ffmpeg = "ffmpeg"
 )
 
 $ErrorActionPreference = "Stop"
+if (!$Player) { $Player = "$PSScriptRoot/../Unity/StationSub07/Builds/Windows/StationSub07.exe" }
 $exe = (Resolve-Path -LiteralPath $Player).Path
+$encoder = (Get-Command $Ffmpeg -CommandType Application).Source
 $movie = [IO.Path]::GetFullPath($Output)
 if (Test-Path -LiteralPath $movie) { throw "Output already exists: $movie" }
-[IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($movie)) | Out-Null
+$directory = [IO.Path]::GetDirectoryName($movie)
+[IO.Directory]::CreateDirectory($directory) | Out-Null
 $captureId = [guid]::NewGuid().ToString("N")
-$playerLog = Join-Path ([IO.Path]::GetDirectoryName($movie)) ("record-" + $captureId + ".log")
-$argsPlayer = '-sub07-perf -sub07-record-route -sub07-shadows off -sub07-cap 60 -screen-width 1280 -screen-height 720 -screen-fullscreen 0 -force-d3d11 -logFile "' + $playerLog + '"'
-$p = Start-Process -FilePath $exe -WindowStyle Normal -ArgumentList $argsPlayer -PassThru
-$encoder = $null
+$playerLog = Join-Path $directory ("record-" + $captureId + ".log")
+# Only the Player's own rendered backbuffer is captured. Reserve about 2 GB until encoding finishes.
+$raw = Join-Path $directory ("record-" + $captureId + ".rgb")
+$argsPlayer = '-sub07-record-route -sub07-offscreen -sub07-frames "{0}" -sub07-shadows off -sub07-cap 60 -screen-width 1280 -screen-height 720 -screen-fullscreen 0 -force-d3d11 -logFile "{1}"' -f $raw,$playerLog
+$p = Start-Process -FilePath $exe -WindowStyle Hidden -ArgumentList $argsPlayer -PassThru
 try {
-    $deadline = [DateTime]::UtcNow.AddSeconds(90)
-    while ($p.MainWindowHandle -eq 0 -or !(Test-Path -LiteralPath $playerLog) -or
-        !(Select-String -LiteralPath $playerLog -Pattern 'SUB07_PERF_BEGIN' -Quiet)) {
-        if ($p.HasExited -or [DateTime]::UtcNow -gt $deadline) { throw "Player did not enter the route. See $playerLog" }
-        Start-Sleep -Milliseconds 100
-        $p.Refresh()
-    }
-    # gfxcapture targets this HWND only and also works when other windows overlap the game.
-    $filter = "gfxcapture=hwnd=$($p.MainWindowHandle.ToInt64()):capture_cursor=0:max_framerate=30,hwdownload,format=bgra,format=yuv420p[v]"
-    $info = [Diagnostics.ProcessStartInfo]::new()
-    $info.FileName = (Get-Command $Ffmpeg -CommandType Application).Source
-    $info.UseShellExecute = $false
-    $info.CreateNoWindow = $true
-    $info.RedirectStandardInput = $true
-    $info.Arguments = "-hide_banner -loglevel warning -n -filter_complex `"$filter`" -map [v] -an -r 30 -c:v libx264 -crf 21 -preset veryfast -movflags +faststart `"$movie`""
-    $encoder = [Diagnostics.Process]::Start($info)
-    if (!$p.WaitForExit(90000)) { throw "Route completion timed out. See $playerLog" }
-    if ($p.ExitCode -ne 0 -or !(Select-String -LiteralPath $playerLog -Pattern 'SUB07_PERF_OK' -Quiet)) {
+    if (!$p.WaitForExit(100000)) { throw "Route completion timed out. See $playerLog" }
+    if ($p.ExitCode -ne 0 -or !(Select-String -LiteralPath $playerLog -Pattern '^SUB07_PERF_OK' -Quiet)) {
         throw "Player route failed. See $playerLog"
     }
-    if (!$encoder.HasExited) {
-        $encoder.StandardInput.WriteLine("q")
-        $encoder.StandardInput.Flush()
-        if (!$encoder.WaitForExit(10000)) { throw "Encoder did not finish." }
+    $length = (Get-Item -LiteralPath $raw).Length
+    if ($length % (1280 * 720 * 3) -ne 0 -or $length -lt (1280 * 720 * 3 * 30 * 20)) {
+        throw "Incomplete recording. See $playerLog"
     }
-    if ($encoder.ExitCode -ne 0) { throw "Window capture failed with exit code $($encoder.ExitCode)." }
+    & $encoder -hide_banner -loglevel error -n -f rawvideo -pixel_format rgb24 -video_size 1280x720 -framerate 30 -i $raw -vf vflip -pix_fmt yuv420p -an -c:v libx264 -crf 19 -preset veryfast -movflags +faststart $movie
+    if ($LASTEXITCODE -ne 0) { throw "Encoding failed with exit code $LASTEXITCODE." }
     Get-Item -LiteralPath $movie
 }
 finally {
-    if (!$p.HasExited) { $p.Kill() }
+    if (!$p.HasExited) { $p.Kill(); $p.WaitForExit() }
     $p.Dispose()
-    if ($null -ne $encoder) {
-        if (!$encoder.HasExited) { $encoder.Kill() }
-        $encoder.Dispose()
-    }
+    if (Test-Path -LiteralPath $raw) { Remove-Item -LiteralPath $raw }
 }

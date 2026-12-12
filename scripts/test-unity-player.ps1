@@ -48,7 +48,7 @@ if ($Mode -eq "Smoke") {
     }
 }
 else {
-    $flags = '-sub07-perf -sub07-out "{0}" -sub07-cap {1}' -f $folder,$Cap
+    $flags = '-sub07-perf -sub07-offscreen -sub07-out "{0}" -sub07-cap {1}' -f $folder,$Cap
     if ($Mode -eq "Profile") {
         powercfg /getactivescheme | Out-File (Join-Path $folder "power.txt") -Encoding utf8
         Get-CimInstance Win32_VideoController | Select-Object Name,DriverVersion | Export-Csv (Join-Path $folder "gpu.csv") -NoTypeInformation -Encoding utf8

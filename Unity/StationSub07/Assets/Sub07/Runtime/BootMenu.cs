@@ -23,6 +23,7 @@ namespace Sub07.Runtime
             Cursor.lockState = CursorLockMode.None;
             Cursor.visible = true;
             ui = new StationCanvas(transform);
+            if (PerformanceRun) RouteDisplay.Attach(Camera.main, ui.Root.GetComponent<Canvas>());
             // Automated tours never replace a player's investigation.
             if (!PerformanceRun) store = CreateStore();
             if (gameObject.scene.name == "Boot")
@@ -52,7 +53,14 @@ namespace Sub07.Runtime
 
         IEnumerator StartPerformanceRun()
         {
+            var display = Camera.main.GetComponent<RouteDisplay>();
             yield return new WaitForEndOfFrame();
+            if (display.Draws == 0)
+            {
+                Debug.LogError("SUB07_PERF_FAIL No title render. A hidden Player needs -sub07-offscreen.");
+                Application.Quit(2);
+                yield break;
+            }
             OpeningPerformance.MarkTitleVisible();
             var events = UnityEngine.EventSystems.EventSystem.current;
             while (events == null || events.currentInputModule == null)

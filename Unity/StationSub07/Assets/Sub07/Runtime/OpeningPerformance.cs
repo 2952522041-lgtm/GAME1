@@ -31,6 +31,7 @@ namespace Sub07.Runtime
         private bool shadow, recording, collect;
         private ulong lastTimingFrame;
         private string output;
+        private RouteDisplay display;
 
         private struct Sample
         {
@@ -80,6 +81,7 @@ namespace Sub07.Runtime
                 if (route == null || route.Length < 2 || SystemInfo.graphicsDeviceType == GraphicsDeviceType.Null)
                     throw new InvalidOperationException("A rendered Player and a traversable route are required.");
                 recording = Array.IndexOf(Args, "-sub07-record-route") >= 0;
+                display = player.Eye.GetComponent<RouteDisplay>();
                 string shadowMode = Option("-sub07-shadows", "off");
                 if (shadowMode != "on" && shadowMode != "off")
                     throw new ArgumentException("Use -sub07-shadows on or off.");
@@ -104,8 +106,67 @@ namespace Sub07.Runtime
                 ResetRoute();
                 Debug.Log($"SUB07_PERF_BEGIN {Screen.width}x{Screen.height} shadow={shadowMode} record={recording} cap={Application.targetFrameRate}");
                 if (!recording) StartCoroutine(AfterRoomPresented());
+                else if (Option("-sub07-frames", null) is string path)
+                    StartCoroutine(CaptureRoute(path));
             }
             catch (Exception e) { Fail(e); }
+        }
+
+        // Read the rendered Player only. This is separate from benchmark sampling:
+        // synchronous readback and writing raw frames must never affect the timings.
+        private IEnumerator CaptureRoute(string path)
+        {
+            var end = new WaitForEndOfFrame();
+            while (segment < 0 && enabled) yield return end;
+            if (!enabled) yield break;
+            if (Screen.width != 1280 || Screen.height != 720)
+            {
+                Fail(new InvalidOperationException("Use 1280x720 for route recording."));
+                yield break;
+            }
+            var frame = new Texture2D(1280, 720, TextureFormat.RGB24, false);
+            var pixels = new byte[1280 * 720 * 3];
+            var start = Time.realtimeSinceStartupAsDouble;
+            int written = 0;
+            FileStream file = null;
+            try
+            {
+                while (enabled)
+                {
+                    try
+                    {
+                        int target = (int)((Time.realtimeSinceStartupAsDouble - start) * 30) + 1;
+                        if (target > 30 * 60) throw new IOException("Capture timeout.");
+                        if (target > written)
+                        {
+                            file ??= new FileStream(path, FileMode.CreateNew, FileAccess.Write, FileShare.None);
+                            var prior = RenderTexture.active;
+                            try
+                            {
+                                RenderTexture.active = player.Eye.targetTexture;
+                                frame.ReadPixels(new Rect(0, 0, 1280, 720), 0, 0, false);
+                            }
+                            finally { RenderTexture.active = prior; }
+                            frame.GetRawTextureData<byte>().CopyTo(pixels);
+                            if (written == 0 && pixels.All(value => value == 0))
+                                throw new IOException("No image in the Player frame.");
+                            while (written < target)
+                            {
+                                file.Write(pixels, 0, pixels.Length);
+                                written++;
+                            }
+                        }
+                    }
+                    catch (Exception error) { Fail(error); }
+                    yield return end;
+                }
+            }
+            finally
+            {
+                file?.Dispose();
+                Destroy(frame);
+                Debug.Log($"SUB07_CAPTURE frames={written} build={Application.buildGUID}");
+            }
         }
 
         private IEnumerator AfterRoomPresented()
@@ -114,6 +175,7 @@ namespace Sub07.Runtime
             try
             {
                 double roomMs = MillisecondsFromLaunch();
+                if (display.Draws == 0) throw new InvalidOperationException("Missing URP room draw.");
                 if (titleVisibleMs <= 0 || titleInteractiveMs <= 0)
                     throw new InvalidOperationException("Missing title presentation or input-ready milestone.");
                 File.WriteAllLines(Path.Combine(output, "startup.csv"), new[] {
@@ -230,6 +292,8 @@ namespace Sub07.Runtime
 
         private void SaveResults()
         {
+            if (display.Draws < samples.Count)
+                throw new InvalidOperationException($"Missing URP draws: {display.Draws} for {samples.Count} sampled frames.");
             long peak = System.Diagnostics.Process.GetCurrentProcess().PeakWorkingSet64;
             using (var csv = new StreamWriter(Path.Combine(output, "frames.csv")))
             {
@@ -254,7 +318,8 @@ namespace Sub07.Runtime
                 $"cpu={SystemInfo.processorType} ramMB={SystemInfo.systemMemorySize} peakProcessWorkingSetBytes={peak}",
                 $"gpu={SystemInfo.graphicsDeviceName} api={SystemInfo.graphicsDeviceType} driver={SystemInfo.graphicsDeviceVersion}",
                 $"resolution={Screen.width}x{Screen.height} quality={QualitySettings.names[QualitySettings.GetQualityLevel()]} vSync={QualitySettings.vSyncCount} cap={Application.targetFrameRate} torchShadows={shadow}",
-                $"frameTimingEnabled={FrameTimingManager.IsFeatureEnabled()} warmup=30s samples=3x60s per segment"
+                $"frameTimingEnabled={FrameTimingManager.IsFeatureEnabled()} warmup=30s samples=3x60s per segment",
+                $"urpDraws={display.Draws} offscreen={player.Eye.targetTexture != null}"
             });
         }
 
