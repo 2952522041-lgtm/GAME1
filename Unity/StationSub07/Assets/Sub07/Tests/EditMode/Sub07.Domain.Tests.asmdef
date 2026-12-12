@@ -1,0 +1,7 @@
+{
+    "name": "Sub07.Domain.Tests",
+    "references": ["Sub07.Domain"],
+    "includePlatforms": ["Editor"],
+    "optionalUnityReferences": ["TestAssemblies"],
+    "autoReferenced": false
+}

@@ -13,6 +13,22 @@ namespace Sub07.Tests
 {
     public sealed class BootstrapTests
     {
+        private string saveDirectory;
+
+        [SetUp]
+        public void IsolateSave()
+        {
+            saveDirectory = Path.Combine(Path.GetTempPath(), "Sub07-bootstrap-" + System.Guid.NewGuid().ToString("N"));
+            BootMenu.OverrideSaveDirectoryForTests(saveDirectory);
+        }
+
+        [TearDown]
+        public void ReleaseSave()
+        {
+            BootMenu.OverrideSaveDirectoryForTests(null);
+            if (Directory.Exists(saveDirectory)) Directory.Delete(saveDirectory, true);
+        }
+
         [UnityTest]
         public IEnumerator StartNightShiftAndReturnToTitle()
         {
@@ -34,6 +50,9 @@ namespace Sub07.Tests
                 "Expected a solid floor below the camera.");
             menu = Object.FindFirstObjectByType<BootMenu>();
             Assert.That(menu, Is.Not.Null);
+            var game = Object.FindFirstObjectByType<OpeningGame>();
+            Assert.That(game, Is.Not.Null);
+            game.Pause();
             yield return SubmitAndWaitForScene(menu, "返回标题", "Boot");
             Assert.That(Object.FindObjectsByType<EventSystem>(FindObjectsSortMode.None).Length, Is.EqualTo(1));
         }

@@ -1,6 +1,7 @@
 {
     "name": "Sub07.Runtime",
     "references": [
+        "Sub07.Domain",
         "UnityEngine.UI",
         "Unity.InputSystem"
     ]

@@ -1,6 +1,8 @@
 {
     "name": "Sub07.PlayModeTests",
     "references": [
+        "Sub07.Domain",
+        "Unity.InputSystem",
         "Sub07.Runtime",
         "UnityEngine.UI"
     ],

@@ -2173,6 +2173,8 @@ GameObject:
   - component: {fileID: 344945116}
   - component: {fileID: 344945118}
   - component: {fileID: 344945117}
+  - component: {fileID: 344945120}
+  - component: {fileID: 344945119}
   m_Layer: 0
   m_HasEditorInfo: 1
   m_Name: DOC-SLOT-NOTE
@@ -2252,6 +2254,40 @@ MeshFilter:
   m_PrefabAsset: {fileID: 0}
   m_GameObject: {fileID: 344945115}
   m_Mesh: {fileID: 10202, guid: 0000000000000000e000000000000000, type: 0}
+--- !u!114 &344945119
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 344945115}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 54bfcd5e613fb4f4ab838bc08930a914, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: 
+  stableId: DOC-SLOT-NOTE
+--- !u!65 &344945120
+BoxCollider:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 344945115}
+  m_Material: {fileID: 0}
+  m_IncludeLayers:
+    serializedVersion: 2
+    m_Bits: 0
+  m_ExcludeLayers:
+    serializedVersion: 2
+    m_Bits: 0
+  m_LayerOverridePriority: 0
+  m_IsTrigger: 0
+  m_ProvidesContacts: 0
+  m_Enabled: 1
+  serializedVersion: 3
+  m_Size: {x: 1, y: 1, z: 1}
+  m_Center: {x: 0, y: 0, z: 0}
 --- !u!1 &369067445
 GameObject:
   m_ObjectHideFlags: 0
@@ -7508,6 +7544,8 @@ GameObject:
   serializedVersion: 7
   m_Component:
   - component: {fileID: 1385818757}
+  - component: {fileID: 1385818759}
+  - component: {fileID: 1385818758}
   m_Layer: 0
   m_HasEditorInfo: 1
   m_Name: DOC-ORDER
@@ -7538,6 +7576,40 @@ Transform:
   - {fileID: 1858959199}
   m_Father: {fileID: 134250146}
   m_LocalEulerAnglesHint: {x: 0, y: 0, z: 0}
+--- !u!114 &1385818758
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 1385818756}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 54bfcd5e613fb4f4ab838bc08930a914, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: 
+  stableId: DOC-ORDER
+--- !u!65 &1385818759
+BoxCollider:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 1385818756}
+  m_Material: {fileID: 0}
+  m_IncludeLayers:
+    serializedVersion: 2
+    m_Bits: 0
+  m_ExcludeLayers:
+    serializedVersion: 2
+    m_Bits: 0
+  m_LayerOverridePriority: 0
+  m_IsTrigger: 0
+  m_ProvidesContacts: 0
+  m_Enabled: 1
+  serializedVersion: 3
+  m_Size: {x: 0.3, y: 0.04, z: 0.38}
+  m_Center: {x: 0, y: 0, z: 0}
 --- !u!1 &1394878043
 GameObject:
   m_ObjectHideFlags: 0
@@ -7550,6 +7622,7 @@ GameObject:
   - component: {fileID: 1394878047}
   - component: {fileID: 1394878046}
   - component: {fileID: 1394878045}
+  - component: {fileID: 1394878048}
   m_Layer: 0
   m_HasEditorInfo: 1
   m_Name: Radio casing - intercom_cr01
@@ -7650,6 +7723,19 @@ MeshFilter:
   m_PrefabAsset: {fileID: 0}
   m_GameObject: {fileID: 1394878043}
   m_Mesh: {fileID: 10202, guid: 0000000000000000e000000000000000, type: 0}
+--- !u!114 &1394878048
+MonoBehaviour:
+  m_ObjectHideFlags: 0
+  m_CorrespondingSourceObject: {fileID: 0}
+  m_PrefabInstance: {fileID: 0}
+  m_PrefabAsset: {fileID: 0}
+  m_GameObject: {fileID: 1394878043}
+  m_Enabled: 1
+  m_EditorHideFlags: 0
+  m_Script: {fileID: 11500000, guid: 54bfcd5e613fb4f4ab838bc08930a914, type: 3}
+  m_Name: 
+  m_EditorClassIdentifier: 
+  stableId: intercom_cr01
 --- !u!1 &1402253991
 GameObject:
   m_ObjectHideFlags: 0

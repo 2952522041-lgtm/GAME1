@@ -6,11 +6,11 @@
 
 ## 换机开发 · Unity 迁移
 
-**[从 PLAN.md 开始](PLAN.md)**。下一阶段用 Unity + URP + C# 制作桌面第一人称 3D 版。当前可运行的是 Web 参照版，Unity 编辑器工程待在新机器创建。请先看计划里的 M0、M1，保留 Web 版本供操作手感、剧情和性能对照。
+桌面工程的 M0 基线在 `unity/bootstrap`，第一人称调查的在制版本在 `unity/m1-handoff`。用团结引擎 1.11.3 打开 `Unity/StationSub07`，从 Boot 场景运行，或在菜单 **Sub07 → Build Windows x64** 生成独立程序。[工程版本](Unity/StationSub07/ProjectSettings/ProjectVersion.txt) · [移植与验收记录](PLAN.md)
 
 - 克隆本仓库的 `main`，执行 `npm ci`、`npm run unity:check`。执行 `npm run dev` 后打开根地址进入 3D 主游戏。
 - [已导出的迁移数据（含剧透）](migration/sub07.reference.json) 包含对白、证词、物证、监视器和房间坐标等内容。它可以直接阅读，无须运行 Node。更新来源后用 `npm run unity:export` 重新生成。
-- 计划中的编辑器工程目录为 `Unity/StationSub07/`。第一次建好后，后续机器用 Hub 打开这个子目录。注意一起提交资源的 `.meta` 文件。
+- Windows x64 包输出在 `Unity/StationSub07/Builds/Windows/`。转移时复制整个目录，启动 `StationSub07.exe`。按 `WASD` 移动、鼠标环视、`E` 检视派工单、`Tab` 核对摘录、`F` 开关手电、`Esc` 存档和返回标题。广播从本机 Windows 中文语音包朗读，字幕同步显示。五幕完整调查仍可在 Web 版游玩。
 
 ## 可选的剧情选段
 

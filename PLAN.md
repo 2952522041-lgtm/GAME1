@@ -1,13 +1,20 @@
 # 《七号封存站：夜班清场》Unity 迁移与换机开发计划
 
-**交接日期　2026-12-12　｜　当前阶段　M0 待开始　｜　下一次提交　可重开的 Unity 空工程**
+**暂停交接　2026-12-12　｜　M1 在制分支　`unity/m1-handoff`　｜　已验 M0　`unity/bootstrap` · `242930a`**
+
+### 本次停点
+
+- **M0 已通过。** 正式工程可从干净克隆导入并构建 Windows x64 Player。在本机 RTX 5070 Laptop / D3D11 上，独立程序完成标题、进入总控室、返回标题和退出，中文标题、URP 材质及地板碰撞检查通过。M0 PlayMode 1/1 通过。Web 参照的 941 项测试、类型检查、快照校验和三种构建均通过。
+- **M1 已出首包，待验收。** 工程已接入 CR-01 / COR-02 灰盒、第一人称移动与白光、派工单和纸条双面检视、广播三分支、记录仪配对和单局存读。本机包在 `Unity/StationSub07/Builds/Windows/StationSub07.exe`，整目录一起使用。该包早于最后的源码和测试微调。构建产物和原始日志保留在本机。
+- **已知失败。** 正式工程第一轮 PlayMode 为 17/19。路线测试中以 E 拿派工单后未出现检视面板，独立 Player 的 `cooperate/save` 路径也找不到「翻到另一面」。目前未定位是输入、射线还是交互切换的问题。另一项失败是恢复探索后 F 键按下沿未被测试读到；测试已调整输入设置，尚未复跑。日志见工程 `Logs/m1-play.xml` 和 `Logs/m1-build.log`。
+- **接手顺序。** 换机执行 `git fetch origin`、`git switch --track origin/unity/m1-handoff`，用团结 Cowork 打开 `Unity/StationSub07`。先运行 Test Runner 中的 `OpeningRouteTests` 与 `FirstPersonPlayerTests`，再跑全部 EditMode / PlayMode。重新打包后用三个开场回应逐一完成退出并重启续玩，检查实际广播播放。M1.6 的三档实机帧时间采集、第一人称录屏和第二台机器验收均待做。
 
 > 保留 3D 第一人称调查、自由移动、潜行、取证和多结局。优先解决转动视角卡顿、场景切换停顿和输入延迟。第一份交付物是能在另一台机器独立运行的总控室与主廊。文末含剧情答案。
 
 | 已经可以取用 | 仍需在目标机完成 |
 | --- | --- |
-| [Web 参照版的固定提交](https://github.com/2952522041-lgtm/GAME1/tree/030d0d7bf25438e2adc95b8f7c1b07dcf1c9fcac)、全部 TypeScript 源码、12 张 PBR 贴图、24 个测试文件 | 安装编辑器、创建 Unity 工程、重建场景和音频、移植规则、打包与实机测量 |
-| [迁移数据快照](migration/sub07.reference.json)、[导出工具](scripts/export-unity.mjs)、[调查系统说明](docs/INVESTIGATION.md) | 实现 C# 导入器与测试。JSON 本身不能作为 Unity 工程打开 |
+| [Web 参照版的固定提交](https://github.com/2952522041-lgtm/GAME1/tree/030d0d7bf25438e2adc95b8f7c1b07dcf1c9fcac)、全部 TypeScript 源码、12 张 PBR 贴图、24 个测试文件 | 保留完整五幕参照版，扩展桌面版的后续房间和剧情 |
+| [可打开的桌面工程](Unity/StationSub07)、[迁移快照](migration/sub07.reference.json)、[开场数据生成器](scripts/export-unity-opening.mjs) | 更换机器时复测独立包、中文字体、系统语音和性能 |
 
 **先读第 1、2 节即可开工。** [迁移地图](#3-代码与内容迁移) · [里程碑](#4-分阶段交付) · [性能验收](#5-性能验收) · [换机续接](#6-每次换机与交接) · [剧情验收（含剧透）](#7-剧情回归与结局)
 
@@ -48,6 +55,8 @@ npm run dev
 | 可选浏览器回归 | 见 [PERF_BASELINES.md](PERF_BASELINES.md)。额外安装 Playwright，按本机 Chrome 路径设置 `SUB07_CHROME`。这些脚本会强制使用软件渲染 |
 
 ### 1.2 锁定工具链
+
+本分支实际使用团结引擎 **1.11.3（2022.3.62t20 / cb1d03ff0a43）**、URP **14.2.0-t1**、Input System **1.14.4-t1**、Windows x64、Mono 和 D3D11。本机已用全新克隆从零导入并打包 M0。换机请先检出 `unity/bootstrap`，用团结 Cowork 的「打开本地项目」选择 `Unity/StationSub07`。旧计划中关于 Unity 6.3 LTS 的条目保留作工具链决策背景。
 
 - **首选** Unity 6.3 LTS、Universal 3D 模板（URP）、C#、键鼠、桌面离线单机。用 [Unity Hub](https://unity.com/download) 安装目标操作系统对应的编辑器及构建模块。第一次安装选目标机可用的稳定补丁，具体版本以首次提交的 `ProjectSettings/ProjectVersion.txt` 为准。[Unity LTS 支持周期](https://unity.com/releases/unity-6/support)
 - **地区可用性**　[Unity 中国的版本说明](https://developer.unity.cn/projects/67ee5a4bedbc2a001e9ec5e3) 涉及中国大陆、香港、澳门。若目标地区无法取得上述编辑器，先在空工程验证[团结引擎](https://unity.cn/tuanjie/help-center)或可获得的 Unity LTS 的 URP、输入、导航、中文字体及桌面打包，再记录选定发行版。各机器用同一个编辑器与包版本。不同发行版的工程兼容性需要实测。
@@ -228,9 +237,9 @@ M0、M1 见第 2 节。下列每一阶段都在保持上一阶段可运行的前
 
 | 接力记录 | 当前值 |
 | --- | --- |
-| 完成 | Web 基线 `030d0d7`、可重复导出与校验的数据、Unity 目录忽略规则、迁移计划 |
-| 未完成 | 编辑器项目尚未创建，Unity 包、可执行文件和性能数据尚未产生 |
-| 下一项 | M0，确认新机器的编辑器渠道、硬件与打包平台，创建 `Unity/StationSub07/` 并提交版本锁 |
+| 完成 | Web 基线 `030d0d7`、M0 工程与干净克隆构建 `242930a` |
+| 未完成 | M1 初版已打包；完整交互、跨进程续玩和性能验收待完成 |
+| 下一项 | 按文首「本次停点」复现取派工单和手电输入两项失败 |
 | 后续每次补充 | 当前分支、提交、完成项、复测命令、失败用例、下一项及已知风险 |
 
 **可直接交给新机器上的开发助手**
