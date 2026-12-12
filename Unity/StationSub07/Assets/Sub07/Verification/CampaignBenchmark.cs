@@ -6,6 +6,11 @@ using System.Linq;
 using Sub07.Runtime;
 using UnityEngine;
 using UnityEngine.InputSystem;
+#if DEVELOPMENT_BUILD
+using Unity.Profiling;
+using Unity.Profiling.LowLevel.Unsafe;
+using System.Collections.Generic;
+#endif
 
 namespace Sub07.Verification
 {
@@ -32,6 +37,9 @@ namespace Sub07.Verification
                 if (previous > 0 && number > 0)
                 {
                     double ms = (now-previous)*1000;
+#if DEVELOPMENT_BUILD
+                    if (StationTrace.Enabled) ReadMarkers(ms);
+#endif
                     frameMax = Math.Max(frameMax,ms);
                     frameCount++;
                     if (ms > 100) frameStalls++;
@@ -42,6 +50,57 @@ namespace Sub07.Verification
             sampling.Measure();
             if (!sampling.Active) drawCount=measuredDisplay.Draws;
         }
+
+#if DEVELOPMENT_BUILD
+        // Keep the developer Profiler and file formatting out of release builds.
+        // Each row describes the last completed frame at the next Update.
+        readonly List<ProfilerRecorder> markers=new List<ProfilerRecorder>();
+        readonly List<long[]> timings=new List<long[]>();
+        string markerNames;
+
+        void StartMarkers()
+        {
+            var names=new HashSet<string>(new [] {
+                "Main Thread","Render Thread","PlayerLoop","BehaviourUpdate","Update.ScriptRunBehaviourUpdate",
+                "Physics.Simulate","Physics.Processing","Physics.SyncTransforms","Camera.Render",
+                "Canvas.BuildBatch","Canvas.SendWillRenderCanvases","GC.Collect","RenderPipelineManager.DoRenderLoop_Internal",
+                "Gfx.WaitForPresentOnGfxThread","WaitForTargetFPS","GC.Alloc","PreloadManager.UpdatePreloading"
+            });
+            var handles=new List<ProfilerRecorderHandle>();
+            ProfilerRecorderHandle.GetAvailable(handles);
+            markerNames="frame,step,elapsed_ns";
+            foreach (var handle in handles)
+            {
+                var info=ProfilerRecorderHandle.GetDescription(handle);
+                if (info.UnitType!=ProfilerMarkerDataUnit.TimeNanoseconds || !names.Remove(info.Name)) continue;
+                var recorder=ProfilerRecorder.StartNew(info.Category,info.Name);
+                if (!recorder.Valid) { recorder.Dispose(); continue; }
+                markers.Add(recorder);
+                markerNames+=","+info.Name;
+            }
+            Debug.Log("SUB07_DEV_MARKERS "+markerNames);
+        }
+
+        void ReadMarkers(double ms)
+        {
+            if (markerNames==null) StartMarkers();
+            var frame=new long[3+markers.Count];
+            frame[0]=Time.frameCount-1;
+            frame[1]=number;
+            frame[2]=(long)(ms*1e6);
+            for(int i=0;i<markers.Count;i++) frame[i+3]=markers[i].LastValue;
+            timings.Add(frame);
+        }
+
+        void ExportMarkers()
+        {
+            if (markerNames==null) return;
+            foreach(var m in markers) m.Dispose();
+            using var csv=new StreamWriter(Path.Combine(folder,"dev-markers.csv"));
+            csv.WriteLine(markerNames);
+            foreach(var frame in timings) csv.WriteLine(string.Join(",",frame));
+        }
+#endif
 
         void SetProfile()
         {

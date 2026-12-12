@@ -608,8 +608,53 @@ walk 7.8 4.7
 walk 8.65 5.6
 walk 9.84 6.94
 
+[notebook]
+key Tab
+click 人物档案
+expect text 广播值班人
+absent text 陈默
+click 返回卷宗
+click 调查备忘
+memo 派工单背面的上一班？11月14日
+shot notebook
+click 保存并返回
+click 返回调查
+
+[recheck]
+key Tab
+click 调查备忘
+expect memo 派工单背面的上一班？11月14日
+click 保存并返回
+click 返回调查
+expect hidden
+expect dark
+
+[board]
+key Tab
+click 物证对照
+click 许明的夜班派工单
+click 焊门底下的纸条
+expect text 还缺一环
+click 格栅下周海的遗物
+click 焊门底下的纸条
+expect text 是谁在替死人交班
+click 已核实矛盾与待查问题
+expect ui 替谁扣上最后一道带子
+expect ui 派工簿上第三个人
+shot board
+click 回程车上装的是谁的东西
+click 返回线索板
+click 返回卷宗
+click 人物档案
+expect text 陈默
+prefix 下一页
+expect text 沈岚
+click 返回卷宗
+click 返回调查
+
 [test-poster]
 @intro
+@notebook
 @screens
 @hall
 @bunks
@@ -625,6 +670,7 @@ click 用铁钥匙开柜
 restart
 expect hidden
 expect dark
+@recheck
 @restore
 @attic
 @mute
@@ -800,6 +846,7 @@ expect report
 expect complete
 audit
 click 返回调查
+@board
 walk 32.65 .96
 walk 30.62 -2.3
 walk 30.62 -9.33

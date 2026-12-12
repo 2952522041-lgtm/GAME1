@@ -107,6 +107,9 @@ namespace Sub07.Verification
             Require(!filming,"Missing cut command.");
             Require(game && number > 1, "Empty campaign.");
             Audit();
+#if DEVELOPMENT_BUILD
+            ExportMarkers();
+#endif
             Debug.Log("SUB07_CAMPAIGN_PASS steps=" + number + " " + Status());
             Application.Quit(0);
         }
@@ -144,6 +147,7 @@ namespace Sub07.Verification
         void Audit()
         {
             Require(game.Save(), "Save failed.");
+            Require(game.AutosaveFailures==0,"A prior autosave failed before the manual save.");
             Require(store.TryLoad(out var saved,out string message), "Reload failed. " + message);
             Compare(S,saved.story,"story");
             Require(Vector3.Distance(saved.feet,Player.Feet)<.001f, "Position changed on disk.");
@@ -360,6 +364,16 @@ namespace Sub07.Verification
                     yield return Press("翻到另一面");
                     yield return new WaitForSecondsRealtime(.34f);
                     break;
+                case "memo":
+                    yield return null;
+                    var field=FindFirstObjectByType<InputField>();
+                    Require(field && field.isFocused && !game.Exploring,"Memo editor did not take focus.");
+                    foreach(char value in line.Substring(5))
+                        field.ProcessEvent(new Event { type=EventType.KeyDown,character=value });
+                    field.ForceLabelUpdate();
+                    yield return null;
+                    Require(S.notes==line.Substring(5) && field.text==S.notes, "Typed memo was lost.");
+                    break;
                 case "click": yield return Press(line.Substring(6)); break;
                 case "prefix": yield return Press(line.Substring(7),true); break;
                 case "code":
@@ -424,6 +438,7 @@ namespace Sub07.Verification
                             StationData.Contradictions.Keys.All(id=>Solved(S,id)) &&
                             StationData.Truths.All(pair=>Truth(S,pair.Key)==pair.Value.summary),
                         "back" => S.viewedBacks.Contains(option),
+                        "memo" => S.notes==option && FindFirstObjectByType<InputField>()?.text==option,
                         "uv" => S.scanned.Contains(option),
                         "clip" => S.cuedStatementId==option,
                         "ending" => S.ending==option,

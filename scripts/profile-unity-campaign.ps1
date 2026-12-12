@@ -6,6 +6,7 @@ param(
     [ValidateRange(1,10)][int]$Rounds = 3,
     [ValidateRange(-1,31)][int]$DeviceIndex = -1,
     [string]$ExpectedGpu,
+    [switch]$SkipGpuUsage,
     [switch]$Quick
 )
 $ErrorActionPreference='Stop'
@@ -19,7 +20,17 @@ $encoding=[Text.UTF8Encoding]::new($false)
 $steps=(Expand-StationRoute 'workload') -join [char]10
 [IO.File]::WriteAllText("$folder/workload.txt", $steps, $encoding)
 Write-Output "Results: $folder"
+powercfg.exe /getactivescheme | Out-File "$folder/power.txt" -Encoding UTF8
+Get-CimInstance Win32_OperatingSystem | Select-Object Caption,Version,BuildNumber,TotalVisibleMemorySize |
+    Export-Csv "$folder/os.csv" -NoTypeInformation -Encoding UTF8
+Get-CimInstance Win32_Processor | Select-Object Name,NumberOfCores,NumberOfLogicalProcessors |
+    Export-Csv "$folder/cpu.csv" -NoTypeInformation -Encoding UTF8
 Get-CimInstance Win32_VideoController | Select-Object Name,DriverVersion | Export-Csv "$folder/adapters.csv" -NoTypeInformation -Encoding UTF8
+# On some D3D11 Players FrameTimingManager returns no GPU durations. Windows
+# can still measure this process's busiest 3D engine over one-second intervals.
+# Keep the two statistics separate and never substitute one for the other.
+$counterReady = !$SkipGpuUsage -and (Get-Command Get-Counter -ErrorAction SilentlyContinue) -and
+    (Get-Counter -ListSet 'GPU Engine' -ErrorAction SilentlyContinue)
 $settings=if($Only -eq 'all') { @('720p-off','1080p-off','1080p-on') } else { @($Only) }
 if ($Quick) { $Rounds=1 }
 foreach ($setup in $settings) {
@@ -40,9 +51,25 @@ foreach ($setup in $settings) {
         $process=Start-Process -FilePath $exe -ArgumentList $flags -WindowStyle Hidden -PassThru
         Write-Output "$setup $round/$Rounds"
         try {
+            $gpuReadings = [Collections.Generic.List[object]]::new()
+            $counter = '\GPU Engine(pid_' + $process.Id + '_*engtype_3D)\Utilization Percentage'
             $peak=[long]0
             while (!$process.WaitForExit(400)) {
                 if ($timer.Elapsed.TotalSeconds -gt 710) { throw "Profile timed out: $log" }
+                if ($counterReady -and $timer.Elapsed.TotalSeconds -gt 2) {
+                    $start = [DateTime]::UtcNow.ToFileTimeUtc()
+                    $raw = Get-Counter -Counter $counter -ErrorAction SilentlyContinue
+                    $end = [DateTime]::UtcNow.ToFileTimeUtc()
+                    $best = $raw.CounterSamples | Where-Object { $_.Status -in 0,1 -and $_.CookedValue -ge 0 } |
+                        Sort-Object CookedValue -Descending | Select-Object -First 1
+                    if ($best) {
+                        $gpuReadings.Add([PSCustomObject]@{
+                            start=$start; end=$end; raw=[math]::Round($best.CookedValue,3)
+                            # Timer ratios can stray a fraction above 100 at saturation.
+                            busy=[math]::Min(100.0,[math]::Round([double]$best.CookedValue,3))
+                        })
+                    }
+                }
                 try {
                     $process.Refresh()
                     $peak=[Math]::Max($peak,[long]$process.PeakWorkingSet64)
@@ -70,9 +97,17 @@ foreach ($setup in $settings) {
                 ($actualShadow -eq 'True') -ne ($shadow -eq 'on')) { throw "Player settings differ. See $log" }
             $samples=Get-ChildItem -LiteralPath $slot -Filter '*.sample.csv'
             if ($samples.Count -ne 6) { throw "Missing samples: $slot" }
+            if ($gpuReadings.Count) {
+                $gpuReadings | Export-Csv "$dest/engine-utilization.csv" -NoTypeInformation -Encoding UTF8
+            }
             foreach ($file in $samples) {
                 $sample=Import-Csv -LiteralPath $file.FullName
+                # Include complete counter intervals inside a segment only.
+                $load = @($gpuReadings | Where-Object { $_.start -ge [long]$sample.start_filetime -and
+                                                     $_.end -le [long]$sample.end_filetime })
+                $average = if ($load.Count) { [math]::Round(($load | Measure-Object busy -Average).Average,2) }
                 $sample | Select-Object @{n='preset';e={$setup}},@{n='round';e={$round}},
+                    @{n='gpu_3d_windows';e={$load.Count}},@{n='gpu_3d_pct';e={$average}},
                     @{n='build';e={$buildId}},@{n='gpu';e={$gpu}},@{n='api';e={$api}},@{n='cap';e={$actualCap}},
                     @{n='peak_working_set_bytes';e={$peak}},* |
                     Export-Csv "$folder/summary.csv" -NoTypeInformation -Encoding UTF8 -Append

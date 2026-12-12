@@ -23,6 +23,7 @@ namespace Sub07.Verification
         readonly FrameTiming[] timings = new FrameTiming[1];
         ProfilerRecorder batches, triangles, memory;
         ulong timingId;
+        long fileTime;
         double started, last, until;
         public bool Active { get; private set; }
         public double Elapsed => Time.realtimeSinceStartupAsDouble-started;
@@ -32,6 +33,7 @@ namespace Sub07.Verification
             batches=ProfilerRecorder.StartNew(ProfilerCategory.Render,"Batches Count");
             triangles=ProfilerRecorder.StartNew(ProfilerCategory.Render,"Triangles Count");
             memory=ProfilerRecorder.StartNew(ProfilerCategory.Memory,"Total Used Memory");
+            fileTime=DateTime.UtcNow.ToFileTimeUtc();
             started=last=Time.realtimeSinceStartupAsDouble;
             until=started+seconds;
             Active=true;
@@ -81,9 +83,9 @@ namespace Sub07.Verification
             var cpu=frames.Select(f=>f.cpu).Where(v=>v>0).OrderBy(v=>v).ToArray();
             var gpu=frames.Select(f=>f.gpu).Where(v=>v>0).OrderBy(v=>v).ToArray();
             int spikes=wall.Count(v=>v>100);
-            string line=$"{label},{N(last-started)},{frames.Count},{Quantile(wall,.5)},{Quantile(wall,.95)},{Quantile(wall,.99)},{N(wall.Last())},{spikes},{cpu.Length},{Quantile(cpu,.5)},{gpu.Length},{Quantile(gpu,.5)},{Count(frames.Max(f=>f.batches))},{Count(frames.Max(f=>f.triangles))},{Count(frames.Max(f=>f.memory))},{cycles},{draws}";
+            string line=$"{label},{N(last-started)},{frames.Count},{Quantile(wall,.5)},{Quantile(wall,.95)},{Quantile(wall,.99)},{N(wall.Last())},{spikes},{cpu.Length},{Quantile(cpu,.5)},{gpu.Length},{Quantile(gpu,.5)},{Count(frames.Max(f=>f.batches))},{Count(frames.Max(f=>f.triangles))},{Count(frames.Max(f=>f.memory))},{cycles},{draws},{fileTime},{fileTime+(long)((last-started)*TimeSpan.TicksPerSecond)}";
             File.WriteAllLines(Path.Combine(folder,label+".sample.csv"),new[] {
-                "segment,duration_sec,frames,p50_ms,p95_ms,p99_ms,max_ms,over_100ms,cpu_samples,cpu_p50_ms,gpu_samples,gpu_p50_ms,peak_batches,peak_triangles,peak_used_bytes,actions,urp_draws",line
+                "segment,duration_sec,frames,p50_ms,p95_ms,p99_ms,max_ms,over_100ms,cpu_samples,cpu_p50_ms,gpu_samples,gpu_p50_ms,peak_batches,peak_triangles,peak_used_bytes,actions,urp_draws,start_filetime,end_filetime",line
             });
             Debug.Log("SUB07_MEASURE " + line);
         }

@@ -64,6 +64,9 @@ foreach ($name in $names) {
                     Move-Item -LiteralPath $_.FullName -Destination $destination
                 }
             }
+            if ($Trace -and (Test-Path -LiteralPath "$slot/dev-markers.csv")) {
+                Move-Item -LiteralPath "$slot/dev-markers.csv" -Destination "$folder/$key.markers.csv"
+            }
             $lines = Get-Content -LiteralPath $log -Encoding UTF8
             $pass = $lines -match '^SUB07_CAMPAIGN_PASS '
             $audit = $lines -match '^SUB07_AUDIT '

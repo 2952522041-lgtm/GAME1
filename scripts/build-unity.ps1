@@ -1,6 +1,6 @@
 param(
     [string]$Editor = "D:/Tuanjie/Editors/1.11.3/Editor/Tuanjie.exe",
-    [ValidateSet("Verify", "EditMode", "PlayMode", "Build", "Zip")][string]$Step = "Verify",
+    [ValidateSet("Verify", "EditMode", "PlayMode", "Build", "Development", "Zip")][string]$Step = "Verify",
     [string]$Filter,
     [switch]$CheckPackage,
     [string]$Label = [DateTime]::UtcNow.ToString("yyyyMMdd-HHmmss-fff")
@@ -30,8 +30,10 @@ function Invoke-StationEditor {
     $xml = Join-Path $project "Logs/$Label-$Action.xml"
     if ((Test-Path -LiteralPath $log) -or (Test-Path -LiteralPath $xml)) { throw "Pick a new label for $Action." }
     $options = '-batchmode -force-d3d11 -projectPath "{0}" -logFile "{1}" ' -f $project,$log
-    if ($Action -eq "Build") {
-        $options += "-quit -buildTarget Win64 -executeMethod Sub07.Editor.WindowsBuild.Build"
+    $pack = $Action -in "Build","Development"
+    if ($pack) {
+        $method = if ($Action -eq 'Development') { 'BuildDevelopment' } else { 'Build' }
+        $options += "-quit -buildTarget Win64 -executeMethod Sub07.Editor.WindowsBuild.$method"
     }
     else {
         $options += '-runTests -testPlatform {0} -testResults "{1}"' -f $Action,$xml
@@ -46,14 +48,14 @@ function Invoke-StationEditor {
     finally { $env:SUB07_BUILD_REVISION = $previous }
     try {
         $p.WaitForExit()
-        if ($Action -ne "Build" -and (Test-Path -LiteralPath $xml)) {
+        if (!$pack -and (Test-Path -LiteralPath $xml)) {
             [xml]$report = Get-Content -LiteralPath $xml -Encoding UTF8 -Raw
             $run = $report.'test-run'
             Write-Output "$Action $($run.result) $($run.passed)/$($run.total)"
             $report.SelectNodes('//test-case[@result!="Passed"]') | ForEach-Object { $_.fullname; $_.failure.InnerText }
             if (!$run.total -or [int]$run.total -le 0 -or $run.passed -ne $run.total) { throw "Review $xml" }
         }
-        elseif ($Action -ne "Build" -or !(Select-String -LiteralPath $log -Pattern '^SUB07_BUILD_OK' -Quiet)) {
+        elseif (!$pack -or !(Select-String -LiteralPath $log -Pattern '^SUB07_BUILD_OK' -Quiet)) {
             Get-Content -LiteralPath $log -Encoding UTF8 | Select-String 'error CS|^Exception|^Error building'
             throw "Missing $Action results. See $log"
         }
@@ -92,6 +94,9 @@ function Export-StationZip {
     foreach ($name in 'StationSub07.exe', 'StationSub07_Data/globalgamemanagers', 'TuanjiePlayer.dll',
         'StationSub07_Data/Plugins/x86_64/Sub07OpeningVoice.dll', 'MonoBleedingEdge/EmbedRuntime/mono-2.0-bdwgc.dll', 'BUILD.txt') {
         if (!(Test-Path -LiteralPath "$build/$name" -PathType Leaf)) { throw "Incomplete Windows folder: missing $name" }
+    }
+    if (!(Select-String -LiteralPath "$build/BUILD.txt" -Pattern '^build=\S+ .+ development=false$' -Quiet)) {
+        throw 'Only a release player may be packaged.'
     }
     $docs = (Resolve-Path -LiteralPath "$PSScriptRoot/../docs/windows").Path
     foreach ($file in 'README.txt','ASSETS.md') {
