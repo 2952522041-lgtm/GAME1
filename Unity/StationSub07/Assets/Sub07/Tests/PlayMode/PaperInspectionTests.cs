@@ -86,6 +86,35 @@ namespace Sub07.Tests
             Assert.AreEqual(1,backs);
         }
 
+        [TestCase(1f)]
+        [TestCase(1.5f)]
+        public void EveryTranscriptFitsOnBothSidesAndUnderUV(float scale)
+        {
+            canvas.GetComponent<Canvas>().scaleFactor=scale;
+            var font=Font.CreateDynamicFontFromOSFont(new[] {"Microsoft YaHei","SimHei","Noto Sans CJK SC"},32);
+            try
+            {
+                foreach (var doc in StationData.Documents.Values)
+                {
+                    var view=PaperInspection.Create((RectTransform)canvas.transform,font,doc,null);
+                    view.ReducedMotion=true;
+                    for(int pose=0;pose<4;pose++)
+                    {
+                        if (pose==1 || pose==3) view.ToggleUV();
+                        if (pose==2) view.TurnOver();
+                        foreach(var label in view.GetComponentsInChildren<Text>())
+                        {
+                            if (string.IsNullOrEmpty(label.text)) continue;
+                            Assert.LessOrEqual(label.preferredHeight,label.rectTransform.rect.height+.2f,
+                                doc.id+" pose "+pose+" at "+scale+"x: "+label.text);
+                        }
+                    }
+                    Object.DestroyImmediate(view.gameObject);
+                }
+            }
+            finally { Object.DestroyImmediate(font); }
+        }
+
         [Test]
         public void DragShowsReverseAndWheelChangesScale()
         {

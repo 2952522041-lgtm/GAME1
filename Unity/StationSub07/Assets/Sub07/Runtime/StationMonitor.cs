@@ -215,10 +215,12 @@ namespace Sub07.Runtime
             switch (input)
             {
                 case 0:
-                    View(new Vector3(5.65f,2.86f,-3.14f),new Vector3(9.48f,.02f,-6.66f),8);
+                    View(new Vector3(5.65f,2.86f,-3.14f),new Vector3(9.32f,.036f,-6.585f),5);
                     float roll = Mathf.SmoothStep(0,1,t/2.78f);
                     var bottle = Prop("Recorded inhaler");
-                    bottle.position = props["Recorded inhaler"].at + new Vector3(.51f*roll,.006f*Mathf.Abs(Mathf.Sin(roll*15)),-.12f*roll);
+                    // Roll the canister on the apron, then onto the raised concrete lip.
+                    float curb = .024f*Mathf.SmoothStep(0,1,(roll-.29f)/.15f);
+                    bottle.position = props["Recorded inhaler"].at + new Vector3(.51f*roll,.005f+curb+.006f*Mathf.Abs(Mathf.Sin(roll*15)),-.12f*roll);
                     bottle.rotation = Quaternion.Euler(0,-332*roll,0);
                     break;
                 case 1:

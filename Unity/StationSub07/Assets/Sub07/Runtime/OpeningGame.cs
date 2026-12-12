@@ -16,6 +16,7 @@ namespace Sub07.Runtime
         StationCanvas ui;
         StationGrip grip;
         OpeningSaveStore store;
+        StationWrites writes;
         FirstPersonPlayer player;
         OpeningVoice voice;
         StationWorld world;
@@ -34,6 +35,7 @@ namespace Sub07.Runtime
         internal FirstPersonPlayer Player => player;
         internal StationWorld World => world;
         internal bool Exploring => mode == Mode.Explore;
+        internal int AutosaveFailures => writes?.Failures ?? 0;
         internal float? RouteSeconds { get; set; }
 
         public void Begin(StationCanvas canvas, OpeningSaveStore storage, OpeningSave resume)
@@ -41,6 +43,7 @@ namespace Sub07.Runtime
             using var elapsedTrace = new StationTrace("start-session");
             ui = canvas;
             store = storage;
+            if (store!=null) writes=new StationWrites(store);
             manualTour = BootMenu.PerformanceRun;
             story = resume?.story ?? new OpeningState();
             player = FirstPersonPlayer.Create(Camera.main);
@@ -158,7 +161,7 @@ namespace Sub07.Runtime
             // Only a current save or archive warning belongs on an ending card.
             if (showExitCard || story.Finished) statusUntil = 0;
             world.Sync();
-            Save();
+            Autosave();
             Explore();
         }
 
@@ -273,6 +276,7 @@ namespace Sub07.Runtime
         void Update()
         {
             if (leaving || story == null || !world || !sound) return;
+            PollWrites();
             var keys = manualTour ? null : Keyboard.current;
             if (mode == Mode.Ladder) { UpdateLadder(keys); return; }
             if (mode == Mode.Ending) { UpdateEnding(keys); return; }
@@ -305,7 +309,7 @@ namespace Sub07.Runtime
             if (Visit(story, Room))
             {
                 world.Sync();
-                Save();
+                Autosave();
                 if (story.InCall) { Radio(); return; }
             }
             bool interact = keys != null && keys.eKey.wasPressedThisFrame;
@@ -322,7 +326,7 @@ namespace Sub07.Runtime
             bool crank = winding && keys != null && keys.eKey.isPressed && !suppressCrank;
             if (Advance(RouteSeconds ?? Time.deltaTime, keys != null && keys.spaceKey.isPressed, crank)) return;
             Paint(target);
-            if (Time.unscaledTime >= nextSave) Save();
+            if (Time.unscaledTime >= nextSave) Autosave();
         }
 
         internal bool Advance(float seconds, bool hold, bool crank)
@@ -363,7 +367,7 @@ namespace Sub07.Runtime
                 CommitAction();
                 return true;
             }
-            if ((events & (NightEvent.Slip | NightEvent.Restored | NightEvent.Caught | NightEvent.Hurt)) != 0) Save();
+            if ((events & (NightEvent.Slip | NightEvent.Restored | NightEvent.Caught | NightEvent.Hurt)) != 0) Autosave();
             return false;
         }
 
@@ -404,27 +408,35 @@ namespace Sub07.Runtime
             else Explore();
         }
 
-        internal bool Save()
+        OpeningSave Snapshot()
         {
-            using var elapsedTrace = new StationTrace("checkpoint");
             nextSave = Time.unscaledTime + 8;
-            if (store == null) return true;
-            var snapshot = new OpeningSave
+            return new OpeningSave
             {
                 story = story, feet = player.Feet, yaw = player.Yaw, pitch = player.Pitch, crouched = player.IsCrouched,
                 flashlightOn = player.FlashlightOn, ultraviolet = player.Ultraviolet, roomId = Room, showExitCard = showExitCard,
                 hideExit = hideExit, exitYaw = exitYaw, exitPitch = exitPitch
             };
-            if (store.TrySave(snapshot, out string message))
-            {
-                if ((story.Finished || showExitCard) && !store.Record(story, out string archive))
-                {
-                    Notice("单局已保存。归档失败，" + archive, 12);
-                    return false;
-                }
-                return true;
-            }
-            Notice(message, 12);
+        }
+
+        void PollWrites()
+        {
+            var warning = writes?.TakeWarning();
+            if (warning!=null) Notice(warning,12);
+        }
+
+        void Autosave()
+        {
+            using var trace = new StationTrace("checkpoint");
+            writes?.Schedule(Snapshot());
+        }
+
+        internal bool Save()
+        {
+            using var trace = new StationTrace("manual-save");
+            var error = writes?.SaveNow(Snapshot());
+            if (error==null) return true;
+            Notice(error,12);
             return false;
         }
 
@@ -447,7 +459,11 @@ namespace Sub07.Runtime
             else SceneManager.LoadSceneAsync("Boot");
         }
 
-        void OnDestroy() => CloseScreen();
+        void OnDestroy()
+        {
+            writes?.Finish();
+            CloseScreen();
+        }
 
         void OnApplicationQuit()
         {

@@ -70,6 +70,7 @@ namespace Sub07.Runtime
             view.body.lineSpacing = 1.2f;
             view.latent = Label(view.card,font,22,new Color32(156,246,224,255),38,390,508,119);
             view.latent.lineSpacing = 1.18f;
+            Fit(view.subtitle,18);
             view.WriteFace(false);
             view.ApplyRotation();
             view.Resize();
@@ -140,7 +141,12 @@ namespace Sub07.Runtime
             latent.text = uv ? (traces.Length > 0 ? string.Join("\n", traces) : "这一面没有荧光反应。") : "";
             stamp.text = document.roomId + "     /     " + document.id + (back ? "     /     B" : "     /     A") +
                 (uv ? "     /     365 nm" : "");
-            body.rectTransform.sizeDelta = new Vector2(508, uv ? 158 : 287);
+            bool expanded = uv && traces.Length>0;
+            body.rectTransform.sizeDelta = new Vector2(508, !uv ? 287 : expanded ? 158 : 212);
+            Place(latent.rectTransform,38,expanded ? 390 : 449,508,expanded ? 119 : 60);
+            Fit(title,30);
+            Fit(body,23);
+            Fit(latent,22);
             title.color = uv ? new Color32(223,209,255,255) : StationCanvas.Paper;
             body.color = uv ? new Color32(182,176,212,255) : StationCanvas.Paper;
             subtitle.color = uv ? new Color32(176,167,223,255) : StationCanvas.Muted;
@@ -175,6 +181,18 @@ namespace Sub07.Runtime
             rect.sizeDelta = new Vector2(width, height);
         }
 
+        // Unity's automatic best fit can upload the same Chinese paragraph
+        // to the dynamic atlas at a dozen different sizes. Check the actual
+        // wrapped height once and step down only if the copy needs it.
+        static void Fit(Text label, int maximum)
+        {
+            if (string.IsNullOrEmpty(label.text)) return;
+            var height = label.rectTransform.rect.height;
+            label.fontSize = maximum;
+            while (label.fontSize>13 && label.preferredHeight > height+.1f)
+                label.fontSize=Mathf.Max(13,label.fontSize-2);
+        }
+
         static Text Label(RectTransform parent, Font font, int size, Color color, float x, float y, float w, float h)
         {
             var rect = Rect("Print", parent);
@@ -183,9 +201,6 @@ namespace Sub07.Runtime
             text.font = font;
             text.fontSize = size;
             text.supportRichText = false;
-            text.resizeTextForBestFit = true;
-            text.resizeTextMinSize = 12;
-            text.resizeTextMaxSize = size;
             text.color = color;
             text.alignment = TextAnchor.UpperLeft;
             text.raycastTarget = false;

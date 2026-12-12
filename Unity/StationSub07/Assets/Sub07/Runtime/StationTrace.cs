@@ -26,7 +26,7 @@ namespace Sub07.Runtime
             if (!Enabled) return;
             double elapsed=(Stopwatch.GetTimestamp()-start)*1000d/Stopwatch.Frequency;
             if (elapsed>=1)
-                UnityEngine.Debug.Log(FormattableString.Invariant($"SUB07_SPAN frame={Time.frameCount} ms={elapsed:F3} operation={label}"));
+                UnityEngine.Debug.Log(FormattableString.Invariant($"SUB07_SPAN frame={(System.Threading.Thread.CurrentThread.IsThreadPoolThread ? -1 : Time.frameCount)} ms={elapsed:F3} operation={label}"));
         }
     }
 }

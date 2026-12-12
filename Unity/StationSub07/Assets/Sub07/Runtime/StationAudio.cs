@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Threading.Tasks;
 using Sub07.Domain;
 using UnityEngine;
 
@@ -169,9 +170,42 @@ namespace Sub07.Runtime
             breath.volume = pulse.volume = motor.volume = 0;
         }
 
+        // Sample synthesis uses System.Math only. It can run while the title
+        // scene streams in, and the next shift can reuse the same waveforms.
+        // AudioClip creation and destruction always stay on the main thread.
+        static readonly Lazy<float[]>[] Samples = SampleBank();
+
+        static Lazy<float[]>[] SampleBank()
+        {
+            var cues=(StationCue[])Enum.GetValues(typeof(StationCue));
+            var samples=new Lazy<float[]>[cues.Length];
+            foreach (var cue in cues) samples[(int)cue]=new Lazy<float[]>(()=>Synthesize(cue));
+            return samples;
+        }
+
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.BeforeSceneLoad)]
+        static void Prime()
+        {
+            _ = Task.Run(() =>
+            {
+                foreach(var cue in new []{StationCue.Wind,StationCue.Hum,StationCue.Breath,StationCue.Pulse,StationCue.Step,StationCue.Paper})
+                    _ = Samples[(int)cue].Value;
+                foreach(var data in Samples) _ = data.Value;
+            });
+        }
+
         AudioClip Clip(StationCue kind)
         {
             if (clips.TryGetValue(kind,out var existing)) return existing;
+            var data=Samples[(int)kind].Value;
+            var clip = AudioClip.Create("SUB-07 / " + kind,data.Length,1,Hz,false);
+            clip.SetData(data,0);
+            clips.Add(kind,clip);
+            return clip;
+        }
+
+        static float[] Synthesize(StationCue kind)
+        {
             double duration = kind switch
             {
                 StationCue.Siren => 5.5, StationCue.Starter => 1.5, StationCue.Vent => 4.8, StationCue.Piston => 1.68,
@@ -183,6 +217,8 @@ namespace Sub07.Runtime
             };
             var data = new float[(int)(duration * Hz)];
             var random = new System.Random(71001 + (int)kind);
+            bool metal = kind is StationCue.Piston or StationCue.Slam or StationCue.Metal or StationCue.Trip or
+                StationCue.Ladder or StationCue.Boot or StationCue.Pipe;
             double low=0, mid=0, narrow=0;
             for (int i=0;i<data.Length;i++)
             {
@@ -192,7 +228,7 @@ namespace Sub07.Runtime
                 narrow += (low-narrow)*.010;
                 double hi=white-mid, hiss=mid-low, a = t*Tau;
                 double tap = Math.Exp(-22*t), hit = Math.Exp(-8*t);
-                double tone = Math.Sin(a*512)+.36*Math.Sin(a*879)+.25*Math.Sin(a*1321);
+                double tone = metal ? Math.Sin(a*512)+.36*Math.Sin(a*879)+.25*Math.Sin(a*1321) : 0;
                 double y=kind switch
                 {
                     StationCue.Siren => (.16*Math.Sin(a*654+258*Math.Sin(a*.62))+.08*Math.Sin(a*658+244*Math.Sin(a*.62))) *
@@ -228,10 +264,7 @@ namespace Sub07.Runtime
                 double edge = Math.Min(1,Math.Min(i,data.Length-1-i)/68d);
                 data[i] = (float)(Math.Max(-.94,Math.Min(.94,y))*edge);
             }
-            var clip = AudioClip.Create("SUB-07 / " + kind,data.Length,1,Hz,false);
-            clip.SetData(data,0);
-            clips.Add(kind,clip);
-            return clip;
+            return data;
         }
 
         void OnDestroy()

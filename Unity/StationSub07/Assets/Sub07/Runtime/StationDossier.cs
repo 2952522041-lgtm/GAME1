@@ -24,12 +24,12 @@ namespace Sub07.Runtime
             ui.Surface.gameObject.AddComponent<Image>().color = new Color32(7, 12, 13, 221);
             paper = PaperInspection.Create(ui.Surface, ui.Font, doc, () =>
             {
-                if (Flip(story, doc.id)) Save();
+                if (Flip(story, doc.id)) Autosave();
             });
             paper.ReducedMotion = menus.Options.reducedMotion;
             paper.OnScan = back =>
             {
-                if (Scan(story, doc.id, back)) { sound.Play(StationCue.Ping); Save(); }
+                if (Scan(story, doc.id, back)) { sound.Play(StationCue.Ping); Autosave(); }
             };
             ui.Stamp(ui.Surface, "物证检视   /   拖动翻面    ·    滚轮缩放    ·    U 紫外灯",
                 17, new Vector2(.5f,0), new Vector2(0,78),new Vector2(900,29), TextAnchor.MiddleCenter,StationCanvas.Muted);
@@ -93,7 +93,7 @@ namespace Sub07.Runtime
 
         void Answer()
         {
-            if (AnswerGu(story)) { Save(); Radio(); }
+            if (AnswerGu(story)) { Autosave(); Radio(); }
         }
 
         void RadioInput(Keyboard keys)
@@ -182,7 +182,7 @@ namespace Sub07.Runtime
         {
             ui.Panel("调查备忘", "本轮自用记录    /    最多 2,048 字");
             var field = ui.Notes(story.notes, text => story.notes = text);
-            ui.Action("保存并返回", () => { Save(); FilePanel(); });
+            ui.Action("保存并返回", () => { Autosave(); FilePanel(); });
             field.ActivateInputField();
         }
 
@@ -278,7 +278,7 @@ namespace Sub07.Runtime
             for (int i=0; i<level; i++) ui.Line(text[i],20,i==2 ? StationCanvas.Accent : StationCanvas.Paper);
             if (level < 3) ui.Action(new[] { "给我一点方向", "再具体一些", "揭开最后一层" }[level], () =>
             {
-                if (NextHint(story,h.id)) { Save(); Hint(h); }
+                if (NextHint(story,h.id)) { Autosave(); Hint(h); }
             });
             ui.Action("返回提示", () => Hints());
             ui.Action("返回调查", Explore);
@@ -314,7 +314,7 @@ namespace Sub07.Runtime
             else if (story.cuedStatementId == id)
             {
                 ui.Line("已准备外放    " + clip.match,18,StationCanvas.Mint);
-                ui.Action("撤下摘录", () => { if (Withdraw(story)) Save(); Review(id); });
+                ui.Action("撤下摘录", () => { if (Withdraw(story)) Autosave(); Review(id); });
             }
             else
             {
@@ -325,7 +325,7 @@ namespace Sub07.Runtime
                     ui.Action(Evidence(proof).title, () =>
                     {
                         bool matched = Cue(story,id,proof);
-                        if (matched) { Save(); sound.Play(StationCue.Ping); }
+                        if (matched) { Autosave(); sound.Play(StationCue.Ping); }
                         Review(id, matched ? "" : "这件物证对不上这句话。");
                     });
             }

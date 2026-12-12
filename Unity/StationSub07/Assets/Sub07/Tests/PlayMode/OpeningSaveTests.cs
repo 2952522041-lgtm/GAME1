@@ -30,6 +30,77 @@ namespace Sub07.Tests
             roomId = "COR-02", crouched = true, flashlightOn = true, story = new OpeningState()
         };
 
+        [TestCase("ITEM-HARDHAT")]
+        [TestCase("ITEM-ZHOU-REMAINS")]
+        public void InitialEffectTimersSurviveTheVeryFirstPickupFrame(string id)
+        {
+            var save=Sample();
+            var s=save.story;
+            Assert.True(OpeningStory.Collect(s,id));
+            Assert.True(OpeningSaveStore.Valid(save),"Live state");
+            var roundTrip=JsonUtility.FromJson<OpeningSave>(JsonUtility.ToJson(save));
+            Assert.True(OpeningSaveStore.Valid(roundTrip),
+                $"After JSON {id} rattle {s.rattleSeconds:R} -> {roundTrip.story.rattleSeconds:R}, " +
+                $"pump {s.pumpSeconds:R} -> {roundTrip.story.pumpSeconds:R}");
+            Assert.True(store.TrySave(save,out var issue),issue);
+            Assert.True(store.TryLoad(out var read,out issue),issue);
+            Assert.Contains(id,read.story.documents);
+            if (id=="ITEM-HARDHAT") s.rattleSeconds+=.000001;
+            else s.pumpSeconds+=.000001;
+            Assert.False(OpeningSaveStore.Valid(save),"Reject out-of-range timers, even if only a microsecond over.");
+        }
+
+        [Test]
+        public void AutosavesOwnTheirEvidenceAndCannotOvertakeManualSave()
+        {
+            var writer=new StationWrites(store);
+            var input=Sample();
+            writer.Schedule(input);
+            OpeningStory.Collect(input.story,OpeningStory.Order);
+            input.yaw=66;
+            writer.Schedule(input);
+            OpeningStory.Flip(input.story,OpeningStory.Order);
+            input.yaw=109;
+            writer.Finish();
+            Assert.IsNull(writer.TakeWarning());
+            Assert.True(store.TryLoad(out var saved,out var error),error);
+            Assert.AreEqual(66,saved.yaw);
+            Assert.Contains(OpeningStory.Order,saved.story.documents);
+            Assert.IsEmpty(saved.story.viewedBacks);
+            writer.Schedule(input);
+            input.yaw=177;
+            Assert.IsNull(writer.SaveNow(input));
+            Assert.True(store.TryLoad(out saved,out error),error);
+            Assert.AreEqual(177,saved.yaw);
+            Assert.Contains(OpeningStory.Order,saved.story.viewedBacks);
+            File.Delete(Primary);
+            Assert.True(store.TryLoad(out var backup,out error),error);
+            Assert.AreEqual(109,backup.yaw);
+        }
+
+        [Test]
+        public void BackgroundFailureIsReportedAndKeepsTheLastWorkingSlot()
+        {
+            var writer=new StationWrites(store);
+            var save=Sample();
+            Assert.IsNull(writer.SaveNow(save));
+            save.yaw=33;
+            using (File.Open(Primary+".lock",FileMode.Open,FileAccess.Write,FileShare.None))
+            {
+                writer.Schedule(save);
+                writer.Finish();
+                Assert.That(writer.TakeWarning(),Does.Contain("失败"));
+                Assert.IsNull(writer.TakeWarning());
+            }
+            Assert.True(store.TryLoad(out var old,out var error),error);
+            Assert.AreEqual(-37,old.yaw);
+            writer.Schedule(save);
+            writer.Finish();
+            Assert.IsNull(writer.TakeWarning());
+            Assert.True(store.TryLoad(out old,out error),error);
+            Assert.AreEqual(33,old.yaw);
+        }
+
         [Test]
         public void ReadsPoseAndEvidenceAcrossInstances()
         {

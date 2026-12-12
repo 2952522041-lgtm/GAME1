@@ -60,7 +60,7 @@ namespace Sub07.Runtime
             Enter(Mode.Ladder);
             Lamps();
             world.Sync(true);
-            Save();
+            Autosave();
             world.LadderView(true);
             SetUpShot(up ? "up" : "down");
             UpdateLadder(null);
@@ -125,6 +125,8 @@ namespace Sub07.Runtime
 
         void EndCard()
         {
+            writes?.Finish();
+            PollWrites();
             Enter(Mode.Card);
             ui.Panel(StationData.Endings[CurrentEnding].title,showExitCard ? "地下卷宗    /    井口" : "夜班清场    /    本轮结束",944);
             var lines = showExitCard ? StationData.Endings[CurrentEnding].lines : EndingLines(story);
@@ -138,7 +140,7 @@ namespace Sub07.Runtime
                 ui.Action("继续到井口", () =>
                 {
                     showExitCard = filmPlayed = false;
-                    Save();
+                    Autosave();
                     Explore();
                 });
             }

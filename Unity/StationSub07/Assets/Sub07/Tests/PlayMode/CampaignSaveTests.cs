@@ -105,6 +105,26 @@ namespace Sub07.Tests
         }
 
         [Test]
+        public void ContinuingImmediatelyDoesNotDropOrDuplicateTheUndergroundCard()
+        {
+            var s=EnterSurface();
+            var save=new OpeningSave {story=s, roomId="SUR-08", feet=new Vector3(19.5f,0,0), showExitCard=true};
+            var writer=new StationWrites(store);
+            writer.Schedule(save);
+            writer.Schedule(save);
+            save.showExitCard=false;
+            writer.Schedule(save);
+            writer.Finish();
+            Assert.IsNull(writer.TakeWarning());
+            var archive=store.ReadArchive(out var issue);
+            Assert.IsTrue(string.IsNullOrEmpty(issue),issue);
+            Assert.AreEqual(1,archive.runs.Count);
+            Assert.AreEqual("true_dawn_escape",archive.runs[0].ending);
+            Assert.True(store.TryLoad(out var next,out issue),issue);
+            Assert.False(next.showExitCard);
+        }
+
+        [Test]
         public void RestoresRingingAndAnsweredCallsBeforeAddingSeparateReceipts()
         {
             var s = EnterSurface();

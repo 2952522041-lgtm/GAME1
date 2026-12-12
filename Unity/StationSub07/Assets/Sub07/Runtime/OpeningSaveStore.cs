@@ -1,5 +1,7 @@
 using System;
 using System.Linq;
+using System.Threading;
+using System.Threading.Tasks;
 using Sub07.Domain;
 using UnityEngine;
 
@@ -27,6 +29,72 @@ namespace Sub07.Runtime
 
         public bool Valid() => sensitivity >= .25f && sensitivity <= 3 && volume >= 0 && volume <= 1 &&
             brightness >= .8f && brightness <= 1.35f;
+    }
+
+    // The main thread owns the live story. Each write receives its own value
+    // snapshot, and there is only one writer per session. A new action cannot
+    // overtake its predecessor or drop an intermediate ending from the gallery.
+    internal sealed class StationWrites
+    {
+        readonly OpeningSaveStore store;
+        Task latest=Task.CompletedTask;
+        string warning;
+        int queued;
+        int failures;
+
+        internal int Failures => Volatile.Read(ref failures);
+        void Failed(string issue)
+        {
+            Interlocked.Increment(ref failures);
+            Interlocked.Exchange(ref warning,issue);
+        }
+
+        public StationWrites(OpeningSaveStore store) { this.store=store; }
+
+        internal string TakeWarning() => Interlocked.Exchange(ref warning,null);
+
+        internal void Finish() => latest.GetAwaiter().GetResult();
+
+        internal void Schedule(OpeningSave snapshot)
+        {
+            if (!OpeningSaveStore.Valid(snapshot))
+            {
+                Failed("调查状态或玩家位置无效，无法保存。");
+                return;
+            }
+            // Bound the backlog even if a failing volume is extremely slow.
+            if (Volatile.Read(ref queued)>=12) Finish();
+            var copy=JsonUtility.FromJson<OpeningSave>(JsonUtility.ToJson(snapshot));
+            Interlocked.Increment(ref queued);
+            latest=latest.ContinueWith(_ =>
+            {
+                try
+                {
+                    string problem=Write(copy);
+                    if (problem!=null) Failed(problem);
+                }
+                catch (Exception error)
+                {
+                    Failed("自动存档失败，"+error.Message);
+                }
+                finally { Interlocked.Decrement(ref queued); }
+            }, CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
+        }
+
+        internal string SaveNow(OpeningSave snapshot)
+        {
+            Finish();
+            TakeWarning();
+            return Write(snapshot);
+        }
+
+        string Write(OpeningSave snapshot)
+        {
+            if (!store.TrySave(snapshot, out string message)) return message;
+            if ((snapshot.story.Finished || snapshot.showExitCard) && !store.Record(snapshot.story, out string archive))
+                return "单局已保存。归档失败，" + archive;
+            return null;
+        }
     }
 
     public sealed class OpeningSaveStore
@@ -100,7 +168,7 @@ namespace Sub07.Runtime
             return null;
         }
 
-        static bool Valid(OpeningSave save)
+        internal static bool Valid(OpeningSave save)
         {
             var s = save?.story;
             if (!OpeningStory.IsValid(s) || !Guid.TryParse(s.runId, out _) || !Finite(save.yaw) ||

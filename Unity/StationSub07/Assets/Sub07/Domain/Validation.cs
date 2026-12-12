@@ -7,6 +7,10 @@ namespace Sub07.Domain
     public static partial class OpeningStory
     {
         static bool Between(double value, double low, double high) => value >= low && value <= high;
+        // JsonUtility can round a freshly started fractional timer upward by
+        // one double ULP. Allow a nanosecond only at its upper bound. IDs,
+        // counters, coordinates, negative timers and non-finite data stay strict.
+        static bool EffectTimer(double value, double duration) => Between(value,0,duration+1e-9);
         static bool UniqueKnown(List<string> ids, Func<string, bool> known) =>
             ids != null && ids.All(id => !string.IsNullOrEmpty(id) && known(id)) && ids.Distinct().Count() == ids.Count;
 
@@ -17,8 +21,8 @@ namespace Sub07.Domain
                 !Between(s.elapsed, 0, double.MaxValue) || !Between(s.battery, 0, 100) || (s.notes?.Length ?? 0) > 2048 ||
                 !Between(s.zones, 0, 15) || !Between(s.overloadSeconds, 0, StationData.Timing.overloadSec) ||
                 !Between(s.blackoutSeconds, 0, StationData.Timing.blackoutSec) ||
-                !Between(s.pumpSeconds, 0, StationData.Timing.horror.pumpBlackoutSec) ||
-                !Between(s.rattleSeconds, 0, StationData.Timing.horror.dormRattleSec) ||
+                !EffectTimer(s.pumpSeconds, StationData.Timing.horror.pumpBlackoutSec) ||
+                !EffectTimer(s.rattleSeconds, StationData.Timing.horror.dormRattleSec) ||
                 (s.overloadSeconds > 0 && !Overloaded(s)) || (s.Blackout && s.zones != 0) ||
                 !Between(s.crank, 0, 1) || (s.crank > 0 && (!s.mounted || !s.Sealed))) return false;
 
@@ -53,7 +57,7 @@ namespace Sub07.Domain
             var p = s.search;
             if (!Enum.IsDefined(typeof(SearchPhase), p.phase) || !Between(p.x, -5, 19) || !Between(p.z, -9.2, 11) ||
                 !Between(p.forwardX, -1.001, 1.001) || !Between(p.forwardZ, -1.001, 1.001) ||
-                !Between(p.breath, 0, 7.5) || !Between(p.gasp, 0, .6) || !Between(p.delay, 0, 30) ||
+                !Between(p.breath, 0, 7.5) || !EffectTimer(p.gasp, .6) || !Between(p.delay, 0, 30) ||
                 !Between(p.age, 0, double.MaxValue) || !Between(p.detected, 0, 100) || !Between(p.phaseTime, 0, 3) ||
                 !Between(p.tickRemainder, 0, 120) || !Between(p.injuries, 0, 2) || p.wave < 0 ||
                 (p.Active && (s.act < 3 || s.Finished || s.OnSurface)) || (p.holding && !s.Hidden) ||

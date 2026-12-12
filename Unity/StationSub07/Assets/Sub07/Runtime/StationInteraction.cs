@@ -38,7 +38,7 @@ namespace Sub07.Runtime
             if (doc != null)
             {
                 if (!Has(story,id) && !Collect(story,id)) { Notice("还够不到。"); return; }
-                Save();
+                Autosave();
                 Inspect(doc, Mode.Explore);
                 return;
             }
@@ -47,7 +47,7 @@ namespace Sub07.Runtime
                 if (TakeTape(story,id))
                 {
                     world.Sync();
-                    Save();
+                    Autosave();
                     sound.Play(StationCue.Click);
                     deckMode = "normal";
                     reverse = false;
@@ -84,7 +84,7 @@ namespace Sub07.Runtime
                     if (Collect(story,"ITEM-ZHOU-REMAINS"))
                     {
                         world.Sync();
-                        Save();
+                        Autosave();
                         Inspect(Document("ITEM-ZHOU-REMAINS"),Mode.Explore);
                     }
                     break;
@@ -104,7 +104,7 @@ namespace Sub07.Runtime
                     if (!OpenStash(story)) { Notice("墙上修补过一块。铁皮背后好像还有一道扣。"); break; }
                     world.Sync();
                     sound.Play(StationCue.Metal);
-                    Save();
+                    Autosave();
                     Inspect(Document("DOC-LEDGER"),Mode.Explore);
                     break;
                 case "ITEM-WHEEL-BACKUP": Notice("备用手轮和总账一起收好了。"); break;
@@ -211,7 +211,7 @@ namespace Sub07.Runtime
                     if (!ToggleZone(story,zone.id)) return;
                     sound.Play(StationCue.Switch);
                     world.Sync();
-                    Save();
+                    Autosave();
                     Breakers();
                 });
                 ui.Line(zone.description,16,StationCanvas.Muted);
@@ -294,7 +294,7 @@ namespace Sub07.Runtime
             if (lockId == "act5_gate_cabinet")
             {
                 world.Sync();
-                Save();
+                Autosave();
                 Inspect(Document("DOC-GU-STUB"),Mode.Explore);
             }
             else CommitAction(lockId == "dorm_locker" ? "收好档案柜铁钥匙。柜子里还有一封信。" : "柜门开了。里面有张小照片。");
@@ -346,7 +346,7 @@ namespace Sub07.Runtime
                         if (Decode(story,id,deckMode,reverse))
                         {
                             world.Sync();
-                            Save();
+                            Autosave();
                             Playback(id,false);
                             voice.Speak(tape.decodedTranscript,true,true);
                         }
@@ -451,7 +451,7 @@ namespace Sub07.Runtime
             {
                 if (!Report(story,source)) return;
                 sound.Play(StationCue.Ping);
-                Save();
+                Autosave();
                 Receipt();
             });
         }
