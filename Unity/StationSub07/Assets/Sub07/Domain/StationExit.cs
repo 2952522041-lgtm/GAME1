@@ -54,6 +54,13 @@ namespace Sub07.Domain
             return true;
         }
 
+        public static bool TakeHook(OpeningState s)
+        {
+            if (!s.loft.inside || s.Finished || s.loft.blueTicket) return false;
+            s.loft.blueTicket = s.loft.brassKey = true;
+            return true;
+        }
+
         public static bool Unplug(OpeningState s)
         {
             if (!s.loft.inside || s.loft.unplugged) return false;

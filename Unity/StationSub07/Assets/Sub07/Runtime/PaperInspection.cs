@@ -8,10 +8,15 @@ namespace Sub07.Runtime
 {
     public sealed class PaperInspection : MonoBehaviour, IDragHandler, IScrollHandler
     {
-        RectTransform viewport, sheet, printedSide;
+        RectTransform viewport, sheet, printedSide, card;
+        StationExhibit exhibit;
+        public bool ReducedMotion { get; set; }
         Canvas canvas;
         Image stock;
-        Text body, title;
+        Text body, title, latent, stamp, subtitle;
+        bool uv;
+        public Action<bool> OnScan;
+        public bool Lit => uv;
         OpeningDocument document;
         Action onBack;
         float yaw, tilt, zoom = 1f, turnTarget;
@@ -37,24 +42,34 @@ namespace Sub07.Runtime
 
             view.sheet = Rect("Paper", view.viewport);
             view.sheet.anchorMin = view.sheet.anchorMax = new Vector2(.5f, .5f);
-            view.sheet.sizeDelta = new Vector2(590, 376);
-            view.stock = view.sheet.gameObject.AddComponent<Image>();
-            view.stock.raycastTarget = false;
+            view.sheet.sizeDelta = new Vector2(540,540);
+            view.sheet.anchoredPosition = new Vector2(-305,0);
             view.printedSide = Rect("Ink", view.sheet);
-            view.printedSide.anchorMin = Vector2.zero;
-            view.printedSide.anchorMax = Vector2.one;
-            view.printedSide.offsetMin = view.printedSide.offsetMax = Vector2.zero;
-            var ink = new Color32(52, 55, 47, 255);
-            view.title = Label(view.printedSide, font, 30, ink, 40, 39, 514, 52);
-            var subtitle = Label(view.printedSide, font, 18, new Color32(95, 89, 71, 255), 40, 95, 514, 32);
-            subtitle.text = doc.subtitle;
-            var rule = Rect("Printed rule", view.printedSide);
-            Place(rule, 40, 139, 510, 2);
+            StationCanvas.Fill(view.printedSide);
+            view.exhibit = StationExhibit.Attach(view.printedSide,doc.id,false);
+
+            // Keep the faithful printed object on the left. Its accessible
+            // transcript stays upright and changes only after crossing the edge.
+            view.card = Rect("现场抄录",view.viewport);
+            view.card.anchorMin = view.card.anchorMax = new Vector2(.5f,.5f);
+            view.card.anchoredPosition = new Vector2(291,0);
+            view.card.sizeDelta = new Vector2(580,540);
+            view.stock = view.card.gameObject.AddComponent<Image>();
+            view.stock.raycastTarget = false;
+            view.stamp = Label(view.card,font,16,StationCanvas.Mint,38,37,507,32);
+            view.title = Label(view.card,font,30,StationCanvas.Paper,38,83,505,57);
+            view.title.fontStyle = FontStyle.Bold;
+            view.subtitle = Label(view.card,font,18,StationCanvas.Muted,38,142,505,42);
+            view.subtitle.text = doc.subtitle;
+            var rule = Rect("抄录分隔", view.card);
+            Place(rule,38,190,502,1);
             var line = rule.gameObject.AddComponent<Image>();
-            line.color = new Color32(140, 117, 89, 255);
+            line.color = new Color32(119,156,137,119);
             line.raycastTarget = false;
-            view.body = Label(view.printedSide, font, 24, ink, 40, 164, 510, 188);
-            view.body.lineSpacing = 1.14f;
+            view.body = Label(view.card,font,23,StationCanvas.Paper,38,216,508,287);
+            view.body.lineSpacing = 1.2f;
+            view.latent = Label(view.card,font,22,new Color32(156,246,224,255),38,390,508,119);
+            view.latent.lineSpacing = 1.18f;
             view.WriteFace(false);
             view.ApplyRotation();
             view.Resize();
@@ -66,7 +81,8 @@ namespace Sub07.Runtime
             if (turning) return;
             float target = ShowingBack ? 0 : 180;
             turnTarget = yaw + Mathf.DeltaAngle(yaw, target);
-            turning = true;
+            turning = !ReducedMotion;
+            if (ReducedMotion) { yaw=turnTarget; ApplyRotation(); }
         }
 
         void Update()
@@ -94,31 +110,52 @@ namespace Sub07.Runtime
 
         void ApplyRotation()
         {
-            sheet.localRotation = Quaternion.Euler(tilt, yaw, 0);
+            exhibit.Pose(yaw,tilt,1);
             bool back = Mathf.Abs(Mathf.DeltaAngle(0, yaw)) > 90;
             if (back == ShowingBack) return;
             ShowingBack = back;
+            if (back && !hasReadBack)
+            {
+                hasReadBack = true;
+                onBack?.Invoke();
+            }
             WriteFace(back);
-            if (!back || hasReadBack) return;
-            hasReadBack = true;
-            onBack?.Invoke();
+        }
+
+        public void ToggleUV()
+        {
+            uv = !uv;
+            WriteFace(ShowingBack);
         }
 
         void WriteFace(bool back)
         {
-            printedSide.localRotation = Quaternion.Euler(0, back ? 180 : 0, 0);
+            exhibit.LightInk(uv);
             title.text = document.title + (back ? " · 背面" : "");
             body.text = string.Join("\n", back ? document.backText : document.frontText);
-            stock.color = back ? new Color32(213, 202, 170, 255) : new Color32(232, 224, 200, 255);
+            var traces = back ? document.uvBackText : document.uvFrontText;
+            latent.text = uv ? (traces.Length > 0 ? string.Join("\n", traces) : "这一面没有荧光反应。") : "";
+            stamp.text = document.roomId + "     /     " + document.id + (back ? "     /     B" : "     /     A") +
+                (uv ? "     /     365 nm" : "");
+            body.rectTransform.sizeDelta = new Vector2(508, uv ? 158 : 287);
+            title.color = uv ? new Color32(223,209,255,255) : StationCanvas.Paper;
+            body.color = uv ? new Color32(182,176,212,255) : StationCanvas.Paper;
+            subtitle.color = uv ? new Color32(176,167,223,255) : StationCanvas.Muted;
+            stamp.color = uv ? new Color32(153,238,206,255) : StationCanvas.Accent;
+            if (uv && traces.Length > 0) OnScan?.Invoke(back);
+            stock.color = uv ? new Color32(27,25,54,255) : new Color32(18,32,31,255);
         }
 
         void OnRectTransformDimensionsChange() => Resize();
 
         void Resize()
         {
-            if (viewport == null || sheet == null) return;
-            float fit = Mathf.Min((viewport.rect.width - 24f) / 590f, (viewport.rect.height - 16f) / 376f);
-            sheet.localScale = Vector3.one * (Mathf.Clamp(fit, .05f, 1f) * zoom);
+            if (viewport == null || sheet == null || card == null) return;
+            float fit = Mathf.Clamp(Mathf.Min((viewport.rect.width - 42f) / 1160f, (viewport.rect.height - 30f) / 540f),.05f,1);
+            sheet.localScale = Vector3.one * (fit * zoom);
+            card.localScale = Vector3.one * fit;
+            sheet.anchoredPosition = new Vector2(-305*fit,0);
+            card.anchoredPosition = new Vector2(291*fit,0);
         }
 
         static RectTransform Rect(string name, RectTransform parent)
@@ -142,6 +179,10 @@ namespace Sub07.Runtime
             var text = rect.gameObject.AddComponent<Text>();
             text.font = font;
             text.fontSize = size;
+            text.supportRichText = false;
+            text.resizeTextForBestFit = true;
+            text.resizeTextMinSize = 12;
+            text.resizeTextMaxSize = size;
             text.color = color;
             text.alignment = TextAnchor.UpperLeft;
             text.raycastTarget = false;

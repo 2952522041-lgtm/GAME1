@@ -10,16 +10,25 @@ namespace Sub07.Runtime
     public sealed class OpeningVoice : MonoBehaviour
     {
         private AudioSource source;
+        internal AudioSource Playback => source;
         private AudioLowPassFilter lowPass;
         private AudioHighPassFilter highPass;
         private Task<Speech> pending;
 
+        public bool SpeechEnabled { get; set; } = true;
+
         public void Play(string nodeId)
         {
-            Stop();
-#if UNITY_STANDALONE_WIN || UNITY_EDITOR_WIN
             var node = OpeningStory.Dialogue(nodeId);
             if (node == null) return;
+            Speak(string.Join(" ", node.lines), node.speaker != "SHEN", node.speaker == "CHEN" || node.speaker == "GU");
+        }
+
+        public void Speak(string text, bool male, bool radioSpeaker)
+        {
+            Stop();
+            if (!SpeechEnabled || string.IsNullOrEmpty(text)) return;
+#if UNITY_STANDALONE_WIN || UNITY_EDITOR_WIN
 
             if (source == null)
             {
@@ -33,18 +42,22 @@ namespace Sub07.Runtime
                 highPass = radio.AddComponent<AudioHighPassFilter>();
             }
 
-            bool radioSpeaker = node.id.StartsWith("ACT1_CHEN_", StringComparison.Ordinal);
             highPass.cutoffFrequency = radioSpeaker ? 380f : 100f;
             lowPass.cutoffFrequency = radioSpeaker ? 3200f : 2000f;
             source.volume = radioSpeaker ? 0.8f : 0.7f;
-            var text = string.Join(" ", node.lines);
-            pending = Task.Run(() => Render(text, radioSpeaker));
+            pending = Task.Run(() => Render(text, male));
 #endif
         }
 
         private void Update()
         {
             if (pending == null || !pending.IsCompleted) return;
+            if (pending.IsCanceled || pending.IsFaulted)
+            {
+                if (pending.IsFaulted) _ = pending.Exception;
+                pending = null;
+                return;
+            }
             var speech = pending.Result;
             pending = null;
             if (speech == null) return;

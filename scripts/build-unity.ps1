@@ -39,6 +39,9 @@ function Invoke-StationEditor {
             throw "Missing $Action results. See $log"
         }
         if ($p.ExitCode -ne 0) { throw "$Action exit code $($p.ExitCode). See $log" }
+        if (Select-String -LiteralPath $log -Pattern '^Shader error|^Identifier uniqueness violation:' -Quiet) {
+            throw "Shader compilation or asset identity check failed. See $log"
+        }
     }
     finally { $p.Dispose() }
 }

@@ -555,6 +555,8 @@ namespace Sub07.Domain
 
     public static class StationData
     {
+        public const int SchemaVersion = 1;
+        public const string SourceHash = "344cebf7f122b6a64fe321505a8bda403d2310f1f1568bc4a6449e94e53adff6";
         public static readonly StationRules Story = new StationRules("1114", "0419", 2, "CHEN", "SHEN", "0919");
         public static readonly StationTiming Timing = new StationTiming(5f, 28f, new HorrorTiming(2.6f, 2.4f, 2.8f, 24f, 18f, 26f, 9f), new LoftTiming(1.5f, 7f, 4f, 8f), new PatrolTiming(0.25f, 40, 8, 64, 32, new DistractionTicks(64, 96, 48), 50));
         public static readonly EndingDetails EndingDetails = new EndingDetails("许明挨着门柱等到天亮。巡山的人照例下来查锁，他隔着铁网递过记录仪。那人回车上拿了对讲机，报了山口的位置。", "三格柜还锁着。民警让司机交出钥匙，隔着手套取出那张有签字的纸。", "两道闸的钥匙分开装袋。下井的人各领一把，领过就签名。", "总账里的十四个手印逐一编了号。问到沈岚的去处，许明在笔录背面画出了那条水沟。", "许明说了声收到。司机先接走记录仪，又伸手替他托了一下车门。", "第二次，那只手攥住了夹克里面的衬衫。许明的鞋在车辙里留了一只。");

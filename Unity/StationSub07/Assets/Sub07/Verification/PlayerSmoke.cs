@@ -124,7 +124,7 @@ namespace Sub07.Verification
                     "Resumed dialogue cursor did not restore its subtitles.");
                 if (Environment.GetCommandLineArgs().Contains("-sub07-smoke-voice"))
                 {
-                    var voice = FindFirstObjectByType<OpeningVoice>().GetComponentInChildren<AudioSource>();
+                    var voice = FindFirstObjectByType<OpeningVoice>().Playback;
                     deadline = Time.realtimeSinceStartupAsDouble + 8;
                     while (voice != null && !voice.isPlaying && Time.realtimeSinceStartupAsDouble < deadline)
                         yield return null;
@@ -367,7 +367,7 @@ namespace Sub07.Verification
             if (keyboard != null && keyboard.added) InputSystem.RemoveDevice(keyboard);
         }
 
-        private static void Click(string caption)
+        internal static void Click(string caption)
         {
             var buttons = FindObjectsByType<Button>(FindObjectsSortMode.None);
             var button = buttons.SingleOrDefault(item => item.name == caption);
@@ -377,9 +377,11 @@ namespace Sub07.Verification
                 $"Button '{caption}' cannot receive input.");
             Canvas.ForceUpdateCanvases();
             var rect = (RectTransform)button.transform;
+            var canvas = rect.GetComponentInParent<Canvas>();
+            var camera = canvas.renderMode == RenderMode.ScreenSpaceOverlay ? null : canvas.worldCamera;
             var pointer = new PointerEventData(events)
             {
-                position = RectTransformUtility.WorldToScreenPoint(null, rect.TransformPoint(rect.rect.center)),
+                position = RectTransformUtility.WorldToScreenPoint(camera, rect.TransformPoint(rect.rect.center)),
                 button = PointerEventData.InputButton.Left
             };
             var hits = new List<RaycastResult>();

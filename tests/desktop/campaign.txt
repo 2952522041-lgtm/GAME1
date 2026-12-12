@@ -1,0 +1,986 @@
+# Desktop player steps. @block includes a fragment. restart closes the player and loads the same save in a new process.
+
+[intro]
+shot title
+new
+expect act 1
+shot room
+walk -.74 1.52
+look DOC-ORDER
+shot desk
+use DOC-ORDER
+shot order
+flip
+expect back DOC-ORDER
+shot reverse
+click 收起物证
+expect call ACT1_CHEN_INTRO
+shot broadcast
+say cooperate end
+cue ACT1_CHEN_INTRO
+expect clip ACT1_CHEN_INTRO
+
+[screens]
+walk -1.8 1.58
+use cctv_desk
+shot camera
+click CAM-02
+click CAM-03
+click CAM-04
+click 查看录像
+click CAM-04
+pause .3
+shot tape
+click 返回调查
+
+[hall]
+walk 1 0
+walk 5.8 0
+say take_note
+expect act 2
+walk 8 0
+shot hall
+walk 15.62 .65
+paper DOC-SLOT-NOTE
+walk 14 0
+
+[bunks]
+walk 14 -4.88
+paper DOC-MEDICAL uv
+expect uv DOC-MEDICAL
+walk 16.25 -5.3
+paper ITEM-HARDHAT uv
+walk 16.47 -7.32
+use dorm_locker
+code 0000
+expect ui 确认
+shot keypad
+code 1114
+expect explore
+wait .88
+shot locker
+paper DOC-LETTER
+walk 16.32 -5.35
+walk 14 -5.58
+walk 14 0
+
+[panel]
+walk 7.8 0
+walk 7.8 -4.45
+walk 6.58 -4.45
+paper DOC-PUMP-LOG
+walk 7.8 -4.87
+walk 10.48 -5.39
+use breaker_panel
+prefix 二
+expect zone ZONE_DORM_ARC
+shot panel
+click 返回调查
+
+[sump]
+walk 9.64 -5.79
+look pump_grate
+shot pump
+use pump_grate
+flip
+click 收起物证
+expect call ACT2_CHEN_PUMP_CALL
+
+[alibi]
+say play_dumb end
+cue ACT2_CHEN_PUMP_CALL
+
+[shelf]
+walk 7.8 -5.18
+walk 7.8 0
+walk 7.8 4.7
+walk 6.65 4.8
+use TAPE-2001
+click 播放磁带
+absent proof CLUE-2001-TAPE
+click 方向    正放
+click 播放磁带
+expect proof CLUE-2001-TAPE
+click 收起磁带
+walk 8.65 5.6
+walk 9.84 6.94
+use archive_cabinet
+
+[evidence]
+wait .88
+shot photos
+paper DOC-PHOTO
+expect proof CLUE-PHOTO-REFLECTION
+walk 8.5 6.11
+paper DOC-EXP-LOG
+
+[wang]
+use TAPE-WANG
+click 带速    原速
+click 播放磁带
+expect proof CLUE-WANG-TAPE
+shot wang
+click 听广播
+expect call ACT3_CHEN_UNMASKED
+
+[hide]
+say hide
+expect off
+expect dark
+walk 7.3 3.61 low
+use hide_arc_cabinet low
+expect hidden
+shot hidden
+audit
+
+[restore]
+wait 29
+absent dark
+expect act 4
+key C
+absent hidden
+walk 7.8 0
+
+[attic]
+walk 6.64 .36
+use loft_hatch_release
+use loft_hatch_up
+expect loft
+shot loft
+paper DOC-ZHAO-NOTES uv
+walk 8.5 1.23
+paper DOC-GU-DISPATCH uv
+use ITEM-GATE-KEY
+expect proof ITEM-BLUE-TICKET
+walk 10.45 1.06
+paper DOC-LOFT-LOG uv
+use TAPE-ZHAO
+click 带速    原速
+click 播放磁带
+expect proof CLUE-ZHAO-VOICE
+click 收起磁带
+
+[mute]
+use loft_pa_rig
+click 拔掉广播线
+
+[down]
+walk 6.95 .72
+use loft_hatch_down
+absent loft
+walk 6.5 .54
+use loft_grille
+say van_bags leave
+
+[third]
+walk 7.8 0
+walk 7.8 -4.87
+walk 10.48 -5.39
+use breaker_panel
+prefix 三
+expect zone ZONE_ISO
+click 返回调查
+walk 7.8 -5.18
+walk 7.8 0
+walk 14 0
+walk 14 4.79
+
+[chair]
+walk 14 9.94
+walk 1.25 9.89
+shot isolation
+walk 1.35 8.48
+paper DOC-SCRATCH
+
+[returnPath]
+walk 1.25 9.89
+walk 14 9.94
+
+[east]
+walk 14 4.8
+walk 14 0
+walk 7.8 0
+walk 7.8 -4.82
+walk 10.48 -5.39
+use breaker_panel
+prefix 三
+prefix 四
+expect zone ZONE_EXIT_VALVE
+click 返回调查
+walk 7.8 -5.18
+walk 7.8 0
+walk 14 0
+walk 14 7.18
+use bulkhead_control
+shot seals
+
+[crank]
+click 压下手柄
+say end
+walk 14 0
+walk 17.52 0
+use exit_door
+shot wheel
+key E 3.9
+
+[surface]
+skip
+shot exit
+click 继续到井口
+expect act 5
+shot stairs
+walk 24.85 .45
+
+[survivor]
+expect exit true_dawn_escape
+skip
+shot exit
+click 继续到井口
+expect act 5
+shot stairs
+walk 24.85 .45
+expect call ACT5_SHEN_RAIN_MEET
+
+[rain]
+shot meet
+say show_photo take_key
+expect explore
+cue ACT5_SHEN_PHOTO
+
+[wire]
+walk 29 .94
+shot yard
+walk 33.72 3.6
+look act5_gate_junction
+shot fuse
+use act5_gate_junction
+walk 33.85 .96
+walk 37 .96
+walk 38 2.92
+look act5_gate_phone
+shot handset
+use act5_gate_phone
+expect call ACT5_GU_CALL
+shot ring
+
+[answer]
+click 接听来电
+say old_shift mei say_mei find_gate
+expect call ACT5_GU_POSTER
+shot poster
+
+[poster]
+say hang_up
+cue ACT5_GU_POSTER
+expect clip ACT5_GU_POSTER
+
+[police]
+use act5_gate_phone
+shot alarm
+click 确认报警
+expect report
+shot receipt
+click 返回调查
+
+[lock]
+review ACT5_GU_POSTER
+absent ui 撤下摘录
+click 返回调查
+
+[gate]
+walk 37 .96
+walk 33.85 .96
+walk 30.62 -2.3
+walk 30.62 -9.33
+walk 34.4 -9.33
+look act5_barrier
+shot road
+use act5_barrier
+
+[full]
+expect ending act5_full_reckoning
+skip
+shot dawn
+
+[standard]
+@intro
+@hall
+@bunks
+@panel
+@sump
+@alibi
+@shelf
+code 0400
+expect ui 确认
+code 0419
+@evidence
+@wang
+@hide
+@restore
+
+[solo]
+@standard
+@attic
+@down
+@third
+use intercom_shen
+say trust end
+@chair
+use ITEM-WHEEL-MAIN
+@returnPath
+@east
+click 封住北阁，放沈岚出去
+@crank
+@survivor
+
+[confront]
+@intro
+@hall
+@bunks
+@panel
+@sump
+say accuse show_hand
+expect call ACT3_CHEN_UNMASKED
+say hide
+expect off
+expect dark
+walk 9.12 -4.89 low
+use hide_pwr_tank low
+expect hidden
+wait 29
+absent dark
+expect act 4
+key C
+absent hidden
+
+[deposit]
+@standard
+walk 4.12 0
+walk 4.04 1.72
+use intercom_cr01
+say dead_zhou last_knock end
+cue ACT4_CHEN_LAST_KNOCK
+walk 4.12 0
+walk 6.64 .36
+@attic
+@down
+@third
+use intercom_shen
+say confront mei_surname end
+cue ACT3_SHEN_ICE
+cue ACT3_SHEN_REGISTER
+@chair
+walk 1.25 9.89
+walk 8.3 9.64
+use secret_stash
+flip
+click 收起物证
+expect proof DOC-LEDGER
+walk 14 9.94
+walk 14 4.8
+use intercom_shen
+say paid_guard end
+cue ACT4_SHEN_RECEIPT
+@east
+
+[witnessEnd]
+expect ending act5_dawn_witness
+skip
+shot witness
+
+[workload]
+@intro
+@hall
+walk 7.8 0
+walk 0 0
+walk 0 -2.2
+profile warmup
+profile control-room-turn
+profile corridor-return
+walk -1.65 1.59
+profile monitor-evidence
+walk 0 0
+walk 14 0
+@bunks
+@panel
+@sump
+@alibi
+@shelf
+click 用铁钥匙开柜
+@evidence
+@wang
+@hide
+profile blackout-search
+@restore
+@attic
+@down
+@third
+use intercom_shen
+say trust end
+@chair
+use ITEM-WHEEL-MAIN
+@returnPath
+@east
+click 封住北阁，放沈岚出去
+click 压下手柄
+say end
+walk 14 0
+walk 6.53 .47
+profile loft-return
+walk 14 0
+walk 17.52 0
+use exit_door
+key E 3.9
+@survivor
+@rain
+@wire
+@answer
+@poster
+@police
+walk 37 .96
+walk 33.85 .96
+walk 30.62 -2.3
+walk 30.62 -8.64
+profile yard-ending
+expect ending act5_full_reckoning
+
+[soundcheck]
+film
+hold 1.1
+new
+hold 1.4
+walk -.74 1.52
+use DOC-ORDER
+hold 1.3
+click 收起物证
+expect call ACT1_CHEN_INTRO
+listen
+cut
+
+[demo]
+film
+hold 2.6
+new
+hold 1.4
+pan -24 3 1.1
+hold .6
+pan 8 0 1.7
+hold 1.2
+walk -.74 1.52
+look DOC-ORDER
+hold 1.15
+use DOC-ORDER
+hold 3.7
+flip
+hold 3.6
+expect back DOC-ORDER
+click 收起物证
+expect call ACT1_CHEN_INTRO
+listen
+say cooperate
+listen
+say end
+hold 1.1
+key Tab
+hold 1.55
+click 记录仪摘录
+hold 2.4
+click 许明的夜班派工单
+expect clip ACT1_CHEN_INTRO
+hold 2.5
+click 返回调查
+hold .65
+walk -1.8 1.58
+look cctv_desk
+hold .8
+use cctv_desk
+hold 1.55
+click CAM-02
+hold 1.55
+click CAM-03
+hold 1.55
+click CAM-04
+hold 1.55
+click 查看录像
+hold 2.45
+click 返回调查
+hold .65
+walk 1 0
+walk 5.8 0
+expect call ACT1_SHEN_SLOT
+listen
+say take_note
+expect act 2
+hold .7
+pan 92 5 .8
+walk 8 0
+hold .6
+lamp off
+hold 1.3
+lamp on
+hold .65
+walk 15.62 .65
+look DOC-SLOT-NOTE
+hold .9
+use DOC-SLOT-NOTE
+hold 3
+flip
+hold 1.7
+key U
+hold 2.2
+click 收起物证
+hold .8
+walk 14 0
+walk 14 -4.88
+pan -121 10 1
+look DOC-MEDICAL
+hold .8
+use DOC-MEDICAL
+hold 2.4
+flip
+hold 1.3
+key U
+hold 2.5
+expect uv DOC-MEDICAL
+click 收起物证
+hold .9
+walk 16.25 -5.3
+look ITEM-HARDHAT
+hold .8
+use ITEM-HARDHAT
+hold 2.45
+flip
+hold 1.15
+key U
+hold 2.3
+click 收起物证
+walk 16.47 -7.32
+look dorm_locker
+hold .9
+use dorm_locker
+hold 1.85
+cut
+
+[test-poster]
+@intro
+@screens
+@hall
+@bunks
+@panel
+@sump
+@alibi
+@shelf
+click 用铁钥匙开柜
+@evidence
+@wang
+@hide
+restart
+expect hidden
+expect dark
+@restore
+@attic
+@mute
+@down
+@third
+use intercom_shen
+say trust end
+@chair
+use ITEM-WHEEL-MAIN
+@returnPath
+@east
+click 封住北阁，放沈岚出去
+@crank
+@survivor
+@rain
+@wire
+restart
+expect call ACT5_GU_CALL
+expect ui 接听来电
+@answer
+restart
+expect call ACT5_GU_POSTER
+@poster
+@police
+@lock
+@gate
+@full
+expect text 罗冬梅
+
+[test-underground]
+@intro
+@hall
+@bunks
+@panel
+@sump
+say accuse show_hand
+expect call ACT3_CHEN_UNMASKED
+say hide
+expect off
+expect dark
+walk 7.8 -5.18 run
+walk 7.8 0 run
+walk 11 0 run
+lamp on
+face 90
+shot chase
+wait 5
+expect hurt
+audit
+wait 24
+expect ending bad_killed_underground
+skip
+shot underground
+
+[test-betrayal]
+@confront
+@third
+@chair
+use ITEM-WHEEL-MAIN
+@returnPath
+@east
+absent ui 同时落下两道闸
+click 封住沈岚一侧，听广播指挥
+@crank
+expect ending bad_freed_killer
+skip
+shot betrayal
+
+[test-both]
+@deposit
+click 同时落下两道闸
+@crank
+expect exit secret_seal_both
+@surface
+expect explore
+walk 30.62 -2.3
+walk 30.62 -9.33
+walk 34.4 -9.33
+use act5_barrier
+@full
+
+[test-witness]
+@solo
+say let_pass
+@wire
+click 接听来电
+say old_shift mei
+absent answer say_mei
+say hang_up
+@police
+@gate
+@witnessEnd
+
+[test-withdrawn]
+@solo
+@rain
+@wire
+@answer
+@poster
+withdraw ACT5_GU_POSTER
+@police
+@gate
+@witnessEnd
+
+[test-money]
+@solo
+say let_pass
+@wire
+click 接听来电
+say terms take_money
+expect ending act5_hushed_disappearance
+absent report
+skip
+shot money
+
+[test-wang]
+@solo
+say ask_letter free_hand keep_word show_photo take_key
+cue ACT5_SHEN_BUCKLE
+@wire
+click 接听来电
+say workers wang press_wang hang_up
+cue ACT5_GU_WANG_RECORDING
+@police
+@gate
+@full
+
+[test-pa]
+@solo
+say ask_zhao answer_zhao keep_word show_photo take_key
+cue ACT5_SHEN_SPOON
+@wire
+click 接听来电
+say gate press_pa hang_up
+cue ACT5_GU_PA
+@police
+@gate
+@full
+
+[test-ridge]
+@deposit
+click 封住北阁，放沈岚出去
+@crank
+@survivor
+say let_pass
+walk 29 .94
+walk 33.85 .96
+walk 37 .96
+walk 39.2 -.4
+use act5_gate_cabinet
+code 0000
+expect ui 确认
+code 0919
+flip
+click 收起物证
+expect proof DOC-GU-STUB
+use ITEM-PLAYER-PHONE
+expect call ACT5_GU_CALL
+click 接听来电
+say old_shift mei
+expect answer say_mei
+say say_mei find_gate hang_up
+cue ACT4_CHEN_LOFT_BAGS
+withdraw ACT4_CHEN_LOFT_BAGS
+key P
+click 收起手机
+walk 37 .96
+walk 33.85 .96
+walk 32.45 7.85
+use act5_ridge_signal
+click 确认报警
+expect report
+click 返回调查
+walk 32.65 .96
+walk 30.62 -2.3
+walk 30.62 -9.33
+walk 34.4 -9.33
+use act5_barrier
+@full
+
+[test-key]
+@solo
+say let_pass
+walk 29 .94
+walk 33.85 .96
+walk 37 .96
+walk 39.2 -.4
+use act5_gate_cabinet
+click 用铜钥匙开柜
+flip
+key U
+click 收起物证
+use ITEM-PLAYER-PHONE
+click 接听来电
+say gate stub ask_more hang_up
+walk 37 .96
+walk 33.85 .96
+walk 32.45 7.85
+use act5_ridge_signal
+click 确认报警
+expect report
+click 返回调查
+walk 32.65 .96
+walk 30.62 -2.3
+walk 30.62 -9.33
+walk 34.4 -9.33
+use act5_barrier
+@witnessEnd
+
+[test-driver]
+@solo
+@rain
+@wire
+@answer
+@poster
+@police
+@lock
+walk 37 .96
+walk 33.85 .96
+walk 30.62 -2.3
+walk 31.48 -3.22
+splash
+expect caught
+expect covered
+audit
+shot ditch
+walk 30.62 1.4 low
+walk 31.48 -3.22 run
+splash
+expect ending act5_hushed_disappearance
+expect report
+skip
+shot loss
+expect text 接警台
+
+[test-patrol]
+@intro
+@screens
+walk -1.9 1.55
+use hide_cr_desk low
+expect hidden
+key Space 7.6
+expect breath
+key C
+@hall
+walk 14 -4.88
+walk 16.22 -4.54
+use hide_dorm_bunk low
+expect hidden
+key C
+walk 14 -4.88
+walk 14 0
+@bunks
+@panel
+use breaker_panel
+prefix 三
+click 返回调查
+wait 4.9
+expect zone ZONE_DORM_ARC
+wait .2
+absent zone ZONE_DORM_ARC
+absent zone ZONE_ISO
+expect zone ZONE_CORRIDOR
+absent dark
+use breaker_panel
+prefix 二
+click 返回调查
+@sump
+@alibi
+@shelf
+click 用铁钥匙开柜
+@evidence
+@wang
+@hide
+key Space 7.6
+expect breath
+@restore
+walk 6.6 .45 low
+wait 17
+expect sweep
+use loft_hatch_up
+expect timed
+use loft_bolt
+expect bolt
+paper DOC-ZHAO-NOTES
+audit
+wait 30
+absent loft
+expect proof DOC-ZHAO-NOTES
+shot slip
+walk 6.6 .45 low
+wait 18.35
+expect sweep
+use loft_hatch_up
+absent loft
+shot discovered
+wait 12
+expect ending bad_killed_underground
+skip
+shot pursuit
+
+[test-late]
+@solo
+say under_awning throw_wrench
+expect diverted
+walk 26.8 2.7 low
+expect covered
+shot cover
+walk 28.55 -2.1
+use act5_fuel_drums
+walk 26.75 -2.8
+walk 26.7 -5.78
+use act5_yard_breaker
+expect diverted
+walk 26.7 -2.8
+walk 29 .94
+@wire
+click 接听来电
+say old_shift mei
+absent answer say_mei
+say hang_up
+@police
+@gate
+@witnessEnd
+
+[test-low]
+click 设置
+prefix 静音
+prefix 大号字幕
+prefix 减弱晃动
+prefix 画质
+shot settings
+click 返回
+click 调查操作
+shot controls
+click 返回
+click 历次案卷
+shot archive
+click 跨周目时间轴
+click 上一条
+shot timeline
+click 下一条
+click 返回
+click 返回
+new
+expect act 1
+key Tab
+click 分级提示
+click 门响之后
+click 给我一点方向
+click 再具体一些
+click 揭开最后一层
+shot hints
+absent ui 揭开最后一层
+click 返回调查
+audit
+walk -.74 1.52
+use DOC-ORDER
+flip
+expect back DOC-ORDER
+click 收起物证
+expect call ACT1_CHEN_INTRO
+shot large-dialogue
+say cooperate end
+cue ACT1_CHEN_INTRO
+@hall
+@bunks
+@panel
+@sump
+@alibi
+@shelf
+code 0419
+@evidence
+@wang
+@hide
+@restore
+@attic
+@down
+@third
+use intercom_shen
+say trust end
+@chair
+use ITEM-WHEEL-MAIN
+@returnPath
+@east
+click 封住北阁，放沈岚出去
+@crank
+expect exit true_dawn_escape
+expect ui 继续到井口
+shot landing
+restart
+expect ui 继续到井口
+click 继续到井口
+expect act 5
+walk 24.85 .45
+expect call ACT5_SHEN_RAIN_MEET
+say let_pass
+@wire
+click 接听来电
+say terms take_money
+expect ending act5_hushed_disappearance
+expect ui 查看历次案卷
+shot large-card
+click 查看历次案卷
+shot archived
+click 返回
+expect ui 查看历次案卷

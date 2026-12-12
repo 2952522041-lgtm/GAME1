@@ -137,7 +137,9 @@ for (const [type, fields] of Object.entries(columns)) {
     '        }', '    }', '');
 }
 const capitalize = s => s[0].toUpperCase() + s.slice(1);
-lines.push('    public static class StationData', '    {');
+lines.push('    public static class StationData', '    {',
+  '        public const int SchemaVersion = ' + snapshot.schemaVersion + ';',
+  '        public const string SourceHash = "' + hash + '";');
 for (const [key, type] of Object.entries(singles))
   lines.push('        public static readonly ' + type + ' ' + capitalize(key) + ' = ' + literal(type, snapshot[key]) + ';');
 for (const [key, type] of Object.entries(tables)) {

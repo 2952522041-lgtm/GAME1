@@ -21,7 +21,8 @@ namespace Sub07.Runtime
         private readonly Collider[] headroom = new Collider[16];
         private CharacterController capsule;
         private Light lamp;
-        private float verticalSpeed;
+        private float verticalSpeed, sensitivity = 1, brightness = 1, gait, stride;
+        private bool steady = true;
         private bool waitForNeutral;
         private int ignoreInputFrame = -1;
 
@@ -30,11 +31,17 @@ namespace Sub07.Runtime
         public float Yaw => transform.eulerAngles.y;
         public float Pitch { get; private set; }
         public bool IsCrouched { get; private set; }
-        public bool FlashlightOn => lamp.enabled;
+        public bool FlashlightOn => lamp.enabled && !Ultraviolet;
+        public bool Ultraviolet { get; private set; }
+        public bool Moving { get; private set; }
+        public bool Sprinting { get; private set; }
+        public bool Hiding { get; private set; }
+        public float SpeedFactor { get; set; } = 1;
+        internal float DistanceWalked => stride;
         public bool IsExploring { get; private set; }
         internal bool RouteDriven { get; set; }
 
-        public static FirstPersonPlayer Create(Camera eye)
+        public static FirstPersonPlayer Create(Camera eye, bool exploring = true)
         {
             var existing = eye.GetComponentInParent<FirstPersonPlayer>();
             if (existing != null)
@@ -64,11 +71,14 @@ namespace Sub07.Runtime
             player.lamp.type = LightType.Spot;
             player.lamp.spotAngle = 40f;
             player.lamp.range = 23f;
-            player.lamp.intensity = 5f;
+            player.lamp.innerSpotAngle = 18f;
+            player.lamp.shadowBias = .03f;
+            player.lamp.shadowNormalBias = .17f;
+            player.lamp.shadowNearPlane = .08f;
             player.lamp.color = new Color32(255, 244, 227, 255);
 
             player.RestorePose(feet, angles.y, Mathf.DeltaAngle(0f, angles.x), false, true);
-            player.SetExploring(true);
+            player.SetExploring(exploring);
             return player;
         }
 
@@ -76,11 +86,41 @@ namespace Sub07.Runtime
         {
             capsule.enabled = false;
             transform.SetPositionAndRotation(feet, Quaternion.Euler(0f, yaw, 0f));
+            Hiding = false;
+            gait = 0;
+            Moving = Sprinting = false;
             SetCrouch(crouched);
             SetPitch(pitch);
-            lamp.enabled = flashlightOn;
+            SetLamp(flashlightOn, false);
             verticalSpeed = 0f;
             capsule.enabled = true;
+        }
+
+        public void Apply(StationSettings options)
+        {
+            sensitivity = options.sensitivity;
+            steady = options.reducedMotion;
+            brightness = options.brightness;
+            lamp.shadows = options.shadows ? LightShadows.Hard : LightShadows.None;
+            SetLamp(FlashlightOn, Ultraviolet);
+        }
+
+        public void SetLamp(bool white, bool uv)
+        {
+            Ultraviolet = uv && !Hiding;
+            lamp.enabled = (white || uv) && !Hiding;
+            lamp.color = uv ? new Color32(133, 78, 255, 255) : new Color32(255, 242, 213, 255);
+            lamp.intensity = (uv ? 17 : 10) * brightness;
+            lamp.range = uv ? 7 : 20;
+            lamp.spotAngle = uv ? 48 : 42;
+        }
+
+        public void Shelter(Vector3 seat, float yaw, float pitch = 0)
+        {
+            RestorePose(new Vector3(seat.x, 0, seat.z), yaw, pitch, true, false);
+            Hiding = true;
+            capsule.enabled = false;
+            Eye.transform.localPosition = Vector3.up * seat.y;
         }
 
         public void SetExploring(bool exploring)
@@ -88,6 +128,7 @@ namespace Sub07.Runtime
             if (exploring == IsExploring)
                 return;
             IsExploring = exploring;
+            Moving = Sprinting = false;
             SetPointer(exploring && Application.isFocused);
         }
 
@@ -126,6 +167,8 @@ namespace Sub07.Runtime
             }
 
             ReadKeyboard(out Vector2 move, out bool crouch, out bool sprint, out bool toggle);
+            if (!Hiding && !waitForNeutral && Keyboard.current != null && Keyboard.current.uKey.wasPressedThisFrame)
+                SetLamp(false, !Ultraviolet);
             Step(move, mouse == null ? Vector2.zero : mouse.delta.ReadValue(), crouch, sprint,
                 toggle, Time.deltaTime);
         }
@@ -161,18 +204,34 @@ namespace Sub07.Runtime
                 toggleLamp = false;
             }
 
+            if (Hiding)
+            {
+                transform.Rotate(0, mouseDelta.x * DegreesPerPixel * sensitivity, 0);
+                SetPitch(Pitch - mouseDelta.y * DegreesPerPixel * sensitivity);
+                return;
+            }
             if (crouch != IsCrouched && (crouch || CanStand()))
                 SetCrouch(crouch);
             if (toggleLamp)
-                lamp.enabled = !lamp.enabled;
+                SetLamp(!FlashlightOn, false);
 
-            transform.Rotate(0f, mouseDelta.x * DegreesPerPixel, 0f);
-            SetPitch(Pitch - mouseDelta.y * DegreesPerPixel);
+            transform.Rotate(0f, mouseDelta.x * DegreesPerPixel * sensitivity, 0f);
+            SetPitch(Pitch - mouseDelta.y * DegreesPerPixel * sensitivity);
             var axes = Vector2.ClampMagnitude(move, 1f);
             Vector3 direction = transform.right * axes.x + transform.forward * axes.y;
             float speed = IsCrouched ? 1.12f : sprint ? 4.25f : 2.45f;
             verticalSpeed = capsule.isGrounded ? -2f : verticalSpeed + Physics.gravity.y * seconds;
-            capsule.Move((direction * speed + Vector3.up * verticalSpeed) * seconds);
+            var before = Feet;
+            capsule.Move((direction * (speed * SpeedFactor) + Vector3.up * verticalSpeed) * seconds);
+            var delta = Feet - before;
+            float distance = new Vector2(delta.x, delta.z).magnitude;
+            Moving = distance > .0001f;
+            Sprinting = sprint && Moving && !IsCrouched;
+            stride += distance;
+            gait = Mathf.MoveTowards(gait, Moving && !steady ? 1 : 0, seconds * 6);
+            float phase = stride * (IsCrouched ? 5.1f : 4.2f);
+            var local = new Vector3(.012f * Mathf.Cos(phase), Mathf.Sin(phase * 2) * (Sprinting ? .021f : .009f), 0);
+            Eye.transform.localPosition = Vector3.up * (IsCrouched ? CrouchedEye : StandingEye) + local * (IsCrouched ? 0 : gait);
         }
 
         private void SetCrouch(bool crouched)

@@ -12,8 +12,9 @@
     "build:excerpt": "vite build preview --config vite.single.config.ts --outDir ../dist/preview --emptyOutDir",
     "preview": "vite preview --port 4173 --strictPort",
     "test": "vitest run",
-    "unity:export": "node scripts/export-unity.mjs && node scripts/export-unity-opening.mjs",
-    "unity:check": "node scripts/export-unity.mjs --check && node scripts/export-unity-opening.mjs --check",
+    "unity:export": "node scripts/export-unity.mjs && node scripts/export-unity-opening.mjs && node scripts/export-unity-motion.mjs",
+    "unity:world": "node scripts/export-unity-world.mjs",
+    "unity:check": "node scripts/export-unity.mjs --check && node scripts/export-unity-opening.mjs --check && node scripts/export-unity-motion.mjs --check",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

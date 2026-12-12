@@ -3,3 +3,6 @@
 *.scene whitespace=-blank-at-eol
 *.mat whitespace=-blank-at-eol
 *.meta whitespace=-blank-at-eol
+# Packed station resources are byte-for-byte inputs to the importer.
+*.sub07world binary
+*.bytes binary

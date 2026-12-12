@@ -13,6 +13,11 @@ namespace Sub07.Runtime
         StationCanvas ui;
         OpeningSaveStore store;
         bool loading;
+        StationMenus menus;
+        bool isTitle;
+        Camera booth;
+        StationWorld backdrop;
+        float titleClock;
 
         public static void OverrideSaveDirectoryForTests(string directory) => testDirectory = directory;
         internal static bool PerformanceRun => OpeningPerformance.Requested;
@@ -23,12 +28,14 @@ namespace Sub07.Runtime
             Cursor.lockState = CursorLockMode.None;
             Cursor.visible = true;
             ui = new StationCanvas(transform);
-            if (PerformanceRun) RouteDisplay.Attach(Camera.main, ui.Root.GetComponent<Canvas>());
+            if (PerformanceRun || HasArgument("-sub07-campaign")) RouteDisplay.Attach(Camera.main, ui.Root.GetComponent<Canvas>());
             // Automated tours never replace a player's investigation.
             if (!PerformanceRun) store = CreateStore();
             if (gameObject.scene.name == "Boot")
             {
                 pending = null;
+                menus = new StationMenus(ui, store);
+                StageTitle();
                 Title();
                 if (PerformanceRun) StartCoroutine(StartPerformanceRun());
             }
@@ -42,7 +49,7 @@ namespace Sub07.Runtime
 
         static OpeningSaveStore CreateStore()
         {
-            if (!HasArgument("-sub07-smoke"))
+            if (!HasArgument("-sub07-smoke") && !HasArgument("-sub07-campaign"))
                 return new OpeningSaveStore(testDirectory ?? Application.persistentDataPath);
             var args = Environment.GetCommandLineArgs();
             int slot = Array.IndexOf(args, "-sub07-smoke-slot");
@@ -73,9 +80,44 @@ namespace Sub07.Runtime
             Load(null);
         }
 
+        // Frame the same desk the player will walk up to. No second simulation
+        // or duplicate camera is active behind the menu.
+        void StageTitle()
+        {
+            booth = Camera.main;
+            var player = FirstPersonPlayer.Create(booth,false);
+            player.RestorePose(Vector3.zero,0,0,false,false);
+            backdrop = gameObject.AddComponent<StationWorld>();
+            player.GetComponent<CharacterController>().enabled = false;
+            backdrop.Init(player,new Sub07.Domain.OpeningState(),menus.Options,forTitle:true);
+            booth.fieldOfView = 43;
+            MoveTitle();
+            var audio = gameObject.AddComponent<StationAudio>();
+            audio.Begin(player,backdrop);
+        }
+
+        void MoveTitle()
+        {
+            if (!menus.Options.reducedMotion) titleClock += Time.unscaledDeltaTime;
+            float drift = Mathf.Sin(titleClock*.18f);
+            booth.transform.position = new Vector3(.43f + drift*.09f, 1.49f + drift*.023f, 1.44f);
+            booth.transform.rotation = Quaternion.Euler(9.5f + drift*.7f,-72.4f + drift,0);
+            backdrop.Advance(Time.deltaTime);
+        }
+
+        void Update()
+        {
+            if (loading || menus == null || PerformanceRun) return;
+            MoveTitle();
+            var keys = UnityEngine.InputSystem.Keyboard.current;
+            ui.Navigate(keys);
+            if (keys != null && keys.escapeKey.wasPressedThisFrame && !isTitle) Title();
+        }
+
         void Title()
         {
-            ui.Panel("七号封存站", "SUB-07     /     夜班清场");
+            isTitle = true;
+            ui.Title();
             OpeningSave save = null;
             string message = "";
             bool canResume = store != null && store.TryLoad(out save, out message);
@@ -84,11 +126,17 @@ namespace Sub07.Runtime
             ui.Action("开始夜班清场", () =>
             {
                 if (!canResume) { Load(null); return; }
+                isTitle = false;
                 ui.Panel("重新开始夜班？", "值班记录");
                 ui.Line("新调查会替换本轮进度。");
-                ui.Action("开始新调查", () => Load(null));
                 ui.Action("保留进度", Title);
+                ui.Action("开始新调查", () => Load(null));
             });
+            ui.Action("历次案卷", () => { isTitle = false; menus.Archive(Title); });
+            ui.BeginRow();
+            ui.Action("调查操作", () => { isTitle = false; menus.Help(Title); });
+            ui.Action("设置", () => { isTitle = false; menus.Preferences(Title); });
+            ui.EndRow();
             ui.Action("退出", Quit);
         }
 

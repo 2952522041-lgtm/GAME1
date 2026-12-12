@@ -118,6 +118,14 @@ namespace Sub07.Tests
             yield return Tap(Key.Escape);
             yield return Submit("立即存档");
             var resumed = Saved();
+            // Time passes during the fresh frames between restore and the next Escape.
+            // Check those clocks independently, then compare all persistent decisions.
+            Assert.That(resumed.story.elapsed, Is.InRange(first.story.elapsed, first.story.elapsed + 3));
+            Assert.That(resumed.story.battery, Is.EqualTo(first.story.battery).Within(1));
+            Assert.That(resumed.story.search.tickRemainder, Is.InRange(0d,.05d));
+            resumed.story.elapsed = first.story.elapsed;
+            resumed.story.battery = first.story.battery;
+            resumed.story.search.tickRemainder = first.story.search.tickRemainder;
             Assert.AreEqual(JsonUtility.ToJson(first.story), JsonUtility.ToJson(resumed.story));
             yield return Submit("返回标题");
 

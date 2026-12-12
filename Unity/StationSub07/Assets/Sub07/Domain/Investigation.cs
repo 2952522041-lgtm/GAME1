@@ -63,6 +63,12 @@ namespace Sub07.Domain
             return Collect(s, "DOC-LEDGER");
         }
 
+        public static bool TraceBlood(OpeningState s,bool ultraviolet)
+        {
+            if (s.Finished || s.OnSurface || !ultraviolet || s.battery<=0 || s.bloodTrail) return false;
+            return s.bloodTrail=true;
+        }
+
         public static bool Collect(OpeningState s, string docId)
         {
             var doc = Document(docId);

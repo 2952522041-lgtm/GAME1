@@ -16,6 +16,9 @@ namespace Sub07.Editor
             if (scenes.Length == 0 || Path.GetFileNameWithoutExtension(scenes[0]) != "Boot")
                 throw new InvalidOperationException("Boot must be the first enabled build scene.");
 
+            if (scenes.Length != 2 || Path.GetFileNameWithoutExtension(scenes[1]) != "CR-01")
+                throw new InvalidOperationException("Expected Boot and CR-01.");
+            StationReport.Check();
             const string output = "Builds/Windows/StationSub07.exe";
             Directory.CreateDirectory(Path.GetDirectoryName(output));
             var report = BuildPipeline.BuildPlayer(new BuildPlayerOptions
