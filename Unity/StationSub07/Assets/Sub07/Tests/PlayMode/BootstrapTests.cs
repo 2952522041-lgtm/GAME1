@@ -72,6 +72,11 @@ namespace Sub07.Tests
             Assert.That(events.currentInputModule, Is.Not.Null);
             ExecuteEvents.Execute(button.gameObject, new BaseEventData(events), ExecuteEvents.submitHandler);
 
+            if (expected == "CR-01")
+            {
+                Assert.That(menu.GetComponentsInChildren<Button>(), Is.Empty, "Title controls must not process a second click");
+                Assert.That(menu.GetComponentsInChildren<Text>().Any(label => label.text.Contains("值班总控室")));
+            }
             float deadline = Time.realtimeSinceStartup + 20f;
             while (SceneManager.GetActiveScene().name != expected && Time.realtimeSinceStartup < deadline)
                 yield return null;

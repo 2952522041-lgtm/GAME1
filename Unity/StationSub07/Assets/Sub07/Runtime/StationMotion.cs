@@ -1,6 +1,7 @@
 using System;
 using System.IO;
 using System.IO.Compression;
+using System.Threading.Tasks;
 using UnityEngine;
 
 namespace Sub07.Runtime
@@ -14,22 +15,37 @@ namespace Sub07.Runtime
         public int fps;
         public float skip;
         public Shot[] clips;
-        static StationMotion library;
+        static Task<StationMotion> pending;
+
+        // Take a copy of the asset on the main thread. The worker sees only
+        // bytes and serializable value data, never a Unity asset or scene object.
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.BeforeSceneLoad)]
+        static void Prime()
+        {
+            var asset = Resources.Load<TextAsset>("Station/Motion");
+            if (!asset) throw new InvalidDataException("Missing Station/Motion");
+            var bytes = asset.bytes;
+            pending = Task.Run(() => Decode(bytes));
+        }
+
+        static StationMotion Decode(byte[] bytes)
+        {
+            using var elapsedTrace = new StationTrace("decode-motion");
+            using var data = new MemoryStream(bytes,false);
+            using var raw = new GZipStream(data,CompressionMode.Decompress);
+            using var reader = new StreamReader(raw);
+            var library = JsonUtility.FromJson<StationMotion>(reader.ReadToEnd());
+            if (library == null || library.fps <= 0 || library.clips == null || library.clips.Length != 9)
+                throw new InvalidDataException("Invalid station camera tracks");
+            return library;
+        }
 
         public static StationMotion Library
         {
             get
             {
-                if (library != null) return library;
-                var asset = Resources.Load<TextAsset>("Station/Motion");
-                if (!asset) throw new InvalidDataException("Missing Station/Motion");
-                using var data = new MemoryStream(asset.bytes,false);
-                using var raw = new GZipStream(data,CompressionMode.Decompress);
-                using var reader = new StreamReader(raw);
-                library = JsonUtility.FromJson<StationMotion>(reader.ReadToEnd());
-                if (library == null || library.fps <= 0 || library.clips.Length != 9)
-                    throw new InvalidDataException("Invalid station camera tracks");
-                return library;
+                if (pending == null) Prime();
+                return pending.GetAwaiter().GetResult();
             }
         }
 

@@ -1073,7 +1073,10 @@ expect call ACT5_SHEN_RAIN_MEET
 say let_pass
 @wire
 click 接听来电
-say terms take_money
+shot large-call
+say terms
+shot large-answer
+say take_money
 expect ending act5_hushed_disappearance
 expect ui 查看历次案卷
 shot large-card

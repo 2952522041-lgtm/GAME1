@@ -145,6 +145,12 @@ namespace Sub07.Runtime
             if (loading) return;
             loading = true;
             pending = save;
+            // Disarm the title controls immediately, including on slow disks.
+            ui.Clear();
+            ui.Navigation(false);
+            ui.Surface.gameObject.AddComponent<UnityEngine.UI.Image>().color = new Color32(2,9,11,185);
+            ui.Stamp(ui.Surface,save == null ? "接班中    /    值班总控室" : "读取记录    /    " + OpeningGame.RoomName(save.roomId),
+                19,Vector2.right,new Vector2(-54,39),new Vector2(520,36),TextAnchor.MiddleRight,StationCanvas.Mint);
             SceneManager.LoadSceneAsync("CR-01");
         }
 
