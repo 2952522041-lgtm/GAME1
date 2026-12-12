@@ -52,7 +52,14 @@ namespace Sub07.Tests
             Assert.That(menu, Is.Not.Null);
             var game = Object.FindFirstObjectByType<OpeningGame>();
             Assert.That(game, Is.Not.Null);
-            game.Pause();
+            var before=game.State.elapsed;
+            game.PauseOnFocusLoss();
+            Assert.False(game.Exploring);
+            Assert.False(game.Player.IsExploring);
+            game.Advance(.25f, true, true);
+            yield return null;
+            Assert.AreEqual(before,game.State.elapsed);
+            Assert.False(game.State.search.holding);
             yield return SubmitAndWaitForScene(menu, "返回标题", "Boot");
             Assert.That(Object.FindObjectsByType<EventSystem>(FindObjectsSortMode.None).Length, Is.EqualTo(1));
         }

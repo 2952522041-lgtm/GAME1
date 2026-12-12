@@ -109,7 +109,7 @@ namespace Sub07.Tests
             Assert.Contains(OpeningStory.Order, first.story.viewedBacks);
             Assert.AreEqual(OpeningStory.Intro, first.story.cuedStatementId);
 
-            yield return Submit("返回标题");
+            yield return ReturnToTitle();
             yield return StartShift("继续上次调查");
             Assert.Less(Vector3.Distance(first.feet, player.Feet), .12f);
             Assert.That(Mathf.DeltaAngle(first.yaw, player.Yaw), Is.EqualTo(0f).Within(.1f));
@@ -127,7 +127,7 @@ namespace Sub07.Tests
             resumed.story.battery = first.story.battery;
             resumed.story.search.tickRemainder = first.story.search.tickRemainder;
             Assert.AreEqual(JsonUtility.ToJson(first.story), JsonUtility.ToJson(resumed.story));
-            yield return Submit("返回标题");
+            yield return ReturnToTitle();
 
             // The other two answers run from the same slot to catch cross-run trust or recorder leakage.
             yield return RespondOnFreshShift("谁锁的门？", "ACT1_CHEN_LOCK", -8);
@@ -150,7 +150,18 @@ namespace Sub07.Tests
             Assert.That(state.seenDialogues, Is.EquivalentTo(new[] { OpeningStory.Intro, expectedNode }));
             Assert.IsEmpty(state.documents);
             Assert.That(state.cuedStatementId, Is.Null.Or.Empty);
+            yield return ReturnToTitle();
+        }
+
+        static IEnumerator ReturnToTitle()
+        {
             yield return Submit("返回标题");
+            // LoadSceneAsync can outlive the final click. Do not release the
+            // isolated slot or destroy the next fixture's canvas on activation.
+            yield return WaitUntil(() => SceneManager.GetActiveScene().name == "Boot" &&
+                FindButton("继续上次调查") != null && Object.FindFirstObjectByType<OpeningGame>() == null,
+                "return to a fully loaded title");
+            yield return null;
         }
 
         OpeningSave Saved()

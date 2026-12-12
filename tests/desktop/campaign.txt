@@ -28,6 +28,11 @@ click CAM-02
 click CAM-03
 click CAM-04
 click 查看录像
+expect text 全是雪花
+click CAM-02
+expect text 画面断了
+click CAM-03
+expect text 只剩白道
 click CAM-04
 pause .3
 shot tape
@@ -355,6 +360,7 @@ absent hidden
 
 [deposit]
 @standard
+@trail
 walk 4.12 0
 walk 4.04 1.72
 use intercom_cr01
@@ -561,6 +567,47 @@ use dorm_locker
 hold 1.85
 cut
 
+[trail]
+use blood_trail
+absent proof CLUE-BLOOD-TRAIL-UV
+key U
+look blood_trail
+shot trail
+use blood_trail
+expect proof CLUE-BLOOD-TRAIL-UV
+key U
+expect off
+
+[playback]
+walk 8.65 5.6
+walk 7.8 4.68
+walk 7.8 0
+walk 0 0
+walk -1.8 1.58
+use cctv_desk
+click 查看录像
+expect text 哮喘吸入器
+pause 1.33
+shot film-pump
+key Digit2
+expect text 铜扣少了一颗
+pause 1.37
+shot film-sleeve
+key Digit3
+expect text 黄帽子
+pause 1.52
+shot film-workers
+key Digit4
+expect text 门栓从外头插上
+pause 1.46
+shot film-door
+click 返回调查
+walk 0 0
+walk 7.8 0
+walk 7.8 4.7
+walk 8.65 5.6
+walk 9.84 6.94
+
 [test-poster]
 @intro
 @screens
@@ -572,6 +619,7 @@ cut
 @shelf
 click 用铁钥匙开柜
 @evidence
+@playback
 @wang
 @hide
 restart
@@ -749,6 +797,8 @@ walk 32.45 7.85
 use act5_ridge_signal
 click 确认报警
 expect report
+expect complete
+audit
 click 返回调查
 walk 32.65 .96
 walk 30.62 -2.3

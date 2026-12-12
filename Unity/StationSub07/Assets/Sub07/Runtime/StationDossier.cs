@@ -17,6 +17,7 @@ namespace Sub07.Runtime
 
         void Inspect(OpeningDocument doc, Mode origin)
         {
+            using var elapsedTrace = new StationTrace("inspect");
             Enter(Mode.Inspect);
             afterInspect = origin;
             ui.Clear();
@@ -57,6 +58,7 @@ namespace Sub07.Runtime
 
         void Radio(int page = 0, bool speak = true)
         {
+            using var elapsedTrace = new StationTrace("dialogue");
             Enter(Mode.Radio);
             var node = Dialogue(story.activeDialogueId);
             responses = Choices(story);

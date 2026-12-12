@@ -156,19 +156,20 @@ namespace Sub07.Runtime
 
         private void Update()
         {
-            if (RouteDriven || !IsExploring || ignoreInputFrame == Time.frameCount || !Application.isFocused)
+            if (!IsExploring || ignoreInputFrame == Time.frameCount || (!RouteDriven && !Application.isFocused))
                 return;
             var mouse = Mouse.current;
-            if (Cursor.lockState != CursorLockMode.Locked)
+            if (!RouteDriven && Cursor.lockState != CursorLockMode.Locked)
             {
                 if (mouse != null && mouse.leftButton.wasPressedThisFrame)
                     SetPointer(true);
                 return;
             }
 
-            ReadKeyboard(out Vector2 move, out bool crouch, out bool sprint, out bool toggle);
             if (!Hiding && !waitForNeutral && Keyboard.current != null && Keyboard.current.uKey.wasPressedThisFrame)
                 SetLamp(false, !Ultraviolet);
+            if (RouteDriven) return;
+            ReadKeyboard(out Vector2 move, out bool crouch, out bool sprint, out bool toggle);
             Step(move, mouse == null ? Vector2.zero : mouse.delta.ReadValue(), crouch, sprint,
                 toggle, Time.deltaTime);
         }

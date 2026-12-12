@@ -174,6 +174,7 @@ namespace Sub07.Runtime
 
         void LoadReel()
         {
+            using var elapsedTrace = new StationTrace("reel");
             reel = Instantiate(Resources.Load<GameObject>("Station/Reel"),transform).GetComponent<StationSector>();
             foreach (Transform part in reel.GetComponentsInChildren<Transform>(true)) part.gameObject.layer = TapeLayer;
             foreach (var renderer in reel.GetComponentsInChildren<MeshRenderer>(true))

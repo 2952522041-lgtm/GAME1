@@ -25,6 +25,7 @@ namespace Sub07.Runtime
 
         void Start()
         {
+            using var elapsedTrace = new StationTrace("crt-warmup");
             var desk=world.Find("cctv_desk");
             if (!desk) return;
             var surfaces = new List<MeshRenderer>();

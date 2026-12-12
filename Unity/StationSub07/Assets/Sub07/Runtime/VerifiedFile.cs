@@ -74,6 +74,7 @@ namespace Sub07.Runtime
 
         public bool TrySave(T save, out string message)
         {
+            using var elapsedTrace = new StationTrace("write-file");
             if (!validate(save))
             {
                 message = "调查状态或玩家位置无效，无法保存。";
@@ -107,6 +108,7 @@ namespace Sub07.Runtime
                     var file = new Envelope { version = this.version, payload = payload, sha256 = Hash(payload) };
                     var bytes = Utf8.GetBytes(JsonUtility.ToJson(file));
                     temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
+                    using (new StationTrace("flush-disk"))
                     using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
                     {
                         stream.Write(bytes, 0, bytes.Length);
@@ -116,7 +118,7 @@ namespace Sub07.Runtime
                         throw new IOException("临时文件校验失败。");
 
                     if (main == Slot.Missing) File.Move(temporary, path);
-                    else File.Replace(temporary, path, main == Slot.Ready ? BackupPath : null);
+                    else using (new StationTrace("replace-file")) File.Replace(temporary, path, main == Slot.Ready ? BackupPath : null);
                     temporary = null;
                 }
                 message = "调查进度已保存。";
@@ -139,6 +141,7 @@ namespace Sub07.Runtime
 
         Slot Read(string filename, out T save)
         {
+            using var elapsedTrace = new StationTrace("read-file");
             save = null;
             try
             {

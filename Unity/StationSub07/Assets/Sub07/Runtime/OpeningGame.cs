@@ -1,5 +1,6 @@
 using System;
 using System.Linq;
+using System.Collections;
 using Sub07.Domain;
 using UnityEngine;
 using UnityEngine.InputSystem;
@@ -37,6 +38,7 @@ namespace Sub07.Runtime
 
         public void Begin(StationCanvas canvas, OpeningSaveStore storage, OpeningSave resume)
         {
+            using var elapsedTrace = new StationTrace("start-session");
             ui = canvas;
             store = storage;
             manualTour = BootMenu.PerformanceRun;
@@ -76,11 +78,28 @@ namespace Sub07.Runtime
             sound = gameObject.AddComponent<StationAudio>();
             sound.Begin(player,world);
             _ = StationMotion.Library;
+            if (!story.Finished && !manualTour) StartCoroutine(WarmStation());
             nextSave = Time.unscaledTime + 8;
             Explore();
             if (manualTour)
                 OpeningPerformance.StartRoute(player, new[] { new Vector3(0,0,-2.2f), Vector3.zero,
                     new Vector3(6,0,0), new Vector3(16,0,0) });
+        }
+
+        // Keep bulky optional sets off the title-to-play path. The synchronous
+        // loads in the viewers remain valid if a player beats the prefetch.
+        IEnumerator WarmStation()
+        {
+            if (!Application.isEditor && Array.IndexOf(Environment.GetCommandLineArgs(), "-sub07-no-prefetch")>=0)
+                yield break;
+            yield return null;
+            yield return Resources.LoadAsync<GameObject>("Station/Exhibits");
+            if (story.OnSurface || story.Finished) yield break;
+            yield return Resources.LoadAsync<GameObject>("Station/Reel");
+            // Only a player who survived the blackout can approach the surface.
+            while (story.act < 4 && !story.Finished) yield return null;
+            if (!story.Finished && !story.OnSurface)
+                yield return Resources.LoadAsync<GameObject>("Station/Yard");
         }
 
         void ApplySettings()
@@ -127,6 +146,7 @@ namespace Sub07.Runtime
 
         void CommitAction(string notice = null)
         {
+            using var elapsedTrace = new StationTrace("commit");
             if (!string.IsNullOrEmpty(notice)) Notice(notice);
             Lamps();
             if (story.OnSurface != world.Outside)
@@ -163,6 +183,7 @@ namespace Sub07.Runtime
 
         void Hud()
         {
+            using var elapsedTrace = new StationTrace("hud");
             ui.Clear();
             StationShade.Add(ui.Surface);
             int font = ui.Large ? 25 : 21;
@@ -346,6 +367,20 @@ namespace Sub07.Runtime
             return false;
         }
 
+        void OnApplicationFocus(bool focused)
+        {
+            // A background desktop window must not cost a player their last
+            // breath or count down the ladder while they are switching apps.
+            if (!focused && !Application.isEditor && player && !player.RouteDriven && !manualTour)
+                PauseOnFocusLoss();
+        }
+
+        internal void PauseOnFocusLoss()
+        {
+            if (leaving || story==null || !sound || mode!=Mode.Explore) return;
+            Pause();
+        }
+
         public void Pause()
         {
             if (mode != Mode.Pause && mode != Mode.Options) beforePause = mode;
@@ -371,6 +406,7 @@ namespace Sub07.Runtime
 
         internal bool Save()
         {
+            using var elapsedTrace = new StationTrace("checkpoint");
             nextSave = Time.unscaledTime + 8;
             if (store == null) return true;
             var snapshot = new OpeningSave

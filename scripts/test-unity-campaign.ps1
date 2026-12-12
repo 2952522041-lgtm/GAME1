@@ -4,11 +4,14 @@ param(
     [string]$Route = 'all',
     [switch]$Stills,
     [switch]$Watch,
+    [switch]$Trace,
+    [switch]$NoPrefetch,
     [ValidateSet(720,1080)][int]$Height = 720,
     [ValidateRange(60,1800)][int]$Timeout = 180
 )
 
 $ErrorActionPreference = 'Stop'
+if ($Trace -and $Stills) { throw 'Run CPU trace and PNG capture separately.' }
 $exe = (Resolve-Path -LiteralPath $Player).Path
 . "$PSScriptRoot/desktop-routes.ps1"
 
@@ -48,6 +51,8 @@ foreach ($name in $names) {
         [IO.File]::WriteAllText("$folder/$key.txt", $steps, $encoding)
         $flags = '-force-d3d11 -screen-fullscreen 0 -screen-width {0} -screen-height {1} -logFile "{2}" -sub07-offscreen -sub07-campaign -sub07-smoke-slot {3}' -f $width,$Height,$log,$id
         if ($Stills) { $flags += ' -sub07-stills' }
+        if ($Trace) { $flags += ' -sub07-trace' }
+        if ($NoPrefetch) { $flags += ' -sub07-no-prefetch' }
         $timer = [Diagnostics.Stopwatch]::StartNew()
         $process = Start-Process -FilePath $exe -ArgumentList $flags -WindowStyle Hidden -PassThru
         try {
@@ -67,6 +72,15 @@ foreach ($name in $names) {
                 $fail | Write-Output
                 $lines -match '^SUB07_STEP' | Select-Object -Last 1
                 throw "Player exit $($process.ExitCode). See $log"
+            }
+            $perAction = @($lines -match '^SUB07_ACTION ')
+            if ($perAction.Count) {
+                $perAction | ForEach-Object {
+                    if ($_ -match 'step=(\d+) peak_ms=([0-9.]+) count=(\d+) over100=(\d+) action=(.+)$') {
+                        [PSCustomObject]@{ route=$name; part=$part; step=$Matches[1]; peak_ms=$Matches[2];
+                            frames=$Matches[3]; over100=$Matches[4]; action=$Matches[5] }
+                    }
+                } | Export-Csv "$folder/actions.csv" -Encoding UTF8 -Append -NoTypeInformation
             }
             $lastAudit = $audit[-1]
             if ($lastAudit -notmatch ' run=([0-9a-f]{32}) ') { throw "Missing run id in $log" }

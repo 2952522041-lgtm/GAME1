@@ -18,8 +18,26 @@ namespace Sub07.Verification
         RouteDisplay measuredDisplay;
         int drawCount;
 
+        // Also track the longest rendered frame per action on complete playthroughs.
+        // Keep diagnostic reads and PNG / film capture outside timed benchmarks.
+        bool traceFrames;
+        double previous, frameMax;
+        int frameCount, frameStalls;
+
         void Update()
         {
+            if (traceFrames)
+            {
+                double now = Time.realtimeSinceStartupAsDouble;
+                if (previous > 0 && number > 0)
+                {
+                    double ms = (now-previous)*1000;
+                    frameMax = Math.Max(frameMax,ms);
+                    frameCount++;
+                    if (ms > 100) frameStalls++;
+                }
+                previous=now;
+            }
             if (sampling == null || !sampling.Active) return;
             sampling.Measure();
             if (!sampling.Active) drawCount=measuredDisplay.Draws;

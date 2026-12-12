@@ -25,6 +25,7 @@ namespace Sub07.Runtime
 
         public void Begin(FirstPersonPlayer player, StationWorld location)
         {
+            using var elapsedTrace = new StationTrace("sound-setup");
             actor = player;
             world = location;
             var bank = new GameObject("七号站声场").transform;

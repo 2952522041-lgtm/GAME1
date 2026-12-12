@@ -39,8 +39,10 @@ namespace Sub07.Runtime
 
         void Mount(string id)
         {
+            using var elapsedTrace = new StationTrace("exhibit");
             glow=new MaterialPropertyBlock();
-            var items=Resources.Load<GameObject>("Station/Exhibits").GetComponent<StationSector>();
+            StationSector items;
+            using(new StationTrace("load-exhibits")) items=Resources.Load<GameObject>("Station/Exhibits").GetComponent<StationSector>();
             var item=Array.Find(items.pivots,p=>p.id==id);
             if (item==null) throw new InvalidOperationException("No inspection pose for " + id);
             stage=new GameObject("检视台 " + id);
@@ -121,6 +123,7 @@ namespace Sub07.Runtime
 
         void LateUpdate()
         {
+            using var elapsedTrace = new StationTrace("exhibit-render");
             if (!dirty) return;
             dirty=false;
             view.Render();

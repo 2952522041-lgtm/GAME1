@@ -44,6 +44,7 @@ namespace Sub07.Runtime
 
         public void Load()
         {
+            using var elapsedTrace = new StationTrace("world");
             if (Sector)
             {
                 if (s.OnSurface == Outside) return;
@@ -52,9 +53,10 @@ namespace Sub07.Runtime
             }
             Outside = s.OnSurface;
             string key = "Station/" + (Outside ? "Yard" : "Bunker");
-            var prefab = Resources.Load<GameObject>(key);
+            GameObject prefab;
+            using (new StationTrace(key)) prefab = Resources.Load<GameObject>(key);
             if (!prefab) throw new InvalidOperationException("Station import missing: " + key);
-            Sector = Instantiate(prefab, transform).GetComponent<StationSector>();
+            using (new StationTrace("instantiate-world")) Sector = Instantiate(prefab, transform).GetComponent<StationSector>();
             Sector.name = Outside ? "SUR-08  /  GATE-09" : "SUB-07  /  地下站";
             objects.Clear();
             rooms.Clear();

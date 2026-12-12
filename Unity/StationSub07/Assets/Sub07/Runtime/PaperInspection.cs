@@ -85,10 +85,13 @@ namespace Sub07.Runtime
             if (ReducedMotion) { yaw=turnTarget; ApplyRotation(); }
         }
 
-        void Update()
+        internal bool Turning => turning;
+        void Update() => AdvanceTurn(Time.unscaledDeltaTime);
+
+        internal void AdvanceTurn(float seconds)
         {
             if (!turning) return;
-            yaw = Mathf.MoveTowards(yaw, turnTarget, 640f * Time.unscaledDeltaTime);
+            yaw = Mathf.MoveTowards(yaw, turnTarget, 640f * seconds);
             if (yaw == turnTarget) turning = false;
             ApplyRotation();
         }

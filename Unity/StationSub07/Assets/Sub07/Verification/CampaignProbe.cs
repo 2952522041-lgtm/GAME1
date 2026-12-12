@@ -84,6 +84,7 @@ namespace Sub07.Verification
             folder = Path.Combine(Path.GetTempPath(), "Sub07-smoke-" + id.ToString("N"));
             store = new OpeningSaveStore(folder);
             pictures = args.Contains("-sub07-stills");
+            traceFrames = !pictures && !args.Contains("-sub07-measure") && !args.Contains("-sub07-film");
             keyboard = InputSystem.AddDevice<Keyboard>();
             var lines = File.ReadAllLines(Path.Combine(folder,"steps.txt"));
             yield return null;
@@ -96,6 +97,12 @@ namespace Sub07.Verification
                 Debug.Log("SUB07_STEP " + number + " " + step + " " + Status());
                 if (captureError!=null) throw captureError;
                 yield return Action(step);
+                if (traceFrames && frameMax>0)
+                {
+                    Debug.Log(FormattableString.Invariant($"SUB07_ACTION step={number} peak_ms={frameMax:F3} count={frameCount} over100={frameStalls} action={step}"));
+                    frameMax=0;
+                    frameCount=frameStalls=0;
+                }
             }
             Require(!filming,"Missing cut command.");
             Require(game && number > 1, "Empty campaign.");
@@ -413,6 +420,9 @@ namespace Sub07.Verification
                         "call" => S.activeDialogueId==option,
                         "answer" => S.InCall && Choices(S).Any(o=>o.id==option),
                         "proof" => Has(S,option),
+                        "complete" => StationData.Evidence.Keys.All(id=>Has(S,id)) &&
+                            StationData.Contradictions.Keys.All(id=>Solved(S,id)) &&
+                            StationData.Truths.All(pair=>Truth(S,pair.Key)==pair.Value.summary),
                         "back" => S.viewedBacks.Contains(option),
                         "uv" => S.scanned.Contains(option),
                         "clip" => S.cuedStatementId==option,

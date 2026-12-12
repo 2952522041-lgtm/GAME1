@@ -35,20 +35,55 @@ namespace Sub07.Tests
             Assert.That(text.Select(t => t.text), Does.Not.Contain(string.Join("\n", doc.backText)));
             Assert.AreEqual(0, backs);
             view.TurnOver();
-            yield return new WaitForSecondsRealtime(.6f);
+            yield return WaitForTurn(view);
             Assert.True(view.ShowingBack);
             Assert.That(text.Select(t => t.text), Does.Contain(string.Join("\n", doc.backText)));
             Assert.AreEqual(1, backs);
             var print = view.transform.Find("Paper/Ink");
             Assert.Greater(Vector3.Dot(print.forward, view.transform.forward), .99f);
             view.TurnOver();
-            yield return new WaitForSecondsRealtime(.6f);
+            yield return WaitForTurn(view);
             Assert.False(view.ShowingBack);
             Assert.Greater(Vector3.Dot(print.forward, view.transform.forward), .99f);
             Assert.That(text.Select(t => t.text), Does.Contain(string.Join("\n", doc.frontText)));
             view.TurnOver();
-            yield return new WaitForSecondsRealtime(.6f);
+            yield return WaitForTurn(view);
             Assert.AreEqual(1, backs);
+        }
+
+        static IEnumerator WaitForTurn(PaperInspection view)
+        {
+            // A slow first GPU upload can consume the whole wall-clock delay
+            // before the view's first Update. Wait for the actual rotation.
+            double deadline = Time.realtimeSinceStartupAsDouble + 3;
+            do { yield return null; }
+            while (view.Turning && Time.realtimeSinceStartupAsDouble < deadline);
+            Assert.False(view.Turning, "The inspection did not finish turning.");
+        }
+
+        [Test]
+        public void CrossingThePaperEdgeRevealsExactlyOnceEvenWithIrregularSteps()
+        {
+            int backs=0;
+            var view=PaperInspection.Create((RectTransform)canvas.transform,
+                Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf"),OpeningStory.Document(OpeningStory.Order),()=>backs++);
+            view.TurnOver();
+            view.AdvanceTurn(90f/640f);
+            Assert.False(view.ShowingBack);
+            Assert.AreEqual(0,backs);
+            view.AdvanceTurn(.001f);
+            Assert.True(view.ShowingBack);
+            Assert.AreEqual(1,backs);
+            view.AdvanceTurn(.14f);
+            Assert.False(view.Turning);
+            view.TurnOver();
+            view.AdvanceTurn(.7f);
+            Assert.False(view.ShowingBack);
+            view.ReducedMotion=true;
+            view.TurnOver();
+            Assert.True(view.ShowingBack);
+            Assert.False(view.Turning);
+            Assert.AreEqual(1,backs);
         }
 
         [Test]
