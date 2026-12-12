@@ -1,7 +1,7 @@
 param(
     [string]$Player,
     [Parameter(Mandatory)][string]$Output,
-    [ValidateSet('demo','soundcheck')][string]$Route='demo',
+    [ValidateSet('demo','soundcheck','blackout','rain')][string]$Route='demo',
     [string]$Ffmpeg="ffmpeg",
     [string]$Ffprobe="ffprobe"
 )
@@ -9,6 +9,15 @@ param(
 $ErrorActionPreference='Stop'
 if (!$Player) { $Player = "$PSScriptRoot/../Unity/StationSub07/Builds/Windows/StationSub07.exe" }
 . "$PSScriptRoot/desktop-routes.ps1"
+# These two capture scripts also use the common interaction fragments, without
+# adding new test runs or recording commands to the portable gameplay checks.
+$sequence = $Route
+if ($Route -in 'blackout','rain') {
+    $capture = Get-Content -LiteralPath "$PSScriptRoot/../tests/desktop/film-$Route.txt" -Encoding UTF8 |
+        ForEach-Object { $_.Trim() } | Where-Object { $_ -and !$_.StartsWith('#') }
+    $sequence = 'record-' + $Route
+    $routes[$sequence] = @($capture)
+}
 $exe=(Resolve-Path -LiteralPath $Player).Path
 $encoder=(Get-Command $Ffmpeg -CommandType Application).Source
 $reader=(Get-Command $Ffprobe -CommandType Application).Source
@@ -20,7 +29,7 @@ if (Test-Path -LiteralPath $log) { throw "Would replace $log" }
 $id=[Guid]::NewGuid().ToString('N')
 $slot=Join-Path ([IO.Path]::GetTempPath()) "Sub07-smoke-$id"
 [void][IO.Directory]::CreateDirectory($slot)
-$steps=(Expand-StationRoute $Route) -join [char]10
+$steps=(Expand-StationRoute $sequence) -join [char]10
 [IO.File]::WriteAllText("$slot/steps.txt",$steps,[Text.UTF8Encoding]::new($false))
 $flags='-force-d3d11 -screen-fullscreen 0 -screen-width 1280 -screen-height 720 -logFile "{0}" -sub07-offscreen -sub07-campaign -sub07-film -sub07-smoke-slot {1}' -f $log,$id
 $process=Start-Process -FilePath $exe -WindowStyle Hidden -PassThru -ArgumentList $flags

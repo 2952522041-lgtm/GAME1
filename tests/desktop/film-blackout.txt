@@ -1,0 +1,95 @@
+# Get to the archive through the same interactions as the poster route.
+@intro
+@hall
+@bunks
+@panel
+@sump
+@alibi
+@shelf
+click 用铁钥匙开柜
+@evidence
+look TAPE-WANG
+# Let the game clock advance throughout the search, including time in cover.
+film
+hold 1.8
+use TAPE-WANG
+hold 2.3
+click 带速    原速
+hold 1.55
+click 播放磁带
+expect proof CLUE-WANG-TAPE
+hold 5.2
+click 听广播
+expect call ACT3_CHEN_UNMASKED
+listen
+say hide
+expect dark
+expect off
+walk 7.3 3.61 low
+use hide_arc_cabinet low
+expect hidden
+hold 2
+pan 179 0 2.6
+hold 4
+pan 142 1 1.85
+hold 4.8
+pan 207 -3 2.5
+hold 3.8
+pan 178 0 1.7
+hold 4.9
+absent dark
+expect act 4
+expect hidden
+key C
+absent hidden
+hold .75
+lamp on
+hold .7
+walk 7.8 0
+walk 6.64 .36
+look loft_hatch_release
+hold 1.1
+use loft_hatch_release
+hold .95
+look loft_hatch_up
+hold 1.05
+use loft_hatch_up
+expect loft
+hold 1.1
+pan 84 2 1.65
+hold 1.2
+look DOC-ZHAO-NOTES
+hold .8
+use DOC-ZHAO-NOTES
+hold 2.45
+flip
+hold 1.65
+key U
+hold 2.45
+expect uv DOC-ZHAO-NOTES
+click 收起物证
+hold .65
+walk 8.5 1.23
+look DOC-GU-DISPATCH
+hold .9
+use DOC-GU-DISPATCH
+hold 2.1
+flip
+hold 1.6
+key U
+hold 2.3
+expect uv DOC-GU-DISPATCH
+click 收起物证
+hold .8
+use ITEM-GATE-KEY
+expect proof ITEM-BLUE-TICKET
+hold 1.7
+walk 6.95 .72
+look loft_hatch_down
+hold .95
+use loft_hatch_down
+absent loft
+hold 1.25
+pan 90 0 1.6
+hold 1.8
+cut
