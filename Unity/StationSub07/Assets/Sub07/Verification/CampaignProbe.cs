@@ -270,6 +270,35 @@ namespace Sub07.Verification
                 InvestigationTarget.InSight(eye)?.Id + " target=" + game.World.Find(id)?.Reach.bounds);
         }
 
+        // The event system can still click on an invisible UI if a render pass
+        // is lost. Look for the real REC bar and a lit scene in the boot pose.
+        // Only read back textures already captured for the stills suite.
+        static void CheckOpeningImage(Texture2D frame)
+        {
+            float scale=Mathf.Min(frame.width/1280f,frame.height/720f);
+            int mx=Mathf.RoundToInt(21*scale), my=frame.height-Mathf.RoundToInt(42*scale);
+            int marked=0;
+            for(int y=-4;y<=4;y++)
+            for(int x=-1;x<=1;x++)
+            {
+                Color32 c=frame.GetPixel(mx+x,my+y);
+                if(c.r>138 && c.g<147 && c.b<123 && c.r>c.g*1.5f) marked++;
+            }
+            Require(marked>=14,"Captured room lacks the HUD recording light.");
+            int bright=0,dark=255;
+            for(int j=3;j<=13;j++)
+            for(int i=2;i<=22;i++)
+            {
+                if (i==12 && j==8) continue;
+                Color32 c=frame.GetPixel(frame.width*i/24,frame.height*j/16);
+                int value=(c.r+2*c.g+c.b)/4;
+                bright=Math.Max(bright,value);
+                dark=Math.Min(dark,value);
+            }
+            Require(bright-dark>48,"Captured room lost the scene behind the HUD.");
+            Debug.Log($"SUB07_COMPOSITE rec={marked}/27 scene={dark}-{bright} size={frame.width}x{frame.height}");
+        }
+
         IEnumerator Capture(string label)
         {
             if (!pictures) yield break;
@@ -285,6 +314,7 @@ namespace Sub07.Verification
                 frame.ReadPixels(new Rect(0,0,target.width,target.height),0,0);
                 frame.Apply();
                 File.WriteAllBytes(Path.Combine(folder,label+".png"),frame.EncodeToPNG());
+                if (label=="room") CheckOpeningImage(frame);
             }
             finally { RenderTexture.active=old; Destroy(frame); }
         }

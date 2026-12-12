@@ -652,6 +652,13 @@ expect text 沈岚
 click 返回卷宗
 click 返回调查
 
+[switchSize]
+key Escape
+click 设置
+prefix 大号字幕
+click 返回
+click 返回调查
+
 [test-poster]
 @intro
 @notebook
@@ -827,12 +834,16 @@ code 0919
 flip
 click 收起物证
 expect proof DOC-GU-STUB
+@switchSize
 use ITEM-PLAYER-PHONE
 expect call ACT5_GU_CALL
 click 接听来电
 say old_shift mei
 expect answer say_mei
-say say_mei find_gate hang_up
+say say_mei find_gate terms
+expect answer refuse_with_records
+shot records
+say refuse_with_records
 cue ACT4_CHEN_LOFT_BAGS
 withdraw ACT4_CHEN_LOFT_BAGS
 key P
@@ -847,6 +858,7 @@ expect complete
 audit
 click 返回调查
 @board
+@switchSize
 walk 32.65 .96
 walk 30.62 -2.3
 walk 30.62 -9.33
