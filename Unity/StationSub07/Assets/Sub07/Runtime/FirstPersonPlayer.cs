@@ -4,6 +4,7 @@ using UnityEngine.InputSystem;
 using UnityEngine.SceneManagement;
 
 [assembly: InternalsVisibleTo("Sub07.PlayModeTests")]
+[assembly: InternalsVisibleTo("Sub07.Verification")]
 
 namespace Sub07.Runtime
 {
@@ -40,6 +41,9 @@ namespace Sub07.Runtime
                 return existing;
 
             var root = new GameObject("许明", typeof(CharacterController), typeof(FirstPersonPlayer));
+            // Downward sight lines can hit the controller's rounded shoulder first.
+            // Keep its physical contacts, but exclude the player from world queries.
+            root.layer = LayerMask.NameToLayer("Ignore Raycast");
             SceneManager.MoveGameObjectToScene(root, eye.gameObject.scene);
             var player = root.GetComponent<FirstPersonPlayer>();
             player.Eye = eye;

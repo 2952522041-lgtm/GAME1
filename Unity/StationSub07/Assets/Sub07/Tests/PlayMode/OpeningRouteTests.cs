@@ -53,10 +53,13 @@ namespace Sub07.Tests
             yield return SceneManager.LoadSceneAsync("Boot");
             yield return StartShift("开始夜班清场");
             Aim(new Vector3(-.74f, 0, 1.52f), new Vector3(-.74f, .85f, 2.84f));
+            Assert.AreEqual(OpeningStory.Order, InvestigationTarget.InSight(player.Eye)?.Id,
+                "Looking down from standing height must not hit our own capsule.");
             var blocker = new GameObject("Temporary wall in the sightline", typeof(BoxCollider));
             blocker.transform.position = player.Eye.transform.position + player.Eye.transform.forward * .7f;
             blocker.transform.localScale = new Vector3(.8f, .8f, .12f);
             Physics.SyncTransforms();
+            Assert.IsNull(InvestigationTarget.InSight(player.Eye), "A wall must occlude the order.");
             yield return Tap(Key.E);
             Assert.IsNull(Object.FindFirstObjectByType<PaperInspection>(), "A wall must block the order.");
             Object.DestroyImmediate(blocker);

@@ -34,6 +34,7 @@ namespace Sub07.Verification
         private IEnumerator Start()
         {
             Application.runInBackground = true;
+            InputSystem.settings.backgroundBehavior = InputSettings.BackgroundBehavior.IgnoreFocus;
             var pending = new Stack<IEnumerator>();
             pending.Push(CheckPlayer());
             while (pending.Count > 0)
@@ -78,11 +79,11 @@ namespace Sub07.Verification
             string choice = Argument("-sub07-smoke-choice");
             if (stage != null)
             {
-                Require(stage == "save" || stage == "resume", "Unknown smoke stage.");
+                Require(stage == "save" || stage == "resume" || stage == "desk", "Unknown smoke stage.");
                 Require(Guid.TryParse(Argument("-sub07-smoke-slot"), out _), "Save verification needs an isolated slot.");
                 Require(choice == "cooperate" || choice == "demand" || choice == "silence", "Unknown opening reply.");
             }
-            Click(stage == "resume" ? "继续上次调查" : "开始夜班清场");
+            Click(stage == "resume" || stage == "desk" ? "继续上次调查" : "开始夜班清场");
             double deadline = Time.realtimeSinceStartupAsDouble + 20;
             while (SceneManager.GetActiveScene().name != "CR-01" && Time.realtimeSinceStartupAsDouble < deadline)
                 yield return null;
@@ -99,9 +100,11 @@ namespace Sub07.Verification
 
             var game = FindFirstObjectByType<OpeningGame>();
             Require(game != null, "CR-01 did not create the opening investigation.");
+            var player = FindFirstObjectByType<FirstPersonPlayer>();
+            player.RouteDriven = true;
+            if (stage != null) keyboard = InputSystem.AddDevice<Keyboard>();
             if (stage == "save")
             {
-                keyboard = InputSystem.AddDevice<Keyboard>();
                 yield return InvestigateAndSave(game, choice);
                 // The exit in the pause menu persists the run before the process shuts down.
                 Click("立即存档");
@@ -112,7 +115,6 @@ namespace Sub07.Verification
             if (stage == "resume")
             {
                 VerifyBranch(game, choice);
-                var player = FindFirstObjectByType<FirstPersonPlayer>();
                 var feet = new Vector2(player.Feet.x, player.Feet.z);
                 Require(Vector2.Distance(feet, new Vector2(3.50f, 2.63f)) < .12f, "Restored feet differ at the radio.");
                 Require(Mathf.Abs(Mathf.DeltaAngle(player.Yaw, 90)) < 2f && player.FlashlightOn,
@@ -128,9 +130,31 @@ namespace Sub07.Verification
                         yield return null;
                     Require(voice != null && voice.isPlaying && voice.clip != null && voice.clip.length > 1,
                         "Expected the locally synthesized broadcast to be playing.");
-                    Debug.Log($"SUB07_SMOKE_VOICE rate={voice.clip.frequency} samples={voice.clip.samples}");
+                    float[] buffer = new float[1024];
+                    float peak = 0;
+                    while (peak < .001f && voice.isPlaying && Time.realtimeSinceStartupAsDouble < deadline)
+                    {
+                        yield return null;
+                        voice.GetOutputData(buffer, 0);
+                        foreach (float sample in buffer) peak = Mathf.Max(peak, Mathf.Abs(sample));
+                    }
+                    Require(peak >= .001f, "The broadcast started but its audio output was silent.");
+                    Debug.Log($"SUB07_SMOKE_VOICE rate={voice.clip.frequency} samples={voice.clip.samples} peak={peak:F4}");
                 }
                 Debug.Log($"SUB07_RESUME_PASS choice={choice} trust={game.State.chenTrust} active={game.State.activeDialogueId} cue={game.State.cuedStatementId}");
+                yield return WalkCorridor(game, player, choice);
+                yield return Tap(Key.Escape);
+                Click("立即存档");
+                yield return null;
+                yield return ExitPlayer();
+                yield break;
+            }
+            else if (stage == "desk")
+            {
+                VerifyDesk(game, player, choice);
+                Debug.Log($"SUB07_DESK_PASS choice={choice} act={game.State.act} trust={game.State.chenTrust} cue={game.State.cuedStatementId} feet={player.Feet:F2}");
+                if (Environment.GetCommandLineArgs().Contains("-sub07-soak"))
+                    yield return RepeatInspection(game, player, choice);
             }
             else
             {
@@ -178,7 +202,9 @@ namespace Sub07.Verification
         private IEnumerator InvestigateAndSave(OpeningGame game, string choice)
         {
             var player = FindFirstObjectByType<FirstPersonPlayer>();
-            Aim(player, new Vector3(-.74f, 0, 1.52f), new Vector3(-.74f, .85f, 2.84f));
+            WalkTo(player, -.74f, 1.52f);
+            Aim(player, player.Feet, new Vector3(-.74f, .85f, 2.84f));
+            Require(InvestigationTarget.InSight(player.Eye)?.Id == OpeningStory.Order, "The order is obstructed.");
             yield return Tap(Key.E);
             Click("翻到另一面");
             double deadline = Time.realtimeSinceStartupAsDouble + 5;
@@ -199,11 +225,99 @@ namespace Sub07.Verification
             yield return null;
             Click("返回调查");
             yield return null;
-            Aim(player, new Vector3(3.50f, 0, 2.63f), new Vector3(4.73f, 1.55f, 2.63f));
+            WalkTo(player, 3.50f, 2.63f);
+            Aim(player, player.Feet, new Vector3(4.73f, 1.55f, 2.63f));
             yield return Tap(Key.E);
             VerifyBranch(game, choice);
             game.Pause();
             yield return null;
+        }
+
+        private IEnumerator WalkCorridor(OpeningGame game, FirstPersonPlayer player, string choice)
+        {
+            // Resume the previous call without changing trust a second time.
+            Click("等他先说。");
+            yield return null;
+            Click("松开通话键。");
+            yield return null;
+            WalkTo(player, 3.6f, 0);
+            WalkTo(player, 5.65f, 0);
+            // Crossing the threshold creates these controls in the next Update. Allow
+            // that frame's canvas pass to finish before testing the pointer hit.
+            yield return null;
+            yield return null;
+            Click("踩住纸条，收好。");
+            yield return null;
+            WalkTo(player, 15.62f, .65f);
+            Aim(player, player.Feet, new Vector3(15.62f, .025f, 1.94f));
+            Require(InvestigationTarget.InSight(player.Eye)?.Id == OpeningStory.SlotNote, "The note is obstructed.");
+            yield return Tap(Key.E);
+            Click("翻到另一面");
+            double deadline = Time.realtimeSinceStartupAsDouble + 5;
+            while (!game.State.viewedBacks.Contains(OpeningStory.SlotNote) && Time.realtimeSinceStartupAsDouble < deadline)
+                yield return null;
+            Click("收起物证");
+            yield return null;
+            WalkTo(player, 12, 0);
+            WalkTo(player, 4.1f, 0);
+            WalkTo(player, -.74f, 1.52f);
+            Aim(player, player.Feet, new Vector3(-.74f, .85f, 2.84f));
+            yield return null;
+            VerifyDesk(game, player, choice);
+            Debug.Log($"SUB07_CORRIDOR_PASS choice={choice} room={OpeningSaveStore.RoomAt(player.Feet)} act={game.State.act}");
+        }
+
+        private IEnumerator RepeatInspection(OpeningGame game, FirstPersonPlayer player, string choice)
+        {
+            int[] baseline = null;
+            for (int pass = 0; pass <= 20; pass++)
+            {
+                yield return Tap(Key.Tab);
+                Click(OpeningStory.Document(OpeningStory.Order).title);
+                yield return null;
+                Click("收起物证");
+                yield return null;
+                Click("返回调查");
+                yield return null;
+                WalkTo(player, 1, 0);
+                WalkTo(player, 5.65f, 0);
+                yield return null;
+                WalkTo(player, 4.1f, 0);
+                WalkTo(player, -.74f, 1.52f);
+                Aim(player, player.Feet, new Vector3(-.74f, .85f, 2.84f));
+                yield return null;
+                VerifyDesk(game, player, choice);
+                if (pass % 5 != 0) continue;
+                var counts = new[] { Camera.allCamerasCount, FindObjectsByType<AudioListener>(FindObjectsSortMode.None).Length,
+                    FindObjectsByType<AudioSource>(FindObjectsSortMode.None).Length, Resources.FindObjectsOfTypeAll<Texture>().Length };
+                Debug.Log($"SUB07_SOAK pass={pass} cameras={counts[0]} listeners={counts[1]} sources={counts[2]} textures={counts[3]} managedBytes={GC.GetTotalMemory(true)}");
+                if (pass == 0) baseline = counts;
+                else Require(counts.Take(3).SequenceEqual(baseline.Take(3)) && counts[3] <= baseline[3] + 1,
+                    "Unexpected camera, listener, audio source or texture growth.");
+            }
+        }
+
+        private static void WalkTo(FirstPersonPlayer player, float x, float z)
+        {
+            Vector3 target = new Vector3(x, player.Feet.y, z);
+            Aim(player, player.Feet, target + Vector3.up * 1.65f);
+            for (int frame = 0; frame < 640 && Vector3.ProjectOnPlane(target - player.Feet, Vector3.up).magnitude > .042f; frame++)
+                player.Step(Vector2.up, Vector2.zero, false, false, false, 1f / 60f);
+            Require(Vector3.ProjectOnPlane(target - player.Feet, Vector3.up).magnitude < .05f,
+                $"Could not walk from {player.Feet} to {target}.");
+        }
+
+        private static void VerifyDesk(OpeningGame game, FirstPersonPlayer player, string choice)
+        {
+            var state = game.State;
+            Require(player.IsExploring && player.FlashlightOn && OpeningSaveStore.RoomAt(player.Feet) == "CR-01" &&
+                InvestigationTarget.InSight(player.Eye)?.Id == OpeningStory.Order, "The returned desk pose or light was lost.");
+            Require(state.act == 2 && state.chenTrust == (choice == "cooperate" ? 5 : choice == "demand" ? -8 : 0) &&
+                state.shenTrust == 0 && state.cuedStatementId == OpeningStory.Intro &&
+                state.seenDialogues.Contains("ACT1_SHEN_SLOT") && string.IsNullOrEmpty(state.activeDialogueId),
+                "Incorrect branch after visiting the corridor.");
+            Require(state.documents.SequenceEqual(new[] { OpeningStory.Order, OpeningStory.SlotNote }) &&
+                state.viewedBacks.SequenceEqual(state.documents), "Missing documents or backs at the desk.");
         }
 
         private static void VerifyBranch(OpeningGame game, string choice)
@@ -225,7 +339,7 @@ namespace Sub07.Verification
         private static void Aim(FirstPersonPlayer player, Vector3 feet, Vector3 target)
         {
             var angles = Quaternion.LookRotation(target - feet - Vector3.up * 1.65f).eulerAngles;
-            player.RestorePose(feet, angles.y, Mathf.DeltaAngle(0f, angles.x), false, true);
+            player.RestorePose(feet, angles.y, Mathf.DeltaAngle(0f, angles.x), false, player.FlashlightOn);
             Physics.SyncTransforms();
         }
 
@@ -271,7 +385,8 @@ namespace Sub07.Verification
             var hits = new List<RaycastResult>();
             events.RaycastAll(pointer, hits);
             Require(hits.Count > 0 && ExecuteEvents.GetEventHandler<IPointerClickHandler>(hits[0].gameObject) == button.gameObject,
-                $"Button '{caption}' is obscured or outside the canvas.");
+                $"Button '{caption}' is obscured or outside the canvas at {pointer.position}, rect={rect.rect}, " +
+                $"hits={string.Join(", ", hits.Select(h => h.gameObject.name))}.");
             ExecuteEvents.Execute(button.gameObject, pointer, ExecuteEvents.pointerClickHandler);
         }
 
