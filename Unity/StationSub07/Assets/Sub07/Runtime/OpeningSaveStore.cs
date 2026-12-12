@@ -1,7 +1,5 @@
 using System;
-using System.IO;
-using System.Security.Cryptography;
-using System.Text;
+using System.Linq;
 using Sub07.Domain;
 using UnityEngine;
 
@@ -12,178 +10,107 @@ namespace Sub07.Runtime
     {
         public OpeningState story;
         public Vector3 feet;
-        public float yaw;
-        public float pitch;
-        public bool crouched;
-        public bool flashlightOn;
+        public float yaw, pitch;
+        public bool crouched, flashlightOn, ultraviolet;
         public string roomId;
+        public Vector3 hideExit;
+        public float exitYaw, exitPitch;
+        public bool showExitCard;
+    }
+
+    [Serializable]
+    public sealed class StationSettings
+    {
+        public float sensitivity = 1, volume = .65f, brightness = 1;
+        public bool mute, reducedMotion, largeCaptions, shadows;
+        public bool speech = true;
+
+        public bool Valid() => sensitivity >= .25f && sensitivity <= 3 && volume >= 0 && volume <= 1 &&
+            brightness >= .8f && brightness <= 1.35f;
     }
 
     public sealed class OpeningSaveStore
     {
+        // Retain the original slot name. The envelope, not the filename, identifies the schema.
         public const string FileName = "opening-v1.json";
-        const int Version = 1;
-        const string FutureMessage = "这是较新版本的进度，请使用对应版本继续。";
-        const string OversizedMessage = "进度文件过大，已保留原文件。";
-        static readonly UTF8Encoding Utf8 = new UTF8Encoding(false, true);
-        readonly string directory;
-        readonly string path;
-        string BackupPath => path + ".bak";
-
-        [Serializable]
-        sealed class Envelope
-        {
-            public int version;
-            public string payload;
-            public string sha256;
-        }
-
-        enum Slot { Missing, Ready, Corrupt, Future, Oversized }
+        readonly VerifiedFile<OpeningSave> progress;
+        readonly VerifiedFile<CaseArchive> archive;
+        readonly VerifiedFile<StationSettings> settings;
 
         public OpeningSaveStore(string directory)
         {
-            this.directory = directory;
-            path = Path.Combine(directory, FileName);
+            progress = new VerifiedFile<OpeningSave>(directory, FileName, 2, Valid, ReadOpening);
+            archive = new VerifiedFile<CaseArchive>(directory, "archive.json", 1, a => a != null && a.Valid(), protectCorrupt: true);
+            settings = new VerifiedFile<StationSettings>(directory, "settings.json", 1, a => a != null && a.Valid(), protectCorrupt: true);
         }
 
-        public static string RoomAt(Vector3 feet) => feet.x < 5f ? "CR-01" : "COR-02";
+        public bool TryLoad(out OpeningSave save, out string message) => progress.TryLoad(out save, out message);
+        public bool TrySave(OpeningSave save, out string message) => progress.TrySave(save, out message);
 
-        public bool TryLoad(out OpeningSave save, out string message)
+        public CaseArchive ReadArchive(out string message) =>
+            archive.TryLoad(out var result, out message) ? result : new CaseArchive();
+
+        public bool Record(OpeningState s, out string message)
         {
-            save = null;
-            message = "";
-            try
-            {
-                var main = Read(path, out save);
-                if (main == Slot.Ready) return true;
-                if (main == Slot.Future)
-                {
-                    message = FutureMessage;
-                    return false;
-                }
-                var backup = Read(BackupPath, out save);
-                if (backup == Slot.Ready)
-                {
-                    message = "已从上次有效备份恢复进度。";
-                    return true;
-                }
-                if (backup == Slot.Future) message = FutureMessage;
-                else if (main == Slot.Oversized || backup == Slot.Oversized) message = OversizedMessage;
-                else if (main == Slot.Corrupt || backup == Slot.Corrupt)
-                    message = "进度和备份中均无可读取的调查记录。";
-                return false;
-            }
-            catch (Exception error) when (IsFileError(error))
-            {
-                message = "读取调查进度失败：" + error.Message;
-                return false;
-            }
+            var cases = ReadArchive(out message);
+            if (!cases.Record(s)) return string.IsNullOrEmpty(message);
+            return archive.TrySave(cases, out message);
         }
 
-        public bool TrySave(OpeningSave save, out string message)
-        {
-            if (!Valid(save))
-            {
-                message = "调查状态或玩家位置无效，无法保存。";
-                return false;
-            }
-            string temporary = null;
-            try
-            {
-                Directory.CreateDirectory(directory);
-                using (new FileStream(path + ".lock", FileMode.OpenOrCreate, FileAccess.Write, FileShare.None))
-                {
-                    var main = Read(path, out _);
-                    var backup = Read(BackupPath, out _);
-                    if (main == Slot.Future || backup == Slot.Future)
-                    {
-                        message = FutureMessage;
-                        return false;
-                    }
-                    if (main == Slot.Oversized || backup == Slot.Oversized)
-                    {
-                        message = OversizedMessage;
-                        return false;
-                    }
-                    var payload = JsonUtility.ToJson(save);
-                    var file = new Envelope { version = Version, payload = payload, sha256 = Hash(payload) };
-                    var bytes = Utf8.GetBytes(JsonUtility.ToJson(file));
-                    temporary = path + "." + Guid.NewGuid().ToString("N") + ".tmp";
-                    using (var stream = new FileStream(temporary, FileMode.CreateNew, FileAccess.Write, FileShare.None))
-                    {
-                        stream.Write(bytes, 0, bytes.Length);
-                        stream.Flush(true);
-                    }
-                    if (Read(temporary, out _) != Slot.Ready)
-                        throw new IOException("临时文件校验失败。");
+        public StationSettings ReadSettings() =>
+            settings.TryLoad(out var result, out _) ? result : new StationSettings();
 
-                    if (main == Slot.Missing) File.Move(temporary, path);
-                    else File.Replace(temporary, path, main == Slot.Ready ? BackupPath : null);
-                    temporary = null;
-                }
-                message = "调查进度已保存。";
-                return true;
-            }
-            catch (Exception error) when (IsFileError(error))
+        public bool WriteSettings(StationSettings data, out string message) => settings.TrySave(data, out message);
+
+        static OpeningSave ReadOpening(string payload)
+        {
+            // Version 1 contained only the first two rooms. Copy only its original fields,
+            // so the new timers, battery and lamp settings start with constructor defaults.
+            var save = JsonUtility.FromJson<OpeningSave>(payload);
+            var old = save?.story;
+            if (old == null || old.act < 1 || old.act > 2 || old.documents == null || old.seenDialogues == null ||
+                old.documents.Any(id => id != OpeningStory.Order && id != OpeningStory.SlotNote) ||
+                old.seenDialogues.Any(id => id != "ACT2_ORDER_BACK" && OpeningStory.Dialogue(id)?.act != 1) ||
+                (save.roomId != "CR-01" && save.roomId != "COR-02")) return null;
+            save.story = new OpeningState
             {
-                message = "保存调查进度失败：" + error.Message;
-                return false;
-            }
-            finally
-            {
-                if (temporary != null)
-                {
-                    try { File.Delete(temporary); }
-                    catch (Exception error) when (IsFileError(error)) { }
-                }
-            }
+                act = old.act, chenTrust = old.chenTrust, shenTrust = old.shenTrust, slotNoteSlid = old.slotNoteSlid,
+                activeDialogueId = old.activeDialogueId, cuedStatementId = old.cuedStatementId,
+                documents = old.documents, viewedBacks = old.viewedBacks, seenDialogues = old.seenDialogues
+            };
+            return save;
         }
 
-        static Slot Read(string filename, out OpeningSave save)
+        public static string RoomAt(Vector3 feet)
         {
-            save = null;
-            try
+            float x = feet.x, z = feet.z;
+            if (!Finite(x) || !Finite(feet.y) || !Finite(z) || feet.y < -.1f) return null;
+            if (feet.y >= 4.5f)
+                return feet.y <= 6 && x >= 5.1f && x <= 11.6f && z >= -1.6f && z <= 3.8f ? "LOFT-08" : null;
+            if (x >= 19)
             {
-                // A reader must allow an atomic replacement by a concurrent writer.
-                using (var file = new FileStream(filename, FileMode.Open, FileAccess.Read, FileShare.Read | FileShare.Delete))
-                using (var reader = new StreamReader(file, Utf8, true))
-                {
-                    if (file.Length > 2 * 1024 * 1024)
-                        return Slot.Oversized;
-                    var envelope = JsonUtility.FromJson<Envelope>(reader.ReadToEnd());
-                    if (envelope == null) return Slot.Corrupt;
-                    if (envelope.version > Version) return Slot.Future;
-                    if (envelope.version != Version || string.IsNullOrEmpty(envelope.payload) ||
-                        !string.Equals(envelope.sha256, Hash(envelope.payload), StringComparison.Ordinal))
-                        return Slot.Corrupt;
-                    var data = JsonUtility.FromJson<OpeningSave>(envelope.payload);
-                    if (!Valid(data)) return Slot.Corrupt;
-                    save = data;
-                    return Slot.Ready;
-                }
+                if (x >= 35 && x <= 41 && z >= -2.5f && z <= 4.5f) return "GATE-09";
+                return x <= 35 && Mathf.Abs(z) <= 10 ? "SUR-08" : null;
             }
-            catch (FileNotFoundException) { return Slot.Missing; }
-            catch (DirectoryNotFoundException) { return Slot.Missing; }
-            catch (ArgumentException) { return Slot.Corrupt; }
+            if (feet.y > 2.2f || x < -5) return null;
+            if (x < 5) return z >= -4 && z <= 4 ? "CR-01" : z >= 4 && z <= 11 ? "ISO-06" : null;
+            if (Mathf.Abs(z) <= 2.2f) return "COR-02";
+            if (z < -2.2f && z >= -9.2f) return x < 12 ? "PWR-03" : "DOR-04";
+            if (z > 2.2f && z <= 11 && x <= 15.5f) return x <= 12 && z <= 9 ? "ARC-05" : "DUCT-07";
+            return null;
         }
 
         static bool Valid(OpeningSave save)
         {
-            if (save == null || !OpeningStory.IsValid(save.story)) return false;
-            Vector3 feet = save.feet;
-            return Finite(feet.x) && Finite(feet.y) && Finite(feet.z) &&
-                Finite(save.yaw) && Finite(save.pitch) && Mathf.Abs(save.pitch) <= 90 &&
-                feet.x >= -5 && feet.x <= 19 && feet.y >= -.1f && feet.y <= 2.2f &&
-                Mathf.Abs(feet.z) <= (feet.x < 5 ? 4 : 2.2f) && save.roomId == RoomAt(feet);
+            var s = save?.story;
+            if (!OpeningStory.IsValid(s) || !Guid.TryParse(s.runId, out _) || !Finite(save.yaw) ||
+                !Finite(save.pitch) || Mathf.Abs(save.pitch) > 90 || (save.flashlightOn && save.ultraviolet)) return false;
+            string room = RoomAt(save.feet);
+            if (room == null || room != save.roomId || (room == "LOFT-08") != s.loft.inside ||
+                (room == "SUR-08" || room == "GATE-09") != s.OnSurface || (save.showExitCard && !s.OnSurface)) return false;
+            return !s.Hidden || (RoomAt(save.hideExit) == room && Finite(save.exitYaw) && Finite(save.exitPitch));
         }
 
         static bool Finite(float value) => !float.IsNaN(value) && !float.IsInfinity(value);
-        static bool IsFileError(Exception error) => error is IOException || error is UnauthorizedAccessException;
-
-        static string Hash(string payload)
-        {
-            using (var hash = SHA256.Create())
-                return Convert.ToBase64String(hash.ComputeHash(Utf8.GetBytes(payload)));
-        }
     }
 }
