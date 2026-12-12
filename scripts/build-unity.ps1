@@ -2,6 +2,7 @@ param(
     [string]$Editor = "D:/Tuanjie/Editors/1.11.3/Editor/Tuanjie.exe",
     [ValidateSet("Verify", "EditMode", "PlayMode", "Build", "Zip")][string]$Step = "Verify",
     [string]$Filter,
+    [switch]$CheckPackage,
     [string]$Label = [DateTime]::UtcNow.ToString("yyyyMMdd-HHmmss-fff")
 )
 
@@ -9,6 +10,19 @@ $ErrorActionPreference = "Stop"
 $project = (Resolve-Path -LiteralPath "$PSScriptRoot/../Unity/StationSub07").Path
 if ($Label -notmatch '^[a-zA-Z0-9_-]+$') { throw "Invalid build label." }
 [IO.Directory]::CreateDirectory("$project/Logs") | Out-Null
+
+# Use Git when available, while keeping a project-only offline build possible.
+$revision = 'source-export'
+if (Get-Command git.exe -ErrorAction SilentlyContinue) {
+    $repository = (Resolve-Path -LiteralPath "$PSScriptRoot/..").Path
+    if (Test-Path -LiteralPath "$repository/.git") {
+        $revision = git.exe -C $repository rev-parse HEAD
+        if ($LASTEXITCODE -ne 0) { throw "Cannot identify project revision" }
+        $changes = git.exe -C $repository status --porcelain
+        if ($LASTEXITCODE -ne 0) { throw "Cannot check project status" }
+        if ($changes) { $revision += '-modified' }
+    }
+}
 
 function Invoke-StationEditor {
     param([string]$Action)
@@ -24,7 +38,12 @@ function Invoke-StationEditor {
         if ($Filter) { $options += ' -testFilter "{0}"' -f $Filter }
     }
     Write-Output "Starting $Action ($log)"
-    $p = Start-Process -FilePath $Editor -WindowStyle Hidden -ArgumentList $options -PassThru
+    $previous = $env:SUB07_BUILD_REVISION
+    try {
+        $env:SUB07_BUILD_REVISION = $revision
+        $p = Start-Process -FilePath $Editor -WindowStyle Hidden -ArgumentList $options -PassThru
+    }
+    finally { $env:SUB07_BUILD_REVISION = $previous }
     try {
         $p.WaitForExit()
         if ($Action -ne "Build" -and (Test-Path -LiteralPath $xml)) {
@@ -46,16 +65,47 @@ function Invoke-StationEditor {
     finally { $p.Dispose() }
 }
 
+function Export-StationNotices {
+    param([string]$BuildPath)
+    $notice = [Text.StringBuilder]::new()
+    [void]$notice.AppendLine('StationSub07 | Package license texts and third-party notices')
+    [void]$notice.AppendLine('Includes development dependencies for reference.')
+    $locked = Get-Content -LiteralPath "$project/Packages/packages-lock.json" -Encoding UTF8 -Raw | ConvertFrom-Json
+    foreach ($entry in $locked.dependencies.PSObject.Properties) {
+        $key = $entry.Name + '@' + $entry.Value.version
+        foreach ($name in 'LICENSE.md','Third Party Notices.md') {
+            $file = Join-Path $project "Library/PackageCache/$key/$name"
+            if (!(Test-Path -LiteralPath $file -PathType Leaf)) { continue }
+            [void]$notice.AppendLine()
+            [void]$notice.AppendLine("---- $key / $name ----")
+            [void]$notice.AppendLine([IO.File]::ReadAllText($file))
+        }
+    }
+    if ($notice.Length -lt 200) { throw 'No package notices found. Run this after a local build.' }
+    [IO.File]::WriteAllText("$BuildPath/NOTICES.txt",$notice.ToString(),[Text.UTF8Encoding]::new($false))
+}
+
 function Export-StationZip {
     $build = Join-Path $project "Builds/Windows"
     $zip = Join-Path $project "Builds/StationSub07-$Label-win64.zip"
     if (Test-Path -LiteralPath $zip) { throw "Already exists: $zip" }
-    $parts = Get-ChildItem -LiteralPath $build | Where-Object { $_.Name -notmatch 'DoNotShip|_BackUpThisFolder|\.pdb$|\.log$' }
-    foreach ($name in 'StationSub07.exe', 'StationSub07_Data', 'TuanjiePlayer.dll', 'MonoBleedingEdge') {
-        if ($name -notin $parts.Name) { throw "Incomplete Windows folder: missing $name" }
+    foreach ($name in 'StationSub07.exe', 'StationSub07_Data/globalgamemanagers', 'TuanjiePlayer.dll',
+        'StationSub07_Data/Plugins/x86_64/Sub07OpeningVoice.dll', 'MonoBleedingEdge/EmbedRuntime/mono-2.0-bdwgc.dll', 'BUILD.txt') {
+        if (!(Test-Path -LiteralPath "$build/$name" -PathType Leaf)) { throw "Incomplete Windows folder: missing $name" }
     }
+    $docs = (Resolve-Path -LiteralPath "$PSScriptRoot/../docs/windows").Path
+    foreach ($file in 'README.txt','ASSETS.md') {
+        Copy-Item -LiteralPath "$docs/$file" -Destination "$build/$file"
+    }
+    Export-StationNotices $build
+    $parts = Get-ChildItem -LiteralPath $build | Where-Object { $_.Name -notmatch 'DoNotShip|_BackUpThisFolder|\.pdb$|\.log$' }
     Compress-Archive -LiteralPath $parts.FullName -DestinationPath $zip -CompressionLevel Optimal
-    Get-FileHash -LiteralPath $zip -Algorithm SHA256 | Format-List
+    $digest = (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash.ToLowerInvariant()
+    [IO.File]::WriteAllText("$zip.sha256", "$digest  $([IO.Path]::GetFileName($zip))`n", [Text.Encoding]::ASCII)
+    Write-Output "SHA256 $digest  $zip"
+    if ($CheckPackage) {
+        & "$PSScriptRoot/verify-unity-package.ps1" -Archive $zip -CompareWith $build
+    }
 }
 
 if ($Step -eq "Verify") {

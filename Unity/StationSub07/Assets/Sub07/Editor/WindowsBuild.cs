@@ -30,7 +30,10 @@ namespace Sub07.Editor
             });
             if (report.summary.result != BuildResult.Succeeded)
                 throw new InvalidOperationException($"Windows build {report.summary.result} ({report.summary.totalErrors} errors).");
-            Debug.Log($"SUB07_BUILD_OK {output} warnings={report.summary.totalWarnings}");
+            var fingerprint = File.ReadAllText("Logs/station-content.txt") +
+                $"build={report.summary.guid} target={report.summary.platform} development=false\n";
+            File.WriteAllText("Builds/Windows/BUILD.txt",fingerprint,new System.Text.UTF8Encoding(false));
+            Debug.Log($"SUB07_BUILD_OK {output} guid={report.summary.guid} warnings={report.summary.totalWarnings}");
         }
     }
 }
