@@ -1,4 +1,0 @@
-# Keep compressed Unity resources byte-identical across Windows checkouts.
-*.sub07world binary
-*.bytes binary
-*.dll binary

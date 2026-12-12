@@ -6,3 +6,7 @@
 # Packed station resources are byte-for-byte inputs to the importer.
 *.sub07world binary
 *.bytes binary
+*.dll binary
+# Tuanjie rewrites this specific file with LF at first import, even when no
+# property changes. Match that on checkout on Windows as well.
+ProjectSettings/ShaderGraphSettings.asset text eol=lf
