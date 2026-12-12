@@ -1,16 +1,23 @@
 # 七号封存站：夜班清场 / SUB-07: NIGHT CLEARANCE
 
-夜班清场工要在天亮前清点资产、关停机组、交回钥匙。刚进总控室，身后的气密闸就落了锁，广播里传来一声咳嗽。这是一款浏览器第一人称心理刑侦恐怖游戏。5 幕调查贯穿 10 个相连的 3D 空间，你找到的物证、相信的人和临场选择会把调查带向 7 种结局。
+夜班清场工要在天亮前清点资产、关停机组、交回钥匙。刚进总控室，身后的气密闸就落了锁，广播里传来一声咳嗽。这是一款第一人称心理刑侦恐怖游戏。5 幕调查贯穿 10 个相连的 3D 空间，你找到的物证、相信的人和临场选择会把调查带向 7 种结局。
 
-建议使用桌面浏览器并佩戴耳机，以便听清脚步来自哪一侧。[在线试玩（GitHub Pages）](https://2952522041-lgtm.github.io/GAME1/)
+**[Windows 操作说明](docs/windows/README.txt)　·　[浏览器在线试玩](https://2952522041-lgtm.github.io/GAME1/)　·　[移植与换机交接](PLAN.md)**
 
-## 换机开发 · Unity 迁移
+![Windows 854c01f 独立程序中的值班总控室](docs/windows/stills/854c01f/room.png)
 
-桌面工程的 M0 基线在 `unity/bootstrap`，第一人称调查的在制版本在 `unity/m1-handoff`。用团结引擎 1.11.3 打开 `Unity/StationSub07`，从 Boot 场景运行，或在菜单 **Sub07 → Build Windows x64** 生成独立程序。[工程版本](Unity/StationSub07/ProjectSettings/ProjectVersion.txt) · [移植与验收记录](PLAN.md)
+## Windows x64 离线版
 
-- 克隆本仓库的 `main`，执行 `npm ci`、`npm run unity:check`。执行 `npm run dev` 后打开根地址进入 3D 主游戏。
-- [已导出的迁移数据（含剧透）](migration/sub07.reference.json) 包含对白、证词、物证、监视器和房间坐标等内容。它可以直接阅读，无须运行 Node。更新来源后用 `npm run unity:export` 重新生成。
-- Windows x64 包输出在 `Unity/StationSub07/Builds/Windows/`。转移时复制整个目录，启动 `StationSub07.exe`。按 `WASD` 移动、鼠标环视、`E` 检视派工单、`Tab` 核对摘录、`F` 开关手电、`Esc` 存档和返回标题。广播从本机 Windows 中文语音包朗读，字幕同步显示。五幕完整调查仍可在 Web 版游玩。
+这份 Windows 候选版包含五幕完整调查。建议戴耳机，先在「调查操作」里熟悉按键。走到桌边，准星对准派工单后按 `E`，拖动纸页翻面，再听广播。用 `F` 开白光、`U` 开紫外灯。迷路时按 `Tab` 进入「分级提示」。按 `Esc` 暂停、存档或返回标题。
+
+- **拿到压缩包后**，完整解压到空目录，双击 `StationSub07.exe`。保留数据目录和运行库。玩家无需安装编辑器或 Node。语音使用本机 Windows 中文语音包，字幕始终可用。
+- **换机前**，退出游戏，备份 `%USERPROFILE%\AppData\LocalLow\Sub07\StationSub07`。本轮调查、历次案卷和设置分别保存。Windows 和浏览器使用各自的存档。
+- **验收另一台电脑**，可使用单独的 `-checks.zip` 工具包，详见[换机检查说明](docs/windows/CHECKS.txt)。其中的脚本与记录含剧透。
+- **从仓库构建**，检出 `unity/m1-handoff`，用团结引擎 1.11.3 打开 `Unity/StationSub07`。从 `Boot` 场景开始，菜单 **Sub07 → Build Windows x64** 输出到 `Unity/StationSub07/Builds/Windows`。Git 保存源工程，压缩包由[构建脚本](scripts/build-unity.ps1)生成。[完整构建步骤](PLAN.md#13-打开测试与打包) · [独立程序实测](docs/performance/854c01f.md)
+
+## 浏览器版
+
+用桌面浏览器打开[在线试玩](https://2952522041-lgtm.github.io/GAME1/)，选「开始夜班清场」。下方的菜单名称、浏览器存档和构建命令对应 Web 参照版。
 
 ## 可选的剧情选段
 

@@ -1,0 +1,8 @@
+cooperate-resume SUB07_SMOKE_VOICE rate=16000 samples=151088 peak=0.0072
+demand-resume SUB07_SMOKE_VOICE rate=16000 samples=151088 peak=0.0072
+silence-resume SUB07_SMOKE_VOICE rate=16000 samples=151088 peak=0.0072
+SUB07_SOAK pass=0 cameras=1 listeners=1 sources=8 textures=394 managedBytes=8769536
+SUB07_SOAK pass=5 cameras=1 listeners=1 sources=8 textures=394 managedBytes=9244672
+SUB07_SOAK pass=10 cameras=1 listeners=1 sources=8 textures=394 managedBytes=9240576
+SUB07_SOAK pass=15 cameras=1 listeners=1 sources=8 textures=394 managedBytes=8929280
+SUB07_SOAK pass=20 cameras=1 listeners=1 sources=8 textures=394 managedBytes=9326592

@@ -1,0 +1,9 @@
+StationSub07 | Windows verification
+utc=20261212-122507-815
+revision=854c01fc9527adc3bb016d1a420f8d1255264802 editor=2022.3.62t20
+build=b9f72a51db1345e3ab12109a82d56479 target=StandaloneWindows64 development=false
+zip_sha256=01e3601c1d5b445c3dc4e955b7000135a23fd865a52caa5e15e9f70875072423
+startup_processes=3 smoke_processes=9 campaign_processes=19
+route=all watch=True stills=True require_voice=True
+SUB07_AUDIT runs=27 timeline=9 cards=true_dawn_escape,act5_full_reckoning,bad_killed_underground,bad_freed_killer,secret_seal_both,act5_dawn_witness,act5_hushed_disappearance
+PASS

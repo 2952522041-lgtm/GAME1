@@ -1,22 +1,15 @@
 # 《七号封存站：夜班清场》Unity 迁移与换机开发计划
 
-**开发交接　2026-12-12　｜　`unity/m1-handoff`　｜　M0 `242930a`　｜　M1 `c47bbb8`**
+**开发交接　2026-12-12　｜　`unity/m1-handoff`　｜　Windows x64 候选版 `854c01f`**
 
 ### 本次停点
 
-- **M0 已通过。** 正式工程可从干净克隆导入并构建 Windows x64 Player。在本机 RTX 5070 Laptop / D3D11 上，独立程序完成标题、进入总控室、返回标题和退出，中文标题、URP 材质及地板碰撞检查通过。M0 PlayMode 1/1 通过。Web 参照的 941 项测试、类型检查、快照校验和三种构建均通过。
-- **M1 本机验收通过。** `eabcd60` 修复向下交互射线命中玩家胶囊的问题。保留墙体遮挡，恢复探索后的 F 键按下沿复测通过。EditMode 9/9，PlayMode 19/19。三个开场回应分别执行三次独立启动，全部通过。续玩保留信任度、翻面、对白游标和外放摘录。广播有非零音频输出。
-- **M1 独立包。** `Unity/StationSub07/Builds/StationSub07-M1-c47bbb8-win64.zip`。完整解压运行 `StationSub07.exe`。本机另存 `Unity/StationSub07/Recordings/M1-render.mp4` 和[三档性能报告](docs/performance/c47bbb8.md)。三个档位累计采样 128,328 帧，无超过 100 ms 的帧。实测为本机独显 D3D11 离屏渲染，第二台机器和集显仍待验。
-- **接手顺序。** 工程入口 `Unity/StationSub07`，使用团结 1.11.3。后续交接以第 4 和第 6 节的记录为准，Web 参照版保留原样。
+- **从新档可通关五幕。** 10 个第一人称空间、32 项证据、13 段可核对摘录、7 张结局卡和 9 段时间轴已接入桌面版。开场、四路监控、供电、井下潜行、北阁、手轮、两种报警和跨周目归档都可在独立程序中操作。
+- **先试玩。** 本机可双击 `Unity/StationSub07/Builds/Windows/StationSub07.exe`。游戏包是 `Unity/StationSub07/Builds/StationSub07-M6-854c01f-win64.zip`。完整解压到新目录，双击 `StationSub07.exe`。参见[不剧透的操作说明](docs/windows/README.txt)。第一人称有声片段在 `Unity/StationSub07/Recordings/StationSub07-M6-854c01f.mp4`。另有同名加 `-blackout` 和 `-rain` 的后续演示，含剧透。游戏 ZIP、换机工具包、逐帧测量包、录像和测试存档留在本机，Git 保存可重建的工程和复测记录。
+- **继续开发。** 按第 1 节检出交接分支，用团结引擎 1.11.3 打开 `Unity/StationSub07`。[本机测量记录](docs/performance/854c01f.md)附构建指纹、测试结果和复测命令。[手动复走表](docs/windows/ROUTES.md)含剧透。
+- **待签收。** 本次在同一台 Windows 电脑上测试两块显卡。另一台没有编辑器的电脑仍需验包、实玩及检查显示器上的输入手感。保留[原 Web 五幕参照](https://github.com/2952522041-lgtm/GAME1/tree/030d0d7bf25438e2adc95b8f7c1b07dcf1c9fcac)。第二台机器签收前，`main` 和 Pages 继续沿用原版。
 
-> 保留 3D 第一人称调查、自由移动、潜行、取证和多结局。优先解决转动视角卡顿、场景切换停顿和输入延迟。第一份交付物是能在另一台机器独立运行的总控室与主廊。文末含剧情答案。
-
-| 已经可以取用 | 仍需在目标机完成 |
-| --- | --- |
-| [Web 参照版的固定提交](https://github.com/2952522041-lgtm/GAME1/tree/030d0d7bf25438e2adc95b8f7c1b07dcf1c9fcac)、全部 TypeScript 源码、12 张 PBR 贴图、24 个测试文件 | 保留完整五幕参照版，扩展桌面版的后续房间和剧情 |
-| [可打开的桌面工程](Unity/StationSub07)、[迁移快照](migration/sub07.reference.json)、[开场数据生成器](scripts/export-unity-opening.mjs) | 更换机器时复测独立包、中文字体、系统语音和性能 |
-
-**先读第 1、2 节即可开工。** [迁移地图](#3-代码与内容迁移) · [里程碑](#4-分阶段交付) · [性能验收](#5-性能验收) · [换机续接](#6-每次换机与交接) · [剧情验收（含剧透）](#7-剧情回归与结局)
+**先读第 1、6 节。** [迁移地图](#3-代码与内容迁移) · [里程碑](#4-分阶段交付) · [性能验收](#5-性能验收) · [换机续接](#6-每次换机与交接) · [剧情验收（含剧透）](#7-剧情回归与结局)
 
 ## 1. 新机器起步
 
@@ -25,14 +18,14 @@
 安装 Git。要运行 Web 参照版、执行测试或重新导出数据，再安装 Node.js 22.12+ 的 22.x 或 24.x。以下命令适用于 PowerShell 和 Bash，逐行执行。
 
 ```bash
-git clone https://github.com/2952522041-lgtm/GAME1.git
+git clone --single-branch --branch unity/m1-handoff https://github.com/2952522041-lgtm/GAME1.git
 cd GAME1
 git branch --show-current
 git log -2 --oneline
 git status --short
 ```
 
-首次克隆默认在 `main`。检查根目录有本文件、`src/`、`tests/` 和 `migration/sub07.reference.json`。已经有工作副本时，先看 `git status`，将本机修改提交到自己的分支，再用 `git fetch origin`、`git switch main` 和 `git pull --ff-only` 同步主分支。若历史已分叉，先比较提交。保留两端工作，避免直接强制重置。
+确认当前在 `unity/m1-handoff`，并能找到 `Unity/StationSub07/ProjectSettings/ProjectVersion.txt` 和 `migration/sub07.reference.json`。已有工作副本时先检查 `git status` 并保留本地工作，再执行 `git fetch origin`、`git switch unity/m1-handoff`、`git pull --ff-only`。分支若已分叉，先比较两端提交。
 
 **只想开始 Unity 的同学可直接跳到 1.2。** 建议第一次先走一次 Web 流程，给后面核对手感和剧情留依据。
 
@@ -56,28 +49,25 @@ npm run dev
 
 ### 1.2 锁定工具链
 
-本分支实际使用团结引擎 **1.11.3（2022.3.62t20 / cb1d03ff0a43）**、URP **14.2.0-t1**、Input System **1.14.4-t1**、Windows x64、Mono 和 D3D11。本机已用全新克隆从零导入并打包 M0。换机请先检出 `unity/bootstrap`，用团结 Cowork 的「打开本地项目」选择 `Unity/StationSub07`。旧计划中关于 Unity 6.3 LTS 的条目保留作工具链决策背景。
+工程使用团结引擎 **1.11.3（2022.3.62t20 / cb1d03ff0a43）**、URP **14.2.0-t1**、Input System **1.14.4-t1**、Windows x64、Mono 和 D3D11。核对[编辑器版本](Unity/StationSub07/ProjectSettings/ProjectVersion.txt)和[包锁](Unity/StationSub07/Packages/packages-lock.json)。构建机安装相同版本编辑器和 Windows 构建模块，完成本机授权。玩家仅需解压独立包，保留整个目录，系统需有中文字体。离线语音调用 Windows 中文语音包，缺少时可读字幕继续。
 
-- **首选** Unity 6.3 LTS、Universal 3D 模板（URP）、C#、键鼠、桌面离线单机。用 [Unity Hub](https://unity.com/download) 安装目标操作系统对应的编辑器及构建模块。第一次安装选目标机可用的稳定补丁，具体版本以首次提交的 `ProjectSettings/ProjectVersion.txt` 为准。[Unity LTS 支持周期](https://unity.com/releases/unity-6/support)
-- **地区可用性**　[Unity 中国的版本说明](https://developer.unity.cn/projects/67ee5a4bedbc2a001e9ec5e3) 涉及中国大陆、香港、澳门。若目标地区无法取得上述编辑器，先在空工程验证[团结引擎](https://unity.cn/tuanjie/help-center)或可获得的 Unity LTS 的 URP、输入、导航、中文字体及桌面打包，再记录选定发行版。各机器用同一个编辑器与包版本。不同发行版的工程兼容性需要实测。
-- **首发环境假设**　有 Windows 开发机时先交付 Windows x64。只有 Linux 机器时先跑通 Linux x86_64 Player，Windows 包另用相应构建模块和目标机验证。目标机型号、操作系统和最终发行平台尚未指定，在 M0 实填。[Unity 系统要求](https://docs.unity3d.com/cn/current/Manual/system-requirements.html)
-- 首轮只加 Input System、Unity Test Framework、TextMesh Pro 所需的 UI 包。后续按需使用 AI Navigation、Timeline。用 Package Manager 选当前编辑器兼容版本，保留锁文件。首版无付费插件、联网后端或云存档依赖。
+### 1.3 打开、测试与打包
 
-### 1.3 创建或打开工程
+在团结 Cowork 选择「打开本地项目」，目录指向 `Unity/StationSub07`。从 `Assets/Sub07/Scenes/Boot.scene` 运行。菜单 **Sub07 → Verify station content** 检查快照、网格、材质、着色器和锚点。**Sub07 → Build Windows x64** 生成独立程序。运行批处理前关闭正在占用该工程的编辑器。
 
-1. 先查 `Unity/StationSub07/ProjectSettings/ProjectVersion.txt`。若存在，直接用 Hub 的 Add/Open 指向 **`Unity/StationSub07`**，并安装文件中记录的版本，不要再创建同名子目录。
-2. 若该文件不存在且目标目录为空，从已更新的 `main` 执行 `git switch -c unity/bootstrap`，在仓库根目录新建 `Unity` 文件夹。在 Hub 选择 **New project → Universal 3D**，Location 选仓库内的 `Unity`，项目名填 `StationSub07`。若目标目录已有未提交文件，先确认来源并保留。
-3. 项目设置启用可见 `.meta` 文件和文本序列化（Force Text）。建立 `Boot`、`CR-01` 两个场景，加入当前构建配置的场景列表，`Boot` 放首位。放一个有碰撞的平面、相机和写有「七号封存站」的中文文本。确认中文无方框，关闭重开后引用完整。
-4. 主机打包一次。确认可从空存档进入场景并退出。记录编辑器完整版本、渲染 API、操作系统、显卡、驱动、内存、分辨率和初始帧时间，再提交工程。提交前看一遍文件清单。
+在仓库根目录执行下面的 PowerShell 命令。若安装位置不同，修改 `$editor`。脚本默认用 UTC 时间戳生成新标签，也可以传入没有使用过的 `-Label`。
 
-```bash
-git add Unity/StationSub07/Assets Unity/StationSub07/Packages Unity/StationSub07/ProjectSettings
-git diff --cached --stat
-git commit -m "chore(unity): bootstrap URP project and smoke scene"
-git push -u origin unity/bootstrap
+```powershell
+$editor = 'D:/Tuanjie/Editors/1.11.3/Editor/Tuanjie.exe'
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/build-unity.ps1 -Editor $editor -Step Verify -CheckPackage
+$exe = (Resolve-Path 'Unity/StationSub07/Builds/Windows/StationSub07.exe').Path
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/test-unity-player.ps1 -Player $exe -RequireVoice
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/test-unity-campaign.ps1 -Player $exe -Stills -Watch -Timeout 360
 ```
 
-提交资源及所有对应的 `.meta`、`Packages/manifest.json`、`Packages/packages-lock.json`、`ProjectSettings/`。根目录 [忽略规则](.gitignore) 已覆盖此工程的 Library、Temp、Logs、Obj、UserSettings、Builds 等目录。将 Player 输出放在 `Unity/StationSub07/Builds/`。公开仓库中不得加入许可证、账号令牌、签名密钥、个人存档或无再分发权的商店素材。
+- `Verify` 串行执行 EditMode、PlayMode、Windows 发布构建、压缩与 SHA-256 计算。`-CheckPackage` 另解压到同名新目录，核对每个文件。只跑某一步可指定 `EditMode`、`PlayMode`、`Build`、`Development` 或 `Zip`。没有中文语音包时去掉 `-RequireVoice`，把语音听感留作待验。
+- `Builds/Windows`、`Builds/Development`、压缩包与校验文件在工程下。测试 XML、构建日志和独立程序路线记录在 `Logs`。完整套件走 15 局，包含 4 次中途重启。游戏存档和测试存档彼此隔离。
+- 静态表、场景及镜头已入库，构建独立程序无需 Node。保留原资源和对应 `.meta`、`Packages`、`ProjectSettings`。请勿提交本地授权、账号令牌、个人存档或无再分发权的素材。
 
 ## 2. 第一份可玩版本
 
@@ -85,7 +75,7 @@ git push -u origin unity/bootstrap
 
 | 工作项 | 实现要点 | 通过条件 |
 | --- | --- | --- |
-| M0 工程基线 | 按 1.3 建工程，分离编辑器脚本和运行时代码 | 另一份干净克隆可以直接导入、打开、打包。无缺失脚本或粉色材质 |
+| M0 工程基线 | 按 1.3 打开工程，分离编辑器脚本和运行时代码 | 另一份干净克隆可以直接导入、打开、打包。无缺失脚本或粉色材质 |
 | M1.1 灰盒 | 用 1 Unity 单位对应 1 米。只搭 CR-01、COR-02 和门窗、地面、工作台、第一处桌下藏点 | 直行、斜行、贴墙、门框和下蹲均不穿模。能原路返回 |
 | M1.2 玩家 | CharacterController 管胶囊，子相机管俯仰，角色根节点管水平朝向。移动读取连续输入，交互只消费一次按键 | 视角锁定与释放稳定，鼠标灵敏度在不同帧率下相近，暂停后没有残留移动 |
 | M1.3 交互 | 视线射线先判墙体遮挡。实现纸张两面、广播、一个白光手电、卷宗和暂停面板 | 隔墙不能拿取，没翻面时不泄露背文。检视时鼠标操作物证，关闭后回到原朝向 |
@@ -103,48 +93,49 @@ git push -u origin unity/bootstrap
 | 藏身屏息 | 满气 7.5 秒，耗尽喘息 0.6 秒，松开后方可再次屏息，换藏点不补满 |
 | 出口手轮 | 按住 E 持续 3.5 秒，松手按每秒 0.35 的进度回退 |
 
-**最初阶段暂缓**　先用灰盒和原有文本验收。完整角色模型、过场精修、体积雾、大量动态阴影及地表雨夜排在后续里程碑。交付始终保留玩家可控制的第一人称空间。
+**基线记录。** M0 `242930a` 完成空工程导入和首个独立包。M1 `eabcd60` 修复向下交互射线误中玩家胶囊的问题，保留墙体遮挡。`c47bbb8` 完成 EditMode 9/9、PlayMode 19/19、三种广播回应各三次独立启动和[三档硬件测量](docs/performance/c47bbb8.md)，128,328 帧中没有超过 100 ms 的帧。旧包 `Builds/StationSub07-M1-c47bbb8-win64.zip` 和开场录屏 `Recordings/M1-render.mp4` 仅用于历史对照。
 
 ## 3. 代码与内容迁移
 
 ### 3.1 工程边界
 
-建议按下面的依赖拆分。每次修改一个玩法，先写纯 C# 测试，再连接场景。卸载场景后仍要保留调查进度。
+运行时由两个场景引导。标题和调查复用同一套地下场景资源，进入地表时按需切换。十个调查空间的稳定 ID 与脚底位置共同决定所在房间。
 
 ```text
 Unity/StationSub07/
-  Assets/Sub07/
-    Domain/            纯 C#，RunState、CaseArchive、规则与命令
-    Content/           导入后的只读数据、文本、声音、材质、模型
-    Runtime/           输入、存档、角色、场景加载、AI、声音、镜头
-    Presentation/      抬头提示、卷宗、检视、电话、字幕、暂停
-    Scenes/            Boot、地下房间、北阁、院落、值班亭
-    Prefabs/           玩家、交互物、藏点、灯具、角色
-    Editor/            导入器、缺失引用和重复 ID 检查
-    Tests/             EditMode、PlayMode
+  Assets/
+    Plugins/x86_64/    本地 Windows 语音桥，源文件在 native/opening-voice/
+    Sub07/
+      Domain/          无引擎引用的状态、剧情、证据、巡逻和归档
+      Content/         URP 配置、材质、着色器及 Resources/Station 资源
+      Runtime/         角色、输入、物证、界面、监视台、音画、存档和演出
+      Scenes/          Boot.scene、CR-01.scene
+      Editor/          .sub07world 导入、StationReport 校验、Windows 构建
+      Verification/    独立程序的输入回放、录像、统计与存档核对
+      Tests/           EditMode、PlayMode
   Packages/
   ProjectSettings/
 ```
 
-- `Domain` 使用独立 asmdef，禁用引擎引用。输入为当前状态、命令、时间增量，输出为新状态及一次性事件。以报警为例，依次处理 `ChooseDialogue → StatementHeard → CueStatement → CallPolice → ReportFiled`。命令无效时不改变状态，也不重播声音或重复归档。
-- `Boot` 只创建一份会话和存档服务。视图从状态读取选项、证据与进度，发送命令。场景组件通过稳定 ID 找到数据，不依赖层级名称或临时物体编号。卸载房间时解除事件订阅。
-- 交互、卷宗、通话、监控、暂停和演出由一个输入模式管理。切换时释放正在持续的摇柄、屏息和移动输入。明确每个模式能否推进巡逻、倒计时、声音和存档，以现有实测与回归用例为准。
-- 地下与地表各自只有一个活动对话来源。出井时关掉地下通话，保留已听摘录。回井不能重启落闸前的对话。任何演出跳过只发已越过的音效事件，写档和结局登记幂等。
+- `OpeningState` 表示本轮，`CaseArchive` 保存跨局结案记录。名称中的 Opening 沿用 M1，当前已覆盖五幕。规则集中在 `OpeningStory` 的各个分部文件。修改规则先测状态和边界，再测场景输入。
+- `BootMenu` 负责标题、开始和续玩。`OpeningGame` 持有本轮状态，切换探索、卷宗、检视、通话、监控、梯子、暂停和结案等模式。通话与菜单可切断持续输入，避免松开手轮或取消屏息后仍在推进。
+- `StationWorld` 从资源中实例化地下或地表区域，保留交互和机关的独立锚点。坐标转换集中在导出器，存档使用 Unity 坐标。地表与地下通话共享已听记录，各自检查可用条件。
+- `StationWrites` 给后台写入队列提交独立快照，手动存档、归档和离开场景前等待已有写入。当前进度、历史案卷和设置分别保留最近一次有效备份。
 
 ### 3.2 参照代码查找表
 
-| Web 源文件（以仓库根为起点） | Unity 目标及保留行为 |
+| Web 文件或目录 | Windows 对应实现（相对 `Assets/Sub07`） |
 | --- | --- |
-| `src/main.ts`、`src/game/GameApp.ts`、`src/types.ts` | Boot、GameSession、SceneLoader，分离时钟、输入、推进、视图与存档。入口由一个状态机协调 |
-| `src/player/fpsController.ts`、`src/graphics/fpsController.ts`、`src/graphics/flashlightViewmodel.ts` | 玩家 Prefab、视野与碰撞、白光与 UV、手部表现、交互射线和体力 |
-| `src/graphics/worldBuilder.ts`、`loftWorldBuilder.ts`、`act5WorldBuilder.ts` | 分区场景与预制件。先搭地面、门、碰撞、交互锚点和遮挡，再复刻材质与细节 |
-| `src/data/storyData.ts`、`expansionData.ts`、`testimonies.ts` | 文本和静态配置导入器。延续原始 ID，编剧改台词不会改变存档键 |
-| `src/systems/storyEngine.ts`、`conversation.ts`、`trustEffects.ts` | 供电、幕次、对话前置条件、信任阈值与动态档案。键鼠选项与 UI 共享一次判定 |
-| `src/systems/caseFile.ts`、`recorder.ts`、`dossierArchive.ts` | 物证、推断、待查问题、记录仪和跨周目归档。未拿到的物证不会被候选项泄露 |
-| `src/systems/horrorDirector.ts`、`loftEngine.ts`、`act5Engine.ts` | 地下搜查、北阁时限、司机巡逻与两路报警。NavMesh 只负责移动，感知和剧情仍由规则判断 |
-| `src/systems/cctv.ts`、`src/graphics/cctvScreen.ts`、`inspectViewer.ts` | RenderTexture 监控、物证专用相机与灯层，区分实时画面、录像、镜像、UV 正反面 |
-| `src/audio/`、`src/graphics/bodycamPost.ts`、两个 `*Choreography.ts` | AudioMixer、空间音源、URP Volume、结局镜头和时间点。保留减晃、亮度、静音和字幕选项 |
-| `src/systems/saveSystem.ts`、`src/ui/` | 存档版本校验、标题续玩、暂停、提示、取证、归档、焦点循环和输入屏蔽 |
+| `src/main.ts`、`src/game/GameApp.ts`、`src/types.ts` | `Runtime/BootMenu.cs`、`OpeningGame.cs`、`Domain/OpeningState.cs`。进入游戏、更新时钟、暂停、焦点和输入模式 |
+| `src/player/`、`src/graphics/flashlightViewmodel.ts` | `FirstPersonPlayer.cs`、`StationGrip.cs`、`InvestigationTarget.cs`。胶囊、手部、白光、紫外灯和遮挡 |
+| `src/graphics/*WorldBuilder.ts`、`worldBuilder.ts` | `Editor/StationWorldImporter.cs`、`StationSector.cs`、`StationWorld.cs`、`StationLighting.cs`。地下与地表几何、碰撞、机关及灯光 |
+| `src/data/` | `Domain/OpeningContent.Generated.cs`。保留原 ID，区分缺省选项与有效数值 0，保留有前导零的柜锁密码 |
+| `storyEngine.ts`、`conversation.ts`、`trustEffects.ts` | `OpeningStory.cs`、`Investigation.cs`。供电、幕次、对话条件、信任及北阁动态选项 |
+| `caseFile.ts`、`recorder.ts`、`dossierArchive.ts` | `Recorder.cs`、`CaseArchive.cs`、`StationDossier.cs`。互证、待查问题、电话移交和归档 |
+| `horrorDirector.ts`、`loftEngine.ts`、`act5Engine.ts` | `NightWatch.cs`、`StationExit.cs`、`Surface.cs`。地下搜查、北阁时限、两路报警。规则按固定步长沿站内路径推进 |
+| `cctv.ts`、`cctvScreen.ts`、`inspectViewer.ts` | `StationMonitor.cs`、`StationDisplays.cs`、`PaperInspection.cs`、`StationExhibit.cs`。实时与录像分开，UV 只对当前面生效 |
+| `src/audio/`、`bodycamPost.ts`、两个 `*Choreography.ts` | `StationAudio.cs`、`OpeningVoice.cs`、`StationMotion.cs`、`StationStage.cs`、`StationEnding.cs`。环境音、对白、梯子及结局镜头 |
+| `saveSystem.ts`、`src/ui/` | `Validation.cs`、`VerifiedFile.cs`、`OpeningSaveStore.cs`、`StationCanvas.cs`、`StationMenus.cs`。格式检查、续玩、设置和界面焦点 |
 
 ### 3.3 数据快照怎么用
 
@@ -153,53 +144,51 @@ Unity/StationSub07/
 ```bash
 npm run unity:export
 npm run unity:check
-git diff -- migration/sub07.reference.json
+git diff -- migration/sub07.reference.json Unity/StationSub07/Assets/Sub07/Domain/OpeningContent.Generated.cs
 ```
 
-| 分组 | 当前数量 | 导入时注意 |
+| 分组 | 当前数量 | 核对要点 |
 | --- | --- | --- |
 | rooms / waypoints / cameras / zones | 10 / 25 / 4 / 4 | 地下为眼位恢复点，扩展房间为边界，航点包含脚位与交互点。原始坐标未转换 |
 | documents / tapes / evidence / contradictions | 15 / 3 / 32 / 6 | 证据卡包含录音解码、翻面、UV 细节与两张通话状态卡，不能按文书数相加 |
 | dialogues / statements / meiWitnesses | 105 / 13 / 4 | 摘录 ID 等于对白节点 ID。选项 ID 只在所属节点内唯一，姓名条件由本轮听过的节点决定 |
-| endings / gallery / timeline / truths | 7 / 7 / 9 / 3 | 结局正文和归档摘要分开。时间轴和核心真相只导出静态文字，开放条件须移植 |
+| endings / gallery / timeline / truths | 7 / 7 / 9 / 3 | 结局正文和归档摘要分开。时间轴和核心真相只导出静态文字，开放条件在 C# 规则中实现 |
 | characters / hints | 6 / 9 | 人物初始名与角色内部标识分开，避免广播身份提前揭晓。每条提示分三级 |
 
-1. 用 Editor 工具从工程外读取 JSON，先校验版本、重复 ID、无效跳转、缺少证物、未知选项字段与房间引用。全部通过后再批量生成资源。相同 ID 重导时就地更新，保留 GUID。
-2. 用列表 DTO 接收数据，在内存建索引。保留可选字段的“缺省”语义，例如未设置 `maxChenTrust` 代表不限制上界，不能因为 C# 默认数值为 0 而过滤选项。密码按字符串读，保留前导零。
-3. JSON 不包含谓词、动态台词计算、碰撞体、全部场景布局、巡逻路径或存档逻辑。重点逐条实现 `CORE_TRUTHS.openQuestion/isUnlocked`、时间轴 `documentedBy`、信任修正和结局附录。用缺证与齐证两个状态测试每条规则。
-4. 导入完成后生成编辑器校验报告，标明快照版本、来源 Git 提交、导入数量和未支持字段。确定 Unity 成为内容主版本后，冻结这份 Web 参考，不要让旧版导入器覆盖编剧的新内容。
+1. `npm run unity:export` 从 TypeScript 源码更新快照、C# 表和镜头轨道。导出器按 ID、跳转、选项字段和依赖做校验。`npm run unity:check` 在内存重建并比较。编剧改台词时保留原来的稳定 ID。
+2. 供电、搜查、信任、证词前置条件、三条核心真相和时间轴的解锁由规则测试覆盖。对白图测试遍历 105 个节点、279 个静态回应及两处动态北阁追问，且每次选择后都校验可存档性。
+3. 若修改场景、人物模型或物证，再执行 `npm run unity:world` 和 `npm run unity:world -- --check`。生成器固定随机种子，按相同输入复建五份二进制资源。资源路径与 `.meta` 保持配对。导出包含 Canvas 绘制的字样，换平台或字体后如有差异，先检查渲染结果。
+4. 编辑器命令 `Sub07 → Verify station content` 将版本、快照哈希、数量和分组网格信息写入 `Logs/station-content.txt`。打包时把这些信息和构建 GUID 写入 `BUILD.txt`。Git 短号标明源码版本，GUID 标明相同代码的某一次具体构建。
 
 ### 3.4 坐标、材质和声音
 
-- 推荐制定唯一转换函数 `(x, y, z) → (x, y, -z)`，对应 Unity 的 [Y 向上、Z 向前](https://docs.unity3d.com/cn/6000.0/Manual/QuaternionAndEulerRotationsInUnity.html)。三维边界交换 Z 上下限。先变换前向和上向向量，再用 LookRotation 重建朝向。避免在模型导入和场景脚本里各反转一次。角度检查弧度与度数，镜像几何检查绕序与法线。
-- Web 出生眼位 `(0, 1.65, 2.2)` 应变成 `(0, 1.65, -2.2)`，站立根节点在地面。地表巡逻的玩家位置已按脚底保存，不能再扣眼高。北阁与主廊在平面重叠，分区需检查楼层。验证梯脚 Y=0、梯口 Y=5.18、地表 14 级台阶到 Y=1.82。
-- [现有贴图](src/assets/textures) 只有混凝土地板、混凝土墙、工业砖、木桌四组，每组各有颜色、法线、粗糙度 JPG。颜色走 sRGB，法线按法线类型导入，检查绿通道方向。粗糙度按线性数据读取，转换 `Smoothness = 1 - Roughness` 后按所选 URP 材质通道打包。上线前登记来源与再分发许可。
-- 房间、设备、物证和角色大量使用代码生成。先按锚点复刻灰盒，再选择离线导出静态网格或在 Blender 重建。每个门、开关、抽屉和证物保留独立枢轴及 ID。玻璃倒影中的内容单独验收。
-- 声音来自 Web Audio 合成。逐项记录脚步、管道、广播、呼吸、警报、雨声和车灯经过时的声音时机，重建或制作循环素材。验证声音的方位、墙体衰减与字幕同步，静音及无语音合成环境也能完成推理。
+- 导出器将 `(x, y, z)` 映射为 `(x, y, -z)`，同时处理三角形绕序、法线和运动朝向。Web 出生眼位 `(0, 1.65, 2.2)` 对应 Unity 眼位 `(0, 1.65, -2.2)`，角色根节点在地面。北阁梯脚 Y=0、梯口 Y=5.18，地表 14 级台阶到 Y=1.82。上楼和下楼分别验收。
+- 地下 `Bunker`、院落 `Yard`、录像 `Reel`、物证 `Exhibits` 和手套 `Grip` 使用原项目生成的几何。桌面版另生成混凝土、地砖和木桌表面，未将 Web 的 12 张 JPG 装入 Windows 包。[素材记录](docs/windows/ASSETS.md)列出来源、使用范围和发行前尚需复核的部分。
+- `StationAudio` 在后台合成波形，运行中分层播放环境、脚步、搜查、装置、雨声与演出事件。Windows 中文朗读由本地插件提供，开关与字幕独立。运动轨道包含 7 段结局和上下梯子，按时间插值。减晃设置和跳过演出均保留结案结果。
 
 ## 4. 分阶段交付
 
-M0、M1 见第 2 节。下列每一阶段都在保持上一阶段可运行的前提下推进。完成一行时把状态改为已完成，并填入提交号、测试和包的实际位置。
+M0、M1 见第 2 节。M2–M5 共用 `69e77fd` 的规则和 `c49875b` 的场景与演出。后续回归和优化一直累计到 `854c01f`。以下均指同一份 Windows 候选包，路线名可传给[独立程序测试脚本](scripts/test-unity-campaign.ps1)的 `-Route`。
 
-| 阶段 | 待办与依赖 | 本阶段退出条件 |
+| 阶段 | 当前实现 | 验收路径 |
 | --- | --- | --- |
-| M2 井下调查 | 在 M1 上做泵房 PWR-03、宿舍 DOR-04、档案室 ARC-05。补四路供电、两把柜锁、监控、磁带、信任度、卷宗及三层提示 | 能从派工单追到身份疑点，分别经磁带或对话进入停电。错误密码可重试，缺证时不会提前展示答案 |
-| M3 停电与潜行 | 加入视锥、遮挡、脚步和灯光感知、搜查状态机、藏点、屏息、受伤和失陷。以测试中脚本化的玩家移动复现 | 断电、恢复、反复巡逻、第一次受伤和第二次失陷均可复测。暂停、读档和不同帧率不改变关键时限 |
-| M4 地下抉择 | 加入 ISO-06、DUCT-07、LOFT-08。实现北阁梯、紧迫时间、广播断线、主备手轮、落闸、出口与地下归档 | 三种封闸选择和地下遇害都能从新档到达。生还后在地表接续，不重复结算或清空证物 |
-| M5 地表 | 按需加载 SUR-08、GATE-09。实现雨棚会面、司机、藏身与干扰、铁柜、来电、两种报警、网门和 13 段摘录 | 第 7 节地表路线全部通过。中途退出后可继续通话，接警后不能替换摘录。七张卡能跨局集齐 |
-| M6 表现与发行候选 | 美术替换灰盒、音效分层、镜头、动效、无障碍、画质档、存档损坏恢复和打包脚本 | 干净机器无编辑器可启动、存读、通关和重开。全路线、帧时间、内存与素材许可清单齐全 |
+| M2 井下调查 · 本机通过 | 泵房、宿舍、档案室、四路供电、两把柜锁、实时监视和四段录像、三盒带、三层提示、卷宗、人物档案与备忘 | `poster` 通过磁带进入停电，`underground` 用身份对质进入。检查错误密码、未解码磁带、照片与倒影、受损录像和中文备忘重读 |
+| M3 停电与潜行 · 本机通过 | 视线、遮挡、声音、灯光、四处藏身、屏息与喘息、搜查、受伤、失陷及恢复 | `patrol`、`underground`、`betrayal`，另以规则测试比较帧步长、暂停与恢复。地下模拟每 0.05 秒一步 |
+| M4 地下抉择 · 本机通过 | 隔离室、检修道、北阁、临时梯窗与永久放梯、断广播、暗格、主备轮和三种落闸方案 | `poster`、`patrol`、`betrayal`、`both`。检查双闸门槛、超时退回、两种生还转场、手轮和地下两种终止 |
+| M5 地表 · 本机通过 | 雨棚、司机、掩体与干扰、三号柜、来电、座机和手机报警、网门。司机每 0.25 秒更新，画面插值 | `poster`、`witness`、`withdrawn`、`money`、`wang`、`pa`、`ridge`、`key`、`driver`、`late`。核对通话续玩、接警锁定、关键身份和时间轴 |
+| M6 表现与候选包 · 本机候选通过，异机待验 | 地下与雨夜院落、监视录像、手部、物证镜头、结局调度、声音分层、大字幕、减晃、手电阴影、故障恢复和打包 | `low` 检查设置、三级提示、生还卡重启、结算和跨局浏览。全套在新档执行跳过与完整演出两种模式。另见[数据表](docs/performance/854c01f.md)和[素材清单](docs/windows/ASSETS.md) |
 
-### 存档设计从 M1 开始
+### 存档与恢复
 
 - 文件存入 `Application.persistentDataPath`。设置、单局进度、跨局归档各自版本化。先写临时文件，读回校验后替换，保留上次有效备份。写入失败保留旧进度，未来版本只提示不可读，禁止静默覆盖。
 - 单局记录位置和眼高模式、灯与电量、全部证据来源、对话、信任、解谜、受伤、搜查计时、北阁、地表巡逻、已触发事件、选中片段与接警来源。存稳定 ID 与剩余时长，避免序列化场景对象引用。
-- Web 的 `GameState.act` 只有 1–4，实际第五幕由 `expansion.act5.active/route` 标识。Unity 可显式设置地表阶段，转换器必须保留原路线、地下结算和出井证据。
+- 桌面单局文件 `opening-v1.json` 的文件名沿用 M1，内部为版本 2，可升级 M1 的版本 1。`archive.json` 和 `settings.json` 独立使用版本 1。Web 的 `GameState.act` 只有 1–4，实际第五幕由 `expansion.act5.active/route` 标识。桌面状态显式使用 `act = 5`，保留原路线、地下结算和出井证据。
 - 跨周目只读归档不能解锁本轮证词。旧 Web 存档在原浏览器的 localStorage，Git 只同步工程。首版默认开新档。若后续需要迁档，单列导入功能，先备份再验证 V2 存档、V1 归档。未保存的旧通话无法补出。
 - 恢复顺序固定为读取与验证 → 加载房间 → 放置玩家 → 应用机关和巡逻 → 恢复对话与输入模式。恢复期间不触发拾取、重复播放开场或覆盖自动存档。
 
 ## 5. 性能验收
 
-**以下是验收目标。** 已有[本机 M1 实测](docs/performance/c47bbb8.md)，目前只有一台装有 RTX 5070 Laptop 的实际测试机。旧 [Web 性能报告](PERF_BASELINES.md) 使用 900×600 的 SwiftShader 软件渲染，不能拿来预测目标机 GPU 帧率。
+本阶段报告使用[桌面候选版实测](docs/performance/854c01f.md)。[M1 的旧数据](docs/performance/c47bbb8.md)只覆盖总控室和主廊。[Web 报告](PERF_BASELINES.md)使用 900×600 软件渲染，仅作浏览器内部对照。独立版本按下面的预算验收。
 
 | 目标档 | 测量分辨率 | 建议持续帧率 | 95% 帧耗时上限 |
 | --- | --- | --- | --- |
@@ -213,55 +202,70 @@ M0、M1 见第 2 节。下列每一阶段都在保持上一阶段可运行的前
 3. 路线按阶段加入。总控室原地转身与开关手电 → 主廊往返 → 监控与物证切换 → 断电搜查和屏息 → 上下北阁 → 院落灯光扫过与结局。单独记录加载峰值和输入卡住的时间点。
 4. 使用 CPU、GPU、Rendering 和内存数据区分脚本、物理、绘制和资源加载。重复打开卷宗、检视和切换房间 20 次，检查相机、监听、纹理、音源和托管内存是否持续增长。截图和性能表标注构建提交号。
 
-**优化顺序**
+**本轮优化与复测**
 
-- 先限制可见房间与实时灯。主廊按门、朝向和遮挡细分，预加载邻室，离开时停用无关渲染器。地点卸载不能改变案件、钥匙或 AI 的逻辑状态。
-- 固定环境用烘焙光照，按通电、断电、应急三种状态检查光照残留。实时阴影优先留给手电及附近追逐者。逐项比较阴影距离、分辨率、附加灯和后处理。[URP 官方性能调节说明](https://docs.unity3d.com/6000.0/Documentation/Manual/urp/optimize-for-better-performance.html)
-- 监控只更新选中画面，先试 480×360、10–15 Hz。全屏检视冻结被遮挡的场景渲染。测量相机切换、半透明玻璃、雨雾覆盖与材质实例数。
-- 视角和输入逐帧响应，感知和寻路按距离降频。任务和 UI 状态由事件更新。地表巡逻用 0.25 秒固定步进并保留余量，低帧时用有界补步，画面插值。卡顿帧纳入统计，与暂停或失焦分开处理。
-- 为公用材质、着色器和下一房间设置预热时机。采集开门或转身首帧，避免把开局时间转移成第一场追逐的卡顿。按同一路线一次只改一个变量。
+- 实时监控仅更新当前选中的 480×360 画面，最大 12 Hz。检视台在姿态或紫外状态变化时重绘。相机按图层排除手部、检视实物和屏幕 UI。
+- 先加载地下，分时预取检视、录像和地表资源。手电阴影随画质切换。声音波形与镜头轨道解码提前在后台准备。自动保存统一排队，仍执行落盘、重读和备份校验。
+- 开发构建可用 `-Route ridge -Trace` 捕获可用的 ProfilerRecorder 标记。发布构建关闭截图与录屏，另看 `actions.csv` 的跨场景和交互峰值。每个动作的最大帧间隔包含游戏加载、脚本和渲染开销，不能作为物理鼠标到屏幕的端到端延迟。
+- 正式测量时关闭竞争负载，按[报告中的命令](docs/performance/854c01f.md)记录显卡、驱动、电源模式与工作集。检查独立程序实际选择的适配器。使用 `node scripts/check-unity-profiles.mjs --full` 从逐帧 CSV 复核统计量。缺失的指标保持空白。
 
-建议新建 `docs/performance/<提交短号>.md`，至少保存以下一行原始结果。
+**`854c01f` 正式结果。** 同一台 Windows 11 电脑，两块显卡，D3D11 离屏渲染，120 FPS 上限。每档三轮，每轮六段。下列时间单位为毫秒，各分位列分别取该档 18 个窗口中的最差值，帧数与超时次数累计。
 
-| 构建 / 硬件 / API | 场景 / 画质 / 分辨率 | CPU / GPU ms | P50 / P95 / P99 ms | 超 100 ms 帧数 | 峰值内存 | 结论与下一步 |
-| --- | --- | --- | --- | --- | --- | --- |
-| `c47bbb8` · RTX 5070 Laptop · D3D11 | M1 总控室及主廊，1080p 开阴影 | 8.337 / 无 GPU 读数 | 8.369 / 9.060 / 10.113 | 0 | 232.8 MiB | 六轮各列取最大值。第二台机器待验证 |
+| 硬件与画质 | 帧数 | 最低轮均 FPS | P50 | P95 | P99 | 峰值 | 超 100 ms | 3D 占用 | 进程工作集峰值 MiB |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Intel UHD · 720p 关阴影 | 109,104 | 75.1 | 13.469 | 16.087 | 27.799 | 158.211 | 1 | 96.1% | 748.0 |
+| RTX 5070 Laptop · 720p 关阴影 | 127,634 | 114.7 | 8.394 | 9.317 | 20.506 | 45.007 | 0 | 8.4% | 348.3 |
+| RTX 5070 Laptop · 1080p 关阴影 | 127,655 | 115.0 | 8.405 | 9.360 | 20.147 | 60.756 | 0 | 11.3% | 350.5 |
+| RTX 5070 Laptop · 1080p 开阴影 | 127,635 | 114.9 | 8.420 | 9.343 | 20.042 | 54.278 | 0 | 10.7% | 345.7 |
+
+四档均通过预算。72 段共 492,028 帧。集显院落第一轮在第 56.219 秒出现一次 158.211 ms 的长帧，后两轮未复现。打开卷宗等动作另测 70,821 个帧间隔，其中 22 个超过 100 ms，18 个发生在开档或读档。图形接口未给出有效的 GPU 帧耗时，另列进程 3D 占用。详见[逐段表](docs/performance/854c01f/summary.csv)、[动作峰值](docs/performance/854c01f/transitions.csv)和[复算步骤](docs/performance/854c01f.md)。本机逐帧和计数器原始表保存在 `Unity/StationSub07/Builds/StationSub07-M6-854c01f-measurements.zip`。
 
 ## 6. 每次换机与交接
 
 - **首次建好工程后**，若还未合入 `main`，另一台机先执行 `git fetch origin`，首次检出用 `git switch --track origin/unity/m1-handoff`。本地分支已存在时用 `git switch unity/m1-handoff`、`git pull --ff-only`。后续阶段换成实际分支名。
-- **开始前**，检查分支、最新提交、编辑器版本和包锁。用 Hub 打开工程子目录。若出现升级或重新序列化数千个资源的提示，先核对版本。移动资源连同原 `.meta` 一起处理。
+- **开始前**，检查分支、最新提交、编辑器版本和包锁。用团结 Cowork 打开工程子目录。若出现升级或重新序列化数千个资源的提示，先核对版本。移动资源连同原 `.meta` 一起处理。
 - **收工前**，保存场景，检查 `git status --short`、`git diff --check` 与 `git diff --cached --stat`。将资源、对应元文件、规则测试和进度表一起提交，推到正在使用的分支。确认远端提交号后再切换机器。大体积源模型和录音引入前商定 Git LFS 或独立资产存储。
 - **自动化**，现有 [Pages 工作流](.github/workflows/deploy-pages.yml) 对 `main` 执行 Web 测试、构建和网站部署。它不编译 Unity，默认也不构建选段。M0 手工验证独立包，M1 起用 EditMode 跑规则和导入校验，PlayMode 跑角色、碰撞、交互、读档和场景切换。配置有合法授权的构建机后再接入 Unity CI。
 - **历史设计**，[STORY_BIBLE_V2.md](STORY_BIBLE_V2.md) 是早期四幕原案，[OPTIMIZATION_TASKS.md](OPTIMIZATION_TASKS.md) 记录 Web 优化。遇到冲突时核对固定提交、当前测试与[五幕调查说明](docs/INVESTIGATION.md)，把有意改变的规则单独记录。
 
 | 接力记录 | 当前值 |
 | --- | --- |
-| 完成 | Web 基线 `030d0d7`、M0 工程与干净克隆构建 `242930a`、M1 本机验证 `c47bbb8` |
-| 未完成 | 第二台机器实测和 M2 至 M6 的完整验证 |
-| 下一项 | 按第 4 节继续做井下调查与后续路线 |
-| 后续每次补充 | 当前分支、提交、完成项、复测命令、失败用例、下一项及已知风险 |
+| 工程 | `unity/m1-handoff`，候选版代码 `854c01f`，完整提交号、构建 GUID、包名与 SHA-256 见[候选版报告](docs/performance/854c01f.md)。补录脚本与交接文档提交在构建之后，游戏及验收工具仍以 `854c01f` 为准 |
+| 已验证 | 干净克隆 EditMode 42/42、PlayMode 40/40、164 个包内文件比对、3 次启动、9 次开场进程与 20 轮物证循环。两套各 15 局、19 个进程、3,191 步，全部 7 卡、9 段时间轴、13 段录音和 32 项证据。Web 941/941、类型、导出和三种构建通过。见[验收回执](docs/performance/854c01f/receipt.txt)与[对照表](docs/performance/854c01f/routes.csv) |
+| 复测入口 | 第 1.3 节、[15 条手动与脚本路径](docs/windows/ROUTES.md)、[性能复测步骤](docs/performance/854c01f.md) |
+| 关键修复 | 向下射线忽略自身、独立程序读档与面板恢复、限时与锁定、素材导出可重复、拾取瞬间计时舍入、纸页长文排版、失焦暂停和标题重复提交。自动存档错误会单独使回归失败 |
+| 下一项 | 用另一台 Windows x64 电脑完成以下实测并追加报告。保留 Web 基线，等待目标机签收 |
 
-**可直接交给新机器上的开发助手**
+**给下一位开发者**
 
-> 先读根目录 PLAN.md 和 README.md，核对当前分支及 Unity 工程是否存在。目标是桌面 3D 第一人称恐怖调查。保留 Web 基线和现有档案，从第 6 节交接记录的下一项继续。若编辑器已锁定，使用相同版本。不要把 preview 文字选段当主游戏，不要一次性替换全部源码。交付时写明真实运行结果、版本号、操作路径和下一步，未实测项目标为待验证。
+> 先读根目录 PLAN.md、README.md 和本版性能报告，确认分支、提交、编辑器版本及包锁。保留 Web 五幕参照、项目内素材和已有案卷。下一项是第二台 Windows 电脑的复测与人工签收。若发现阻塞，先记下构建 GUID、存档阶段、具体动作和期望分支，再加失败用例、修复并复跑。按本节补充实测结果、尚未核验的项目和下一步。
+
+**第二台电脑的交接步骤**
+
+本机已备好 `Unity/StationSub07/Builds/Transfer-854c01f/`。整份复制即可，内有游戏包、复测包、两个校验文件、换机说明及[空白验收记录](docs/windows/SIGNOFF.txt)。如从别处重建，请按下面的步骤准备对应构建。
+
+1. 复制完整的 ZIP 和同名 `.sha256`。在本分支仓库的 PowerShell 执行 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/verify-unity-package.ps1 -Archive <压缩包路径>`，将占位符替换成带引号的真实路径。也可用 `Get-FileHash -Algorithm SHA256` 与报告核对后解压。无需在该电脑安装游戏引擎。
+2. 如需在无 Git、Node 或编辑器的电脑复测，可以只复制游戏 ZIP 和同版 `StationSub07-M6-854c01f-checks.zip`。按[工具包说明](docs/windows/CHECKS.txt)解压后运行 `Run.ps1`。它核对游戏 ZIP 的 SHA-256，在新的 `Review-时间戳` 目录解压，检查启动、广播和续玩并输出 `receipt.txt`。默认检查照片线。`-All -Watch -Stills` 另覆盖 15 条完整路线。工具包由 `powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/export-unity-checks.ps1 -Archive <游戏包路径>` 在与游戏构建对应的检出版本生成。
+3. 双击解压目录里的程序。检查中文字体、当地的系统语音包、扬声器和耳机、真实窗口焦点、拖动翻面、转身、暂停和再次锁定鼠标。手工走第 2 节开局并关掉进程再续玩。按[路线表](docs/windows/ROUTES.md)核对各分支、两段生还转场、通话中途续玩及七张结局卡。
+4. 记录 Windows 版本、屏幕刷新率、缩放、显卡、驱动、供电模式和复现动作。按第 5 节的相同设置复跑独立包，记录从输入到屏幕响应的实际手感。若有掉帧，附构建 GUID、路线、步骤、对应逐帧表和不含个人资料的截图。先保留该电脑已有的个人进度。
+5. 仅在完成人工复走和异机签收后再决定主版本。公开发行前按[素材清单](docs/windows/ASSETS.md)核对发行权限和第三方声明。
 
 ## 7. 剧情回归与结局
 
-将现有测试中的“初始状态 → 玩家动作 → 预期变化”改写为 Unity EditMode 测试。比较稳定 ID、计时容差、证据集合和可用选项。再用 PlayMode 走真实位置与输入，最后用独立包从新档走完全程。
+用 EditMode 比较稳定 ID、计时容差、证据集合和可用选项。再用 PlayMode 检查实际位置与输入，最后在独立包从新档走完全程。操作路径和对应自动化分支见[Windows 回归表](docs/windows/ROUTES.md)。
 
 ### 7.1 不可丢失的条件
 
 | 用例 | 动作与预期 | Web 对照 |
 | --- | --- | --- |
-| R01 开局 | 新档从 CR-01 开始。只有门缝纸条或周海死亡线索才触发第二幕。翻面前不展示背文，档案不提前揭露身份 | [故事](tests/story_v2.test.ts)、[叙事](tests/narrative_craft.test.ts) |
+| R01 开局 | 新档从 CR-01 开始。门缝纸条或周海死亡线索触发第二幕。翻面前不展示背文，档案不提前揭露身份 | [故事](tests/story_v2.test.ts)、[叙事](tests/narrative_craft.test.ts) |
 | R02 电路 | 四路最多两路安全。三路持续满 5 秒触发过载，主廊保持原状，其余断开。提前降回两路清除计时。与第三幕 28 秒停电分别验证 | [恐怖导演](src/systems/horrorDirector.ts) |
 | R03 解谜 | 宿舍 1114、档案柜 0419 或钥匙、山口 0919 或铜钥匙。王磊与赵师傅磁带慢速正放，旧值班带原速倒放。错误组合不授予解码证据 | [逆向路径测试](tests/adversarial_playthrough.test.ts) |
 | R04 搜查 | 解码王磊或满足身份对质条件进入停电。选熄灯后实体灯和存档都要灭。第二次地下遇袭结束。测四处藏点、喘息、信任和管道引开 | [搜查与信任](tests/stealth_ai_and_trust.test.ts) |
 | R05 北阁 | 区分检修拉环永久开锁与巡逻临时梯窗。同一轮巡逻限制重入，倒计时结束退回梯脚时保留物证。拔广播插头后检验铁网处对话 | [北阁](tests/loft_integration.test.ts) |
 | R06 证词 | 照片与倒影不能同时当选项。未听过姓名不能用姓名追问。仅有倒影不显示领款结论。核对错误可重试，报警前可撤，接通后锁定 | [记录仪](tests/recorder.test.ts) |
 | R07 地表 | 亭外接线再接听，挂断后用值班亭外线。另一局拿手机去松脊。通话中保存并重进。检查司机灯光、沟渠掩护和第二次被抓 | [第五幕](tests/act5_integration.test.ts) |
-| R08 结案 | 旧 V2、损坏存档、未来版本、写盘失败、重复点击、跳过演出均不应误删有效进度或重复归档 | [全流程](tests/full_playthrough_contract.test.ts)、[归档](tests/archive_gallery.test.ts)、[交互](tests/ui_qol.test.ts) |
+| R08 结案 | M1 旧格式升级、桌面 V2、损坏存档、未来版本、写盘失败、重复点击、跳过演出均不应误删有效进度或重复归档 | [全流程](tests/full_playthrough_contract.test.ts)、[归档](tests/archive_gallery.test.ts)、[交互](tests/ui_qol.test.ts) |
 
 ### 7.2 七张结局卡
 

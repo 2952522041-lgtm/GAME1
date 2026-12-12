@@ -1,0 +1,10 @@
+action,occurrences,frames,min_peak_ms,p50_peak_ms,p95_peak_ms,max_peak_ms,over100,worst_step
+new,15,88,98.820,114.504,131.301,131.301,14,"patrol-1-2 new"
+resume,4,16,110.857,165.142,195.193,195.193,4,"poster-4-1 resume"
+dispatch,15,45,69.710,80.375,95.755,95.755,0,"poster-1-8 use DOC-ORDER"
+cctv,3,9,23.377,40.700,42.836,42.836,0,"patrol-1-20 use cctv_desk"
+medical,15,1318,31.435,42.539,52.649,52.649,0,"underground-1-29 paper DOC-MEDICAL uv"
+wheel,13,260,28.406,49.672,105.313,105.313,1,"low-1-196 key E 3.9"
+skip,25,12210,17.571,26.269,51.572,55.511,0,"poster-4-24 skip"
+walk,900,22370,1.716,5.532,13.287,61.010,0,"driver-1-229 walk 30.62 1.4 low"
+other,1261,34505,1.079,17.266,45.251,106.436,3,"low-2-7 say let_pass"
