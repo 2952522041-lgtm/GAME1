@@ -1,11 +1,13 @@
 param(
     [Parameter(Mandatory)] [string]$Archive,
     [string]$Destination,
-    [string]$CompareWith
+    [string]$CompareWith,
+    [string]$ChecksumFile
 )
 $ErrorActionPreference = 'Stop'
 $file = (Resolve-Path -LiteralPath $Archive).Path
-$expectedHash = ((Get-Content -LiteralPath "$file.sha256" -Raw -Encoding ASCII) -split '\s+')[0]
+if (!$ChecksumFile) { $ChecksumFile = "$file.sha256" }
+$expectedHash = ((Get-Content -LiteralPath $ChecksumFile -Raw -Encoding ASCII) -split '\s+')[0]
 if ($expectedHash -notmatch '^[a-fA-F0-9]{64}$' -or
     (Get-FileHash -LiteralPath $file -Algorithm SHA256).Hash -ne $expectedHash) {
     throw "Package checksum mismatch: $file"

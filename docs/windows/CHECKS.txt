@@ -1,0 +1,54 @@
+七号封存站 · Windows 换机验收工具
+==================================
+
+这份工具供测试人员使用。只想玩游戏时，直接完整解压游戏包，双击 StationSub07.exe。
+测试路线、日志、截图和 migration 目录含剧情答案。
+
+准备
+  使用 Windows x64，在短路径下放入同一构建的两个文件。
+  一个是以 -win64.zip 结尾的游戏包，另一个是以 -checks.zip 结尾的验收工具包。
+  只解压工具包。保留游戏包原文件名，放在 Run.ps1 所在目录或它的上一层。
+  每次运行会新建 Review-时间戳，保存独立程序和本次结果。每次至少留 1 GB 空间，
+  全程截图时建议留 2 GB。路径中可以有空格和中文。
+  请使用可信的自有构建，运行前可先检查脚本和 SHA-256。
+  不需要 Unity、Git、Node 或网络。启动测试不会读取个人游戏存档。
+
+快速验收
+  打开有 Run.ps1 的目录，在资源管理器地址栏输入 powershell 并回车。
+  在打开的 PowerShell 中执行下面这一行。
+
+  powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Run.ps1
+
+  检查游戏包 SHA-256、独立解压、3 次启动、3 种开场回应各 3 次启动、20 轮检视和
+  房间切换。然后用 4 次启动走完一局，检查藏身读档、来电、物证核对与结局。
+  如果游戏包在另一文件夹，请在命令末尾追加 -Archive "D:\实际路径\游戏包名.zip"。
+  如需强制验证本机中文语音确实有输出，再追加 -RequireVoice。
+
+全路线验收
+  powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\Run.ps1 -All -Watch -Stills
+
+  包括 15 局、19 次路线进程、7 张卡、9 条时间轴和 13 段录音核对。
+  -Watch 播放完整演出，-Stills 保存关键画面。省略两个开关可测跳过和逐动作耗时。
+  工具运行时不必键入游戏操作。进程完毕后，屏幕和 receipt.txt 末行应显示 PASS。
+  失败时保留命令行报错和 Review 目录，查对应日志最后一条 SUB07_STEP。
+  若要交流测试结果，先用 receipt.txt。原始日志可能包含本机路径，请先检查。
+
+人工检查
+  完成自动测试后，从 Review 目录的 Player 子目录运行 StationSub07.exe。
+  这次为正常游玩，使用个人存档。先备份已有进度。手动检查鼠标响应、真实窗口切换、
+  字体、朗读、耳机方位、存档和再启动。输入和系统语音取决于当地硬件及 Windows 设置。
+  同机自动测试无法替代另一台实机的人工签收。
+
+性能复测
+  关闭其他高负荷应用。以下命令使用最近一次通过验收的 Review 目录。
+  若指定过 -Output，请先在相应输出目录找到 Player\StationSub07.exe。
+
+  $review = Get-ChildItem -Directory -Path .,.. -Filter 'Review-*' | Where-Object { Test-Path "$($_.FullName)\receipt.txt" } | Sort-Object Name -Descending | Select-Object -First 1
+  $exe = Join-Path $review.FullName 'Player\StationSub07.exe'
+  powershell.exe -NoProfile -ExecutionPolicy Bypass -File .\scripts\profile-unity-campaign.ps1 -Player "$exe" -Output "$($review.FullName)" -Only 720p-off -Quick
+
+  -Quick 只检查能否采样。去掉 -Quick，正式跑 3 轮，每轮预热 30 秒后采样 6 个场景，
+  每段 60 秒。独显另测 -Only 1080p-off 及 -Only 1080p-on。
+  双显卡电脑可以加 -DeviceIndex 和 -ExpectedGpu 参数，具体序号取决于本机。
+  查看 station-profile-时间戳\summary.csv 中的 gpu 字段，确认实际选中显卡。
+  可选的 scripts\check-unity-profiles.mjs 是给有 Node 的开发机复核原始记录用的。
