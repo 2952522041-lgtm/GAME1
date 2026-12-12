@@ -495,8 +495,11 @@ describe('reactive captions, field notes and debrief', () => {
       expect(modal.querySelectorAll('.contradiction-solved').map(n => n.children[0].text)).toEqual(['✓ ' + link.title]);
       expect(modal.text).toContain(link.conclusion);
       for (const truth of CORE_TRUTHS) {
-        expect(modal.text.includes(truth.title)).toBe(truth.isUnlocked(solved));
-        expect(modal.text.includes(truth.summary)).toBe(truth.isUnlocked(solved));
+        // The two clues in each pair only establish the full story for Wang and Shen.
+        const complete = (link.id === 'monthly-bait' && truth.id === 'monthly_trap')
+          || (link.id === 'shen-blood-hands' && truth.id === 'shen_guilt');
+        expect(modal.text.includes(truth.title)).toBe(complete);
+        expect(modal.text.includes(truth.summary)).toBe(complete);
       }
       ui['renderModal'](state);
     }

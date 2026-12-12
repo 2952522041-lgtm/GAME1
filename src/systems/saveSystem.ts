@@ -1,6 +1,9 @@
+import { isStatement, MEI_WITNESSES, STATEMENTS } from '../data/testimonies';
+import { allLinks, CASE_CARDS, getCaseDiscoveries } from './caseFile';
+import { recordedStatements } from './recorder';
 import { BUNKER_RESUME_POINTS, CONTRADICTIONS, DIALOGUES, DOCUMENTS, EVIDENCE_CATALOG, HIDING_SPOT_ROOMS, HINT_TIERS, TAPES } from '../data/storyData';
-import { ACT5_CALL_CLUES, EXPANSION_CALLOUTS, EXPANSION_CONTRADICTIONS, EXPANSION_DIALOGUES, EXPANSION_DOCUMENTS, EXPANSION_ENDINGS,
-  EXPANSION_HINTS, EXPANSION_ITEMS, EXPANSION_ROOM_BOUNDS, EXPANSION_WAYPOINTS } from '../data/expansionData';
+import { EXPANSION_CALLOUTS, EXPANSION_DIALOGUES, EXPANSION_DOCUMENTS, EXPANSION_ENDINGS,
+  EXPANSION_HINTS, EXPANSION_ROOM_BOUNDS, EXPANSION_WAYPOINTS } from '../data/expansionData';
 import { isOnBunkerFloor } from '../graphics/worldBuilder';
 import { createInitialLoftState, type LoftState } from './loftEngine';
 import { ACT5_PATROL, createInitialAct5State, isValidPatrolClock, type ExpansionProgress } from './act5Engine';
@@ -31,8 +34,9 @@ const conversations = [...Object.keys(DIALOGUES), ...Object.keys(EXPANSION_DIALO
 const contradictions = CONTRADICTIONS.map(link => link.id);
 const loftDocs = Object.keys(EXPANSION_DOCUMENTS).filter(id => id !== 'DOC-GU-STUB');
 const loftItems = ['ITEM-GATE-KEY', 'ITEM-BLUE-TICKET'];
-const expansionEvidence = [...new Set([...evidence, ...documents, ...tapes, ...Object.keys(EXPANSION_DOCUMENTS),
-  ...Object.keys(EXPANSION_ITEMS), ...Object.keys(ACT5_CALL_CLUES), 'TAPE-ZHAO', 'CLUE-ZHAO-VOICE', 'CLUE-GATE-NUMBER'])];
+const expansionEvidence = Object.keys(CASE_CARDS);
+const expansionLinks = allLinks.map(link => link.id);
+const statementIds = Object.keys(STATEMENTS);
 const hintIds = [...HINT_TIERS, ...EXPANSION_HINTS].map(hint => hint.id);
 const scareFlags = ['pumpScareDone', 'dormScareDone', 'corridorFlashDone', 'escapeAlarmActive'] as const;
 const scareTimers = ['pumpBlackoutSec', 'dormRattleSec', 'corridorLanternSec'] as const;
@@ -76,12 +80,14 @@ function validLoft(s: unknown): s is LoftState {
     && (s.lastCallout === null || member(s.lastCallout, Object.keys(EXPANSION_CALLOUTS).filter(id => id.startsWith('loft_'))));
 }
 function validAct5(s: unknown): boolean {
-  if (!shape(s, expansionTemplate.act5, ['active', 'elapsedSec']) || !shape(s.vanPatrol, expansionTemplate.act5.vanPatrol)) return false;
+  if (!shape(s, expansionTemplate.act5, ['active', 'elapsedSec', 'recordings', 'priority']) || !shape(s.vanPatrol, expansionTemplate.act5.vanPatrol)) return false;
   const p = s.vanPatrol, d = p.diversion;
   return (s.active === undefined || (typeof s.active === 'boolean' && (!s.active || s.route !== null)))
+    && (s.recordings === undefined || ids(s.recordings, statementIds))
+    && (s.priority == null || isStatement(s.priority))
     && (s.elapsedSec === undefined || numberIn(s.elapsedSec, 0, Number.MAX_SAFE_INTEGER / 1000))
     && (s.route === null || member(s.route, ['SEAL_CHEN','SEAL_BOTH'])) && point(s.playerPos)
-    && ids(s.evidence, expansionEvidence) && ids(s.solvedContradictions, [...contradictions, ...EXPANSION_CONTRADICTIONS.map(c => c.id)])
+    && ids(s.evidence, expansionEvidence) && ids(s.solvedContradictions, expansionLinks)
     && member(s.shenStance, ['cautious','hostile','allied']) && member(s.shenOutcome, ['absent','waiting','distracted_driver','traded_key','fled'])
     && (s.activeDialogueId === null || (member(s.activeDialogueId, Object.keys(EXPANSION_DIALOGUES)) && EXPANSION_DIALOGUES[s.activeDialogueId].act === 5))
     && (s.guCallSource === null || member(s.guCallSource, ['player_phone','gate_phone']))
@@ -208,8 +214,23 @@ function validMilestones(s: GameState): boolean {
   const requiredSeal = { true_dawn_escape: 'SEAL_CHEN', bad_freed_killer: 'SEAL_SHEN', secret_seal_both: 'SEAL_BOTH' } as const;
   return s.wheelMountedOnExit && s.zones.ZONE_EXIT_VALVE && s.bulkheadChoice === requiredSeal[s.ending];
 }
+function validRecorder(s: GameState): boolean {
+  const yard = s.expansion?.act5;
+  if (!yard) return true;
+  for (const id of yard.recordings ?? []) {
+    const node = EXPANSION_DIALOGUES[id];
+    if (node?.act !== 5) {
+      if (!s.seenDialogues.includes(id)) return false;
+    } else if (!yard.route || (node.speaker === 'SHEN' ? yard.route !== 'SEAL_CHEN' : !yard.guCallSource)) return false;
+  }
+  if ((yard.recordings?.includes('ACT5_GU_POSTER') || yard.activeDialogueId === 'ACT5_GU_MOTHER'
+    || yard.activeDialogueId === 'ACT5_GU_POSTER') && !yard.recordings?.some(id => MEI_WITNESSES.includes(id))) return false;
+  return !yard.priority || (recordedStatements(s).includes(yard.priority)
+    && getCaseDiscoveries(s).evidence.includes(STATEMENTS[yard.priority].proof));
+}
+
 function validState(value: unknown): value is GameState {
-  return validSchema(value) && evidenceMatchesInventory(value) && validMilestones(value) && validEncounter(value);
+  return validSchema(value) && evidenceMatchesInventory(value) && validMilestones(value) && validEncounter(value) && validRecorder(value);
 }
 
 function restoreV2(s: GameState): GameState {
@@ -236,6 +257,15 @@ function restoreV2(s: GameState): GameState {
     if (h.act3Survived && !stalker.active && s.ending === 'none') {
       if (s.bulkheadChoice === 'none') stalker.nextWaveSec = HORROR_TIMING.firstPatrolDelaySec;
       if (s.bulkheadChoice === 'SEAL_BOTH') stalker.nextWaveSec = Math.max(0, HORROR_TIMING.finalChaseDelaySec - stalker.patrolTimerSec);
+    }
+  }
+  // Older runs could still be on a bunker call after climbing out, freezing the yard clock.
+  const yard = s.expansion?.act5;
+  if (yard?.route) {
+    if (yard.active !== false) s.activeDialogueId = null;
+    if (!yard.recordings) {
+      const heard = [...s.seenDialogues, yard.activeDialogueId].filter(isStatement);
+      if (heard.length) yard.recordings = heard;
     }
   }
   return resolveDiscoveredContradictions(s);
@@ -277,6 +307,11 @@ export function loadGameState(options?: { withExpansion: true }): GameState | nu
 }
 export function hasSavedGame(): boolean {
   return loadGameState() !== null;
+}
+// A newer save is unreadable by this build but still belongs to the player.
+export function hasOccupiedSaveSlot(): boolean {
+  try { return globalThis.localStorage.getItem(SAVE_KEY) !== null; }
+  catch { return false; }
 }
 export function clearGameState(): boolean {
   try {

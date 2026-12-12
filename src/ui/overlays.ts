@@ -1,3 +1,8 @@
+import { dialogueChoices, dockDialogue } from '../systems/conversation';
+import { isStatement, STATEMENTS, type StatementId } from '../data/testimonies';
+import { recordedStatements } from '../systems/recorder';
+import { renderRecorderPanel } from './recorderPanel';
+import { allLinks, baseRooms, CASE_CARDS, evidenceRoom, fiveActCardCount, loftCardCount, describeTruth, getCaseDiscoveries, type CaseLink } from '../systems/caseFile';
 import {
   CHARACTER_DOSSIERS,
   CONTRADICTIONS,
@@ -9,13 +14,13 @@ import {
   POWER_ZONE_LIST,
   TAPES,
 } from '../data/storyData';
-import { ACT5_CALL_CLUES, EXPANSION_CONTRADICTIONS, EXPANSION_DIALOGUES, EXPANSION_DOCUMENTS, EXPANSION_HINTS, EXPANSION_ITEMS, EXPANSION_ROOMS,
-  EXPANSION_TAPES, getExpansionDialogueChoices, type ExpansionDocumentId, type ExpansionEvidenceId } from '../data/expansionData';
+import { EXPANSION_DIALOGUES, EXPANSION_DOCUMENTS, EXPANSION_HINTS, EXPANSION_ITEMS, EXPANSION_ROOMS,
+  EXPANSION_TAPES, type ExpansionEvidenceId } from '../data/expansionData';
 import { InspectViewer, isExpansionInspectId, type ExpansionInspectId } from '../graphics/inspectViewer';
-import { canEnterLoft, createInitialLoftState, getLoftConfrontation, getLoftDialogueContext, getLoftSurveillance } from '../systems/loftEngine';
+import { canEnterLoft, createInitialLoftState, getLoftSurveillance } from '../systems/loftEngine';
 import { createExpansionHudController, renderFeaturePhonePanel, renderGateCabinetPanel,
   type FeaturePhonePanelProps, type ExpansionHudController } from './expansionOverlays';
-import { getAct5DialogueChoices, getAct5EndingScene, getCaseDiscoveries, isInsideGuardhouse, type PolicePhone } from '../systems/act5Engine';
+import { getAct5EndingScene, reportedClip, isInsideGuardhouse, type PolicePhone } from '../systems/act5Engine';
 import { ALL_ENDINGS_CATALOG, clearCaseArchive, loadCaseArchive } from '../systems/dossierArchive';
 import { renderArchiveGalleryPanel } from './archiveGallery';
 import { CctvScreen, type CctvSource, type MonitorState } from '../graphics/cctvScreen';
@@ -25,7 +30,6 @@ import { getDynamicCharacterDossier, getEndingSceneForState, getTrustProfile, ty
 import {
   canSealBoth,
   getActiveZoneCount,
-  getAvailableDialogueChoices,
   isDocumentBackKnown,
   isPowerOverloaded,
   isZonePowered,
@@ -77,52 +81,6 @@ function loftFileOpen(state: GameState) {
   const l=state.expansion?.loft;
   return !!l && (l.playerInLoft || l.paSabotaged || l.discoveredLoftDocs.length>0 || l.collectedLoftItems.length>0 || l.zhaoTape!=='missing');
 }
-function docCard(id: ExpansionDocumentId) {
-  const { roomId,title,summary }=EXPANSION_DOCUMENTS[id];
-  return { id,roomId,title,category:'文书',detail:summary };
-}
-function itemCard(id: keyof typeof EXPANSION_ITEMS) {
-  return { id,roomId:id==='ITEM-PLAYER-PHONE'?'GATE-09' as const:'LOFT-08' as const,category:'实物',...EXPANSION_ITEMS[id] };
-}
-const zhao=EXPANSION_TAPES['TAPE-ZHAO'];
-const CASE_CARDS = {
-  ...EVIDENCE_CATALOG,
-  ...ACT5_CALL_CLUES,
-  'DOC-ZHAO-NOTES':docCard('DOC-ZHAO-NOTES'), 'DOC-GU-DISPATCH':docCard('DOC-GU-DISPATCH'), 'DOC-LOFT-LOG':docCard('DOC-LOFT-LOG'),
-  'DOC-GU-STUB':docCard('DOC-GU-STUB'), 'ITEM-PLAYER-PHONE':itemCard('ITEM-PLAYER-PHONE'),
-  'ITEM-GATE-KEY':itemCard('ITEM-GATE-KEY'), 'ITEM-BLUE-TICKET':itemCard('ITEM-BLUE-TICKET'),
-  'TAPE-ZHAO':{ id:zhao.id,roomId:zhao.roomId,title:'09.11 赵 · 白胶布磁带',category:'磁带',detail:zhao.normalTranscript },
-  'CLUE-ZHAO-VOICE':{ id:'CLUE-ZHAO-VOICE',roomId:'LOFT-08',title:'赵师傅留下的原声',category:'听辨',detail:zhao.decodedTranscript },
-  'CLUE-GATE-NUMBER':{ id:'CLUE-GATE-NUMBER',roomId:'LOFT-08',title:'山口值班亭的电话与平面图',category:'紫外显影',
-    detail:EXPANSION_DOCUMENTS['DOC-LOFT-LOG'].uvBackText![0] },
-} as const;
-const loftCardCount=Object.values(CASE_CARDS).filter(c=>c.roomId==='LOFT-08').length;
-const fiveActCardCount=Object.keys(CASE_CARDS).length;
-function evidenceRoom(state: GameState, id: ExpansionEvidenceId): PlayableRoomId {
-  const act5 = state.expansion?.act5;
-  if (id === 'CLUE-110-CALLED' && act5?.policeCall === 'ridge_signal') return 'SUR-08';
-  if (id === 'ITEM-GATE-KEY' && act5?.shenOutcome === 'traded_key'
-    && !state.expansion?.loft?.collectedLoftItems.includes(id)) return 'SUR-08';
-  return CASE_CARDS[id].roomId;
-}
-type CaseLink = Omit<typeof CONTRADICTIONS[number],'evidenceA'|'evidenceB'> & { evidenceA: ExpansionEvidenceId; evidenceB: ExpansionEvidenceId };
-const allLinks: CaseLink[]=[...CONTRADICTIONS,...EXPANSION_CONTRADICTIONS];
-const baseRooms: PlayableRoomId[]=['CR-01','COR-02','PWR-03','DOR-04','ARC-05','ISO-06','DUCT-07'];
-function dockDialogue(state: GameState) {
-  const id = state.expansion?.act5?.activeDialogueId;
-  return id && EXPANSION_DIALOGUES[id]?.channel === 'face_to_face' ? id : state.activeDialogueId;
-}
-function dialogueChoices(state: GameState) {
-  if (state.expansion?.act5?.activeDialogueId) return getAct5DialogueChoices(state.expansion.act5);
-  const id=state.activeDialogueId, loft=state.expansion?.loft ?? untouchedLoft;
-  if (id && EXPANSION_DIALOGUES[id]) return getExpansionDialogueChoices(id,getLoftDialogueContext(loft,state));
-  const choices=getAvailableDialogueChoices(state);
-  if (id==='ACT4_FINAL_STANDOFF_CHEN' || id==='ACT4_FINAL_STANDOFF_SHEN') {
-    const branch=getLoftConfrontation(loft,state,id==='ACT4_FINAL_STANDOFF_CHEN'?'CHEN':'SHEN');
-    if (branch && !loft.playerInLoft) return [...choices,{ id:'ask_loft',text:'说说北阁留下的东西。',nextNodeId:branch }];
-  }
-  return choices;
-}
 export type ToastTone = 'default' | 'amber' | 'crimson' | 'uv' | 'green';
 
 export interface OverlayCallbacks {
@@ -155,6 +113,8 @@ export interface OverlayCallbacks {
   onPhoneKey: (digit: string) => void;
   onChooseBulkhead: (choice: BulkheadChoice) => void;
   onChooseDialogue: (choiceId: string) => void;
+  onCueStatement: (id: StatementId | null, proof?: ExpansionEvidenceId) => GameState;
+  onReadStatement: (id: StatementId | null) => void;
   onLinkContradiction: (a: ExpansionEvidenceId, b: ExpansionEvidenceId) => { matched: boolean; alreadySolved?: boolean; title?: string };
   onUnlockHint: (hintId: string) => void;
   onNotesChange: (notes: string) => void;
@@ -493,7 +453,7 @@ export class OverlayManager {
 
   private keypadCode = '';
   private phoneView: PhoneView = { mode: 'signal_search', source: 'ridge_signal' };
-  private caseTab: 'evidence' | 'dossier' = 'evidence';
+  private caseTab: 'evidence' | 'dossier' | 'recorder' = 'evidence';
   private pickA: ExpansionEvidenceId | null = null;
   private pickB: ExpansionEvidenceId | null = null;
   private hintsExpanded = false;
@@ -749,6 +709,7 @@ export class OverlayManager {
   ): void {
     const returningFromArchive = this.activeOverlay === 'archive_gallery' && (overlay === 'ending' || overlay === 'title');
     this.root.hidden = false;
+    if (this.activeOverlay === 'case_board' && this.caseTab === 'recorder') this.cb.onReadStatement?.(null);
     this.cleanupTransientModal();
     this.activeOverlay = overlay;
     if (overlay === 'title') {
@@ -808,7 +769,7 @@ export class OverlayManager {
     if (index < 0) index = Math.min(this.boardFocusIndex, controls.length - 1);
     index = (index + (backwards ? -1 : 1) + controls.length) % controls.length;
     this.boardFocusIndex = index;
-    controls[index].focus?.({ preventScroll: true });
+    controls[index].focus?.();
   }
 
   refresh(state: GameState): void {
@@ -1013,9 +974,12 @@ export class OverlayManager {
     const wave = el('span', 'dialogue-wave');
     wave.innerHTML = '<i></i><i></i><i></i><i></i>';
     speaker.append(wave, el('span', '', `${chanName} // ${node.speakerLabel}`));
-    head.append(speaker, el('span', 'hud-meta', '按数字键或点击回应'));
+    head.append(speaker, el('span', 'hud-meta', isStatement(id) ? '● 已摘录　[Tab] 核对证词' : '按数字键或点击回应'));
 
     const lines = el('div', 'dialogue-lines');
+    if (id === 'ACT3_CHEN_UNMASKED' && state.decodedTapes.includes('TAPE-WANG')) {
+      lines.append(el('p', 'wang-cut', '王磊的磁带　“那个‘周海’是陈默！……门一锁就喷白雾。”'));
+    }
     for (const line of node.lines) {
       lines.append(el('p', '', line));
     }
@@ -1922,23 +1886,30 @@ export class OverlayManager {
     header.append(tg, close);
 
     const tabs = el('div', 'case-tabs');
-    const t1 = el('button', `case-tab${this.caseTab === 'evidence' ? ' is-active' : ''}`, '物证与谎言拆穿台');
-    t1.type = 'button';
-    t1.addEventListener('click', () => {
-      this.caseTab = 'evidence';
-      this.renderModal(state);
-    });
-    const t2 = el('button', `case-tab${this.caseTab === 'dossier' ? ' is-active' : ''}`, '人物档案与携带物品');
-    t2.type = 'button';
-    t2.addEventListener('click', () => {
-      this.caseTab = 'dossier';
-      this.renderModal(state);
-    });
-    tabs.append(t1, t2);
-
+    const clips = recordedStatements(state);
+    for (const [key, label] of [['evidence', '物证与谎言拆穿台'], ['dossier', '人物档案与携带物品'],
+      ['recorder', '记录仪摘录 · ' + clips.length]] as const) {
+      const tab = el('button', 'case-tab' + (this.caseTab === key ? ' is-active' : ''), label);
+      tab.type = 'button';
+      tab.setAttribute('aria-pressed', String(this.caseTab === key));
+      tab.addEventListener('click', () => {
+        if (this.caseTab === 'recorder') this.cb.onReadStatement?.(null);
+        this.caseTab = key;
+        this.renderModal(this.lastState ?? state);
+        this.modalLayer.querySelector<HTMLElement>('.case-tab.is-active')?.focus?.({ preventScroll: true });
+      });
+      tabs.append(tab);
+    }
     const body = el('div', 'modal-body');
 
-    if (this.caseTab === 'dossier') {
+    if (this.caseTab === 'recorder') {
+      const settings = this.lastSettings;
+      renderRecorderPanel(body, { game: state, clips, evidence: found,
+        onCue: (id, proof) => this.lastState = this.cb.onCueStatement(id, proof),
+        onRead: settings.ttsEnabled && !settings.muted && settings.volume > 0 && window.speechSynthesis
+          ? this.cb.onReadStatement : undefined,
+      });
+    } else if (this.caseTab === 'dossier') {
       const itemsBar = el('div', 'doc-section');
       itemsBar.style.marginBottom = '14px';
       const invNames: string[] = [];
@@ -1976,11 +1947,11 @@ export class OverlayManager {
     } else {
       const truthStrip = el('div', 'truth-strip');
       for (const truth of CORE_TRUTHS) {
-        const done = truth.isUnlocked(state);
+        const { confirmed: done, text } = describeTruth(truth, state);
         const pill = el('div', `truth-pill${done ? ' is-done' : ''}`);
         pill.append(
           el('div', 'truth-pill-title', done ? `✓ 已查明 · ${truth.title}` : LOCKED_TRUTH_TITLES[truth.id] ?? '待查疑点'),
-          el('div', 'truth-pill-desc', done ? truth.summary : '未查明 · 待补证物与录音。'),
+          el('div', 'truth-pill-desc', text),
         );
         truthStrip.append(pill);
       }
@@ -2373,6 +2344,8 @@ export class OverlayManager {
         if (!cards.length) continue;
         rows.push([room + ' ' + label, cards.filter(card => outdoor.evidence.includes(card.id)).length+' / '+cards.length]);
       }
+      const clip = reportedClip(outdoor);
+      if (clip) rows.push([outdoor.policeCall ? '接警录音' : '随案移交', STATEMENTS[clip].title]);
       rows.push(['院落遇袭', outdoor.vanPatrol.catches+' 次'],
         ['110 接警', outdoor.policeCall === 'gate_phone' ? '值班亭外线' : outdoor.policeCall ? '松脊手机' : '未拨通']);
     }

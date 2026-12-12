@@ -1,8 +1,7 @@
-import {
-  EXPANSION_CONTRADICTIONS, EXPANSION_DOCUMENTS, EXPANSION_ENDINGS, EXPANSION_ITEMS, EXPANSION_TAPES,
-  type Act5Ending, type ExpansionEvidenceId,
-} from '../data/expansionData';
-import { CONTRADICTIONS, ENDING_SCENES, EVIDENCE_CATALOG } from '../data/storyData';
+import { isStatement, STATEMENTS, type StatementId } from '../data/testimonies';
+import { ACT5_CALL_CLUES, EXPANSION_ENDINGS, type Act5Ending, type ExpansionEvidenceId } from '../data/expansionData';
+import { ENDING_SCENES } from '../data/storyData';
+import { allLinks, CASE_CARDS } from './caseFile';
 import type { EndingType } from '../types';
 
 export const CASE_ARCHIVE_KEY = 'sub07_case_archive_v1';
@@ -64,6 +63,7 @@ export const ALL_ENDINGS_CATALOG: readonly EndingDossier[] = indexCards.map((car
 
 export interface ArchiveRunOutcome {
   readonly endingId: ArchiveEndingId;
+  readonly reported?: StatementId;
   readonly elapsedSec: number;
   readonly evidenceIds: readonly ExpansionEvidenceId[];
   readonly contradictions: readonly string[];
@@ -105,7 +105,7 @@ export const FORENSIC_TIMELINE: readonly ForensicTimelineEvent[] = [
   },
   {
     id: 'last-night-shift', timestamp: '2001-11-14 23:18', title: '观察窗留影与当夜值班带',
-    summary: '相纸标时 23:18。观察窗映出沈岚的胸牌，她正给04号小梅扣皮带。同夜值班带里，林博士喊周海的药还在兜里。撬棍响过，眼镜落地弹了两下。',
+    summary: '相纸标时 23:18。观察窗映出沈岚的胸牌，她正给04号扣皮带。同夜值班带里，林博士喊周海的药还在兜里。撬棍响过，眼镜落地弹了两下。',
     documentedBy: evidence => evidence.has('CLUE-PHOTO-REFLECTION') && evidence.has('CLUE-2001-TAPE'),
   },
   {
@@ -156,11 +156,9 @@ export function getArchiveProgress(archive: CaseArchive, liveEvidence: readonly 
   return { unlockedEndings, totalEndings, unlockedTimeline, totalTimeline, completionPercent };
 }
 
-const evidenceIds = new Set<string>([
-  ...Object.keys(EVIDENCE_CATALOG), ...Object.keys(EXPANSION_DOCUMENTS), ...Object.keys(EXPANSION_ITEMS),
-  ...Object.keys(EXPANSION_TAPES), EXPANSION_TAPES['TAPE-ZHAO'].unlocksEvidence, 'CLUE-GATE-NUMBER',
-]);
-const contradictionIds = new Set([...CONTRADICTIONS, ...EXPANSION_CONTRADICTIONS].map(link => link.id));
+// Telephone status belongs to the live checkpoint. A verified exhibit can accompany a terminal receipt.
+export const isArchiveEvidence = (id: string) => Object.hasOwn(CASE_CARDS, id) && !Object.hasOwn(ACT5_CALL_CLUES, id);
+const contradictionIds = new Set(allLinks.map(link => link.id));
 
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
@@ -171,11 +169,13 @@ function readOutcome(value: unknown): ArchiveRunOutcome | null {
   const dossier = ALL_ENDINGS_CATALOG.find(card => card.id === value.endingId);
   const { elapsedSec, evidenceIds: evidence, contradictions, loftVisited, act5Reached } = value;
   if (!dossier || typeof elapsedSec !== 'number' || !Number.isFinite(elapsedSec) || elapsedSec < 0
-    || !Array.isArray(evidence) || !evidence.every((id): id is ExpansionEvidenceId => evidenceIds.has(id))
+    || !Array.isArray(evidence) || !evidence.every((id): id is ExpansionEvidenceId => typeof id === 'string' && isArchiveEvidence(id))
     || !Array.isArray(contradictions) || !contradictions.every((id): id is string => contradictionIds.has(id))
     || typeof loftVisited !== 'boolean' || typeof act5Reached !== 'boolean') return null;
 
   return {
+    ...(dossier.tier === 'surface' && isStatement(value.reported) && evidence.includes(STATEMENTS[value.reported].proof)
+      ? { reported: value.reported } : {}),
     endingId: dossier.id, elapsedSec, evidenceIds: [...new Set(evidence)].sort(),
     contradictions: [...new Set(contradictions)].sort(), loftVisited, act5Reached: act5Reached || dossier.tier === 'surface',
   };

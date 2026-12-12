@@ -403,6 +403,20 @@ describe('preferences and the pause menu', () => {
     expect(root.querySelector('.title-loading')).toBeUndefined();
   });
 
+  it('protects a newer slot even when this client cannot offer Continue', () => {
+    const raw = JSON.stringify({ version: 3, notes: 'newer run' });
+    entries.set(SAVE_KEY, raw);
+    const { root, app } = game();
+    expect(root.text).not.toContain('继续上次调查');
+    button(root, '开始夜班清场').click();
+    expect(app['ui'].confirmPending).toBe(true);
+    press('Escape');
+    expect(entries.get(SAVE_KEY)).toBe(raw);
+    button(root, '开始夜班清场').click();
+    button(root, '确认覆盖并重开').click();
+    expect(loadGameState()).toMatchObject({ version: 2, started: true });
+  });
+
   it('01b shares one overwrite warning between the title and the pause menu, with Cancel focused', () => {
     const { root, app } = game();
     button(root, '开始夜班清场').click();

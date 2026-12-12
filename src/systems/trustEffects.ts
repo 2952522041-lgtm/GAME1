@@ -258,7 +258,7 @@ export function getDynamicCharacterDossier(state: GameState, charId: CharacterId
         if (found.includes('DOC-EXP-LOG')) dossier.role = '隔离室观察员';
       }
       if (solved.includes('dead-zhou')) dossier.claimedStatus = '周海还在格栅下，北阁替他交班的是陈默。';
-      if (solved.includes('left-hand-smoker')) dossier.portraitHint = '烟压在簿子左边，门栓上也留下了左掌。';
+      if (found.includes('CLUE-CHEN-LEFT-HAND')) dossier.portraitHint = '烟压在簿子左边，门栓上也留下了左掌。';
       if (state.expansion?.loft?.paSabotaged) dossier.claimedStatus = '北阁的两只插头都已拔下，陈默的声音只传到铁网边。';
       if (state.chenTrust !== 0 || seen.includes('ACT1_CHEN_INTRO')) dossier.knownTraits = profile.chenRemark;
       break;
@@ -286,7 +286,8 @@ export function getDynamicCharacterDossier(state: GameState, charId: CharacterId
         dossier.role = '泵房老电工';
       }
       if (found.includes('DOC-SLOT-NOTE')) dossier.claimedStatus = '纸条请人去泵房认一只刻了周海名字的饭盒。';
-      if (found.includes('DOC-PUMP-LOG')) dossier.claimedStatus = '他在交班卡背面叫抽烟的人上楼去。';
+      if (found.includes('DOC-PUMP-LOG')) dossier.claimedStatus = state.viewedDocumentBacks.includes('DOC-PUMP-LOG')
+        ? '他在交班卡背面叫抽烟的人上楼去。' : '交班卡背面露出一行字，挂绳挡住了落款。';
       if (found.includes('DOC-MEDICAL')) dossier.knownTraits = '领哮喘药的一栏，他一向用右手签字。';
       if (hasAny('ITEM-ZHOU-REMAINS', 'CLUE-ZHOU-DEAD')) {
         dossier.claimedStatus = '格栅下的表停在 23:12，吸入器还系在袖口。';

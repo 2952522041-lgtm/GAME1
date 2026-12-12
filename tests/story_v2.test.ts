@@ -139,7 +139,7 @@ describe('the records brought out of Sub-07', () => {
     expect(CORE_TRUTHS.map(t => [t.id, t.title, t.summary])).toEqual([
       ['chen_fake', '假“周海”', '周海三年前就死在泵房格栅下，喇叭里是右手烫伤的陈默。'],
       ['monthly_trap', '月度诱杀', '顾先生每月骗一名外包工下井，给陈默当“白纸”活体受试者。'],
-      ['shen_guilt', '沈岚黑历史', '拍立得与总账证明沈岚连领 14 个月封口费，亲手按住过 04 号。'],
+      ['shen_guilt', '看守的手印', '拍立得与总账证明沈岚连领 14 个月封口费，亲手按住过 04 号。'],
     ]);
     expect(unlocked(['DOC-PHOTO', 'TAPE-WANG'])).toEqual([]);
     expect(unlocked(['CLUE-ZHOU-DEAD'])).toEqual(['chen_fake']);

@@ -1,8 +1,11 @@
+import { resolveConversation, speakThroughGrille } from '../systems/conversation';
+import { cueStatement, transcript } from '../systems/recorder';
+import { compareEvidence, getCaseDiscoveries } from '../systems/caseFile';
 import * as THREE from 'three';
 import { SoundEngine } from '../audio/soundEngine';
-import { BUNKER_RESUME_POINTS, CONTRADICTIONS, DIALOGUES, DOCUMENTS, EVIDENCE_CATALOG, POWER_ZONES, TAPES } from '../data/storyData';
-import { ACT5_CALL_CLUES, EXPANSION_CALLOUTS, EXPANSION_CONTRADICTIONS, EXPANSION_DIALOGUES, EXPANSION_DOCUMENTS,
-  EXPANSION_TAPES, EXPANSION_WAYPOINTS as W, getExpansionDialogueChoices, getExpansionRoomAt,
+import { BUNKER_RESUME_POINTS, CONTRADICTIONS, DIALOGUES, DOCUMENTS, POWER_ZONES, TAPES } from '../data/storyData';
+import { EXPANSION_CALLOUTS, EXPANSION_DIALOGUES, EXPANSION_DOCUMENTS,
+  EXPANSION_TAPES, EXPANSION_WAYPOINTS as W, getExpansionRoomAt,
   type ExpansionEvidenceId, type ExpansionPoint, type ExpansionWaypointId } from '../data/expansionData';
 import { ACT5_ENDING_DURATIONS, crossedAct5Cues, LOFT_CLIMB_SECONDS, sampleAct5Ending, sampleLoftClimb,
   type Act5Cue, type Act5EndingType } from '../graphics/act5Choreography';
@@ -17,21 +20,20 @@ import { FpsController } from '../graphics/fpsController';
 import type { ColliderBoxLike, TargetedInteractable } from '../player/fpsController';
 import { cctvInterruption, cctvObservation } from '../systems/cctv';
 import { acceptGuCall, answerGatePhone, atAct5Waypoint, attemptAct5Escape, callAct5Police, chooseAct5DialogueOption,
-  collectPlayerPhone, createInitialAct5State, enterAct5FromExit, getCaseDiscoveries, getVanPatrolPose, reconnectGateLine, startShenRainDialogue,
+  collectPlayerPhone, createInitialAct5State, enterAct5FromExit, getVanPatrolPose, reconnectGateLine, reportedClip, startShenRainDialogue,
   stepAct5Stealth, strikeFuelDrums, triggerYardDistraction, unlockGateCabinet, type Act5Route, type Act5State,
   type Act5StealthInput, type PolicePhone } from '../systems/act5Engine';
 import { stepHorrorDirector } from '../systems/horrorDirector';
-import { loadCaseArchive, recordRunOutcome, saveCaseArchive, type ArchiveEndingId } from '../systems/dossierArchive';
-import { SAVE_KEY, hasSavedGame, loadGameState, restoreExpansion, saveGameState } from '../systems/saveSystem';
+import { isArchiveEvidence, loadCaseArchive, recordRunOutcome, saveCaseArchive, type ArchiveEndingId } from '../systems/dossierArchive';
+import { SAVE_KEY, hasOccupiedSaveSlot, hasSavedGame, loadGameState, restoreExpansion, saveGameState } from '../systems/saveSystem';
 import { collectLoftItem, collectLoftTape, createInitialLoftState, discoverLoftDocument, dropLoftBolt,
-  enterLoft, exitLoft, getLoftConfrontation, getLoftDialogueContext, getLoftSurveillance, readLoftLogUnderUv,
+  enterLoft, exitLoft, getLoftSurveillance, readLoftLogUnderUv,
   releaseLoftHatch, sabotageLoftPa, stepLoftUrgency, type LoftState } from '../systems/loftEngine';
 import { getReactiveRoomCallout } from '../systems/trustEffects';
 import {
   applyTapeDecode,
   attemptExitEscape,
   chooseBulkheadSeal,
-  chooseDialogueOption,
   collectKeyItem,
   collectTape,
   createInitialGameState,
@@ -44,7 +46,6 @@ import {
   mountExitWheel,
   startDialogue,
   togglePowerZone,
-  tryLinkContradiction,
   tryOpenSecretStash,
   tryUnlockArchiveCabinet,
   tryUnlockDormLocker,
@@ -56,7 +57,6 @@ import type {
   BulkheadChoice,
   DocumentId,
   DeckTapeId,
-  EvidenceId,
   FlashlightMode,
   GameState,
   InspectDocumentId,
@@ -386,6 +386,21 @@ export class GameApp {
       onPhoneKey: digit => this.sound.playFeaturePhoneKey(digit),
       onChooseBulkhead: (choice) => this.handleChooseBulkhead(choice),
       onChooseDialogue: (choiceId) => this.handleChooseDialogue(choiceId),
+      onCueStatement: (id, proof) => {
+        const next = cueStatement(this.state, id, proof);
+        this.sound.playKeypadBeep(next !== this.state);
+        if (next !== this.state) {
+          this.state = next;
+          if (!this.persist()) this.ui.toast('存档写入失败。这次标记只在本次游戏有效。', 'amber');
+        }
+        return this.state;
+      },
+      onReadStatement: id => {
+        this.sound.stopSpeech();
+        if (!id) return;
+        const { lines, speaker } = transcript(id);
+        if (speaker !== 'SYSTEM') this.sound.speakOptionalTts(lines.join(' '), speaker);
+      },
       onLinkContradiction: (a, b) => this.handleLinkContradiction(a, b),
       onUnlockHint: (hintId) => {
         this.state = unlockNextHintTier(this.state, hintId);
@@ -398,7 +413,7 @@ export class GameApp {
       },
       onSettingsChange: (patch) => this.applySettings(patch),
       onGraphicsQualityChange: (q) => this.applyGraphicsQuality(q, true),
-      hasSaveNow: () => hasSavedGame(),
+      hasSaveNow: hasOccupiedSaveSlot,
     });
 
     this.ui.setHasSave(hasSavedGame());
@@ -825,10 +840,10 @@ export class GameApp {
   private startNewInvestigation(action: 'start' | 'restart' = 'start'): void {
     const fresh: GameState = { ...createInitialGameState(), started: true, flashlightMode: 'white',
       expansion: restoreExpansion() };
-    const hadSave = hasSavedGame();
+    const hadSave = hasOccupiedSaveSlot();
     const saved = saveGameState(fresh);
     if (!saved && (action === 'restart' || hadSave)) {
-      this.ui.setHasSave(hadSave);
+      this.ui.setHasSave(hasSavedGame());
       this.ui.toast('新夜班存档写入失败，浏览器存储受限；当前进度已保留，可稍后重试。', 'amber');
       return;
     }
@@ -1449,6 +1464,10 @@ export class GameApp {
         this.handleOutdoorInteract(def as Act5InteractableDef);
       return;
     }
+    if (this.state.bulkheadChoice !== 'none' && (def.kind === 'intercom_chen' || def.kind === 'intercom_shen')) {
+      this.ui.toast('闸已落下。按了两次，通话灯都没亮。', 'default');
+      return;
+    }
     if (def.kind==='loft_fitting') return this.handleLoftFitting(def.id);
     if (def.roomId==='LOFT-08') return this.pickUpLoftEvidence(def.targetId ?? def.id);
     switch (def.kind) {
@@ -1508,9 +1527,14 @@ export class GameApp {
       }
       case 'intercom_chen': {
         if (def.id==='loft_grille') {
-          const branch=getLoftConfrontation(this.loft,this.state,'CHEN');
-          if (branch) this.startLoftDialogue(branch);
-          else this.ui.toast('网后只有管道里的一点回声。','default');
+          const next = speakThroughGrille(this.state);
+          if (next === this.state) this.ui.toast('网后只有管道里的一点回声。');
+          else {
+            this.state = next;
+            this.lastSpokenDialogueId = null;
+            this.maybeTriggerDialogueAudio();
+            this.persist();
+          }
           return;
         }
         if (!getLoftSurveillance(this.loft).chenPaLive) {
@@ -1951,107 +1975,59 @@ export class GameApp {
     this.maybeTriggerDialogueAudio();
   }
 
-  private startLoftDialogue(id: string): void {
-    this.state={...this.state,activeDialogueId:id,seenDialogues:this.state.seenDialogues.includes(id)
-      ? this.state.seenDialogues : [...this.state.seenDialogues,id]};
-    this.lastSpokenDialogueId=null;
-    this.maybeTriggerDialogueAudio();
-    this.persist();
-  }
-
   private handleChooseDialogue(choiceId: string): void {
-    if (this.act5.activeDialogueId) {
-      const before = this.act5;
-      const next = chooseAct5DialogueOption(before, choiceId);
-      if (next === before) return;
-      this.act5 = next;
-      if (next.shenOutcome !== before.shenOutcome) {
+    const before = this.state;
+    const yard = this.act5;
+    const result = resolveConversation(before, choiceId);
+    if (result.state === before) return;
+    this.state = result.state;
+    this.lastSpokenDialogueId = null;
+    if (yard.active) {
+      const next = this.act5;
+      if (next.shenOutcome !== yard.shenOutcome) {
         if (next.shenOutcome === 'distracted_driver') this.sound.playWrenchDrumClang(W.fuel_drums.position);
         if (next.lastCallout) this.ui.toast(EXPANSION_CALLOUTS[next.lastCallout], 'amber');
       }
       this.persist();
       if (next.ending !== 'none') return this.beginAct5Ending(next.ending);
-      if (!next.activeDialogueId) this.openOverlay('none');
-      else {
+      if (!next.activeDialogueId) {
+        this.openOverlay('none');
+        if (yard.guCallSource && next.recordings?.some(id => id.startsWith('ACT5_GU_')) && !next.policeCall) {
+          this.ui.toast('记录仪收到了他的原话。报警前按 [Tab]，在「记录仪摘录」里核对。', 'green');
+        }
+      } else {
         this.maybeTriggerDialogueAudio();
         this.ui.refresh(this.state);
       }
       return;
     }
-    const id=this.state.activeDialogueId;
-    if (choiceId==='ask_loft' && (id==='ACT4_FINAL_STANDOFF_CHEN' || id==='ACT4_FINAL_STANDOFF_SHEN') && !this.loft.playerInLoft) {
-      const branch=getLoftConfrontation(this.loft,this.state,id==='ACT4_FINAL_STANDOFF_CHEN'?'CHEN':'SHEN');
-      if (branch) this.startLoftDialogue(branch);
-      return;
+    if (this.state.flashlightMode !== before.flashlightMode) {
+      this.sound.playFlashlightClick();
+      this.player.setFlashlightMode(this.state.flashlightMode);
     }
-    if (id && Object.hasOwn(EXPANSION_DIALOGUES,id)) {
-      const choice=getExpansionDialogueChoices(id,getLoftDialogueContext(this.loft,this.state)).find(c=>c.id===choiceId);
-      if (!choice) return;
-      if (choice.nextNodeId) this.startLoftDialogue(choice.nextNodeId);
-      else {
-        this.state={...this.state,activeDialogueId:null};
-        if (EXPANSION_DIALOGUES[id].channel==='duct_handset') this.sound.playIntercomEnd();
-        this.lastSpokenDialogueId=null;
-        this.persist();
-      }
-      return;
-    }
-    const prevSolved = this.state.solvedContradictions;
-    const res = chooseDialogueOption(this.state, choiceId);
-    this.state = res.state;
-    this.announceAutoDeductions(prevSolved);
-    if (res.angerBurst) {
-      this.sound.playAlarmPulse();
-    }
-    if (!this.state.activeDialogueId) {
+    this.announceAutoDeductions(before.solvedContradictions);
+    if (result.angerBurst) this.sound.playAlarmPulse();
+    const prior = before.activeDialogueId;
+    if (!this.state.activeDialogueId && prior && EXPANSION_DIALOGUES[prior]?.channel !== 'through_grille') {
       this.sound.playIntercomEnd();
-      this.lastSpokenDialogueId = null;
-    } else {
-      this.lastSpokenDialogueId = null;
-      this.maybeTriggerDialogueAudio();
     }
-    if (res.triggeredBlackout) {
+    if (result.triggeredBlackout) {
       this.ui.toast('陈默拉断了全站总闸！立刻关手电 [F] 躲进掩体或暗处！', 'crimson');
     }
     this.checkActBannerAndDialogue();
     this.persist();
   }
 
-  private handleLinkContradiction(a: ExpansionEvidenceId, b: ExpansionEvidenceId): { matched: boolean; alreadySolved?: boolean; title?: string } {
-    const coreId=(id: ExpansionEvidenceId): id is EvidenceId=>Object.hasOwn(EVIDENCE_CATALOG,id);
-    if (!coreId(a) || !coreId(b)) {
-      const context=getLoftDialogueContext(this.loft,this.state);
-      const link=EXPANSION_CONTRADICTIONS.find(c=>context.solvedContradictions.includes(c.id)
-        && ((c.evidenceA===a && c.evidenceB===b) || (c.evidenceA===b && c.evidenceB===a)));
-      this.sound.playKeypadBeep(!!link);
-      this.ui.toast(link?'已印证：'+link.title:'这两条线索之间没有直接矛盾。',link?'green':'amber');
-      return link ? {matched:true,alreadySolved:true,title:link.title} : {matched:false};
-    }
-    const prevCount = this.state.solvedContradictions.length;
-    const next = tryLinkContradiction(this.state, a, b);
-    if (next.solvedContradictions.length > prevCount) {
-      this.state = next;
-      const solvedId = next.solvedContradictions[next.solvedContradictions.length - 1];
-      const spec = CONTRADICTIONS.find((c) => c.id === solvedId);
-      this.sound.playKeypadBeep(true);
-      this.ui.toast(`破绽已戳穿：${spec?.title ?? solvedId}`, 'crimson');
+  private handleLinkContradiction(a: ExpansionEvidenceId, b: ExpansionEvidenceId) {
+    const result = compareEvidence(this.state, a, b);
+    this.sound.playKeypadBeep(result.matched);
+    if (result.state !== this.state) {
+      this.state = result.state;
       this.persist();
-      return { matched: true, title: spec?.title };
     }
-    const already = CONTRADICTIONS.find((c) => {
-      const bMatches = [c.evidenceB, ...(c.alternateEvidenceB ? [c.alternateEvidenceB] : [])];
-      const direct = c.evidenceA === a && bMatches.includes(b);
-      const rev = c.evidenceA === b && bMatches.includes(a);
-      return (direct || rev) && this.state.solvedContradictions.includes(c.id);
-    });
-    if (already) {
-      this.sound.playKeypadBeep(true);
-      this.ui.toast(`「${already.title}」已自动记入卷宗。`, 'green');
-      return { matched: true, alreadySolved: true, title: already.title };
-    }
-    this.sound.playKeypadBeep(false);
-    this.ui.toast('这两条线索之间没有直接矛盾，换一组再比对。', 'amber');
-    return { matched: false };
+    this.ui.toast(result.matched ? '已印证 · ' + result.title : '这两条线索之间没有直接矛盾，换一组再比对。',
+      result.matched ? 'green' : 'amber');
+    return result;
   }
 
   private cameraPose(): CameraPose {
@@ -2127,13 +2103,14 @@ export class GameApp {
   }
 
   private fileEnding(endingId: ArchiveEndingId, game = this.state): void {
-    const loft = game.expansion?.loft;
+    const { loft, act5 } = game.expansion ?? {};
     const facts = getCaseDiscoveries(game);
     const archive = loadCaseArchive();
     const next = recordRunOutcome(archive, {
       endingId, elapsedSec: game.elapsedSec, contradictions: facts.solvedContradictions,
+      reported: reportedClip(act5),
       // V1 indexes physical evidence and deductions. Telephone events live in the playable V2 slot.
-      evidenceIds: facts.evidence.filter(id => !Object.hasOwn(ACT5_CALL_CLUES, id)),
+      evidenceIds: facts.evidence.filter(isArchiveEvidence),
       loftVisited: !!(game.loftVisited || (loft && (loft.playerInLoft || loft.paSabotaged || loft.lastPatrolStartMs !== null
         || loft.discoveredLoftDocs.length || loft.collectedLoftItems.length || loft.zhaoTape !== 'missing'))),
       act5Reached: !!game.expansion?.act5?.active,

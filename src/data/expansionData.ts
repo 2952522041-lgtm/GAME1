@@ -1,6 +1,7 @@
 import type {
   ContradictionSpec, DialogueNode, DocumentSpec, EvidenceId, HintTier, RoomId, TapeSpec,
 } from '../types';
+import { MEI_WITNESSES, type StatementId } from './testimonies';
 import type { ShenStance } from '../systems/trustEffects';
 
 export type ExpansionRoomId = 'LOFT-08' | 'SUR-08' | 'GATE-09';
@@ -210,6 +211,7 @@ export const EXPANSION_HINTS: (Omit<HintTier, 'act'> & { act: 4 | 5 })[] = [
 ];
 
 export interface ExpansionDialogueContext {
+  recordings?: readonly StatementId[];
   evidence: readonly ExpansionEvidenceId[];
   solvedContradictions: readonly string[];
   shenStance: ShenStance;
@@ -223,6 +225,7 @@ export interface ExpansionDialogueChoice {
   requiresAllEvidence?: ExpansionEvidenceId[];
   requiresContradiction?: string;
   requiresShenStance?: ShenStance;
+  requiresMeiName?: boolean;
   effect?: 'shen_wrench' | 'shen_key' | 'shen_leave' | 'gu_hush' | 'gu_refuse';
 }
 export interface ExpansionDialogueNode extends Omit<DialogueNode, 'speaker' | 'channel' | 'choices'> {
@@ -274,7 +277,7 @@ const pressReceipts: ExpansionDialogueChoice = { id: 'press_receipts', text: '�
   requiresEvidence: 'DOC-LEDGER', nextNodeId: 'ACT5_GU_LAST_RECEIPT' };
 const pressHorn: ExpansionDialogueChoice = { id: 'press_horn', text: '白胶布带子里，喇叭三短一长。谁定的？',
   requiresAnyEvidence: ['TAPE-ZHAO', 'CLUE-ZHAO-VOICE'], nextNodeId: 'ACT5_GU_HORN' };
-const pressWang: ExpansionDialogueChoice = { id: 'press_wang', text: '王磊说他照话封了门。白雾出来算谁的工？',
+const pressWang: ExpansionDialogueChoice = { id: 'press_wang', text: '王磊照话封了门。后头那一截带子，放给你听？',
   requiresEvidence: 'CLUE-WANG-TAPE', nextNodeId: 'ACT5_GU_WANG_RECORDING' };
 const pressPa: ExpansionDialogueChoice = { id: 'press_pa', text: '北阁活页夹上，拔了广播线也要填“在岗”？',
   requiresEvidence: 'DOC-LOFT-LOG', nextNodeId: 'ACT5_GU_PA' };
@@ -379,7 +382,17 @@ const expansionNodes: ExpansionDialogueNode[] = [
   guCall('ACT5_GU_ZHOU', ['周海的表停在 23:12。饭盒先寄存。他本人那一栏，请家属空着。']),
   guCall('ACT5_GU_HAND', ['我认底联上的章。换只手，章还是那个章。']),
   guCall('ACT5_GU_LIN', ['林博士的眼镜报过损。报损单上没有撬棍这一项。']),
-  guCall('ACT5_GU_MEI', ['我手里只有零四。你说的这个名字，没有地方填。']),
+  guCall('ACT5_GU_MEI', ['看守当班。零四的东西家里已经领了，签领簿上有字。'], [
+    { id: 'say_mei', text: '小梅。她妈签的字，你看见了？', requiresMeiName: true, nextNodeId: 'ACT5_GU_MOTHER' },
+    askMore, hangUp,
+  ]),
+  guCall('ACT5_GU_MOTHER', ['“她妈不识字。大拇指蘸的印泥，按在自愿离站那一栏。”',
+    '车里有人喊了一声顾总。暖风停了。'], [
+    { id: 'find_gate', text: '你们只写零四。她妈怎么找到山口的？', nextNodeId: 'ACT5_GU_POSTER' },
+    askMore, hangUp,
+  ]),
+  guCall('ACT5_GU_POSTER', ['她把寻人启事贴到亭子窗上。说右脚鞋尖是蓝线补的。我还叫门卫拿水泡了半天才刮下来。',
+    '“许师傅，刚才那段，您倒回去，替我抹了。”'], [askMore, askTerms, hangUp]),
   guCall('ACT5_GU_PAY', ['十四张都有手印。许师傅，您手湿，别去抹那个红印。'], [askMore, pressReceipts, hangUp]),
   guCall('ACT5_GU_GATE', ['铁柜是清源的。东西是寄存的。你看柜门上那张纸。'], [
     { id: 'horn', text: '山口三短一长。你接的是封袋，送的是人。', requiresContradiction: 'gate-exchange', nextNodeId: 'ACT5_GU_BAGS' },
@@ -414,7 +427,8 @@ export const EXPANSION_DIALOGUES: Record<string, ExpansionDialogueNode> = Object
 export function getExpansionDialogueChoices(nodeId: string | null, context: ExpansionDialogueContext): ExpansionDialogueChoice[] {
   if (!nodeId || !Object.hasOwn(EXPANSION_DIALOGUES, nodeId)) return [];
   return EXPANSION_DIALOGUES[nodeId].choices.filter(choice =>
-    (!choice.requiresShenStance || choice.requiresShenStance === context.shenStance)
+    (!choice.requiresMeiName || context.recordings?.some(id => MEI_WITNESSES.includes(id)))
+    && (!choice.requiresShenStance || choice.requiresShenStance === context.shenStance)
     && (!choice.requiresEvidence || context.evidence.includes(choice.requiresEvidence))
     && (!choice.requiresAnyEvidence || choice.requiresAnyEvidence.some(id => context.evidence.includes(id)))
     && (!choice.requiresAllEvidence || choice.requiresAllEvidence.every(id => context.evidence.includes(id)))

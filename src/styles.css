@@ -1976,3 +1976,85 @@ canvas.webgl-stage {
   line-height: 1.85;
 }
 .boot-error-card .btn { padding: 11px 30px; }
+
+/* CAM-04's clip register sits beside Xu's carbon-copy statement sheet. */
+.dialogue-lines .wang-cut { color: #e8cda4; font-size: .9em; }
+.recorder {
+  --brass: #d6aa67; --ink: #302f26;
+  display: grid; grid-template-columns: minmax(206px, 29%) minmax(0, 1fr);
+  gap: clamp(12px, 2.1vw, 24px); align-items: start;
+}
+.rec-index {
+  padding: 10px; border: 1px solid; border-color: #596461 #1c2223 #131719 #515954;
+  background: linear-gradient(114deg, #333b3a, #191f21); box-shadow: 0 4px 9px #0005;
+}
+.rec-brand {
+  display: flex; align-items: center; gap: 10px; padding: 4px 3px 12px;
+  color: #ced5c8; font: 600 13px/1.3 var(--font-mono);
+}
+.rec-brand::after {
+  content: ''; flex: 1; height: 10px; background: repeating-linear-gradient(90deg, #0f1315 0 2px, #49504c 2px 3px, transparent 3px 5px);
+}
+.rec-clips {
+  max-height: clamp(160px, 42dvh, 399px); overflow: auto; border: 2px inset #434c47;
+  scrollbar-width: thin; scrollbar-color: #748078 #101613; background: #101613;
+}
+.rec-track {
+  width: 100%; display: flex; gap: 12px; padding: 12px; align-items: center;
+  font: 14px/1.45 var(--font-sans); text-align: left; color: #afc4b3; background: transparent;
+  border: 0; border-bottom: 1px solid #344339; cursor: pointer;
+}
+.rec-number { font: 18px var(--font-mono); color: var(--brass); }
+.rec-track-text { display: grid; gap: 1px; }
+.rec-track-text small { font-size: 12px; }
+.rec-track.is-cued::after { content: '◆'; margin-left: auto; color: var(--brass); }
+.rec-track:hover { background: #203028; }
+.rec-track[aria-pressed=true] { background: #afc4ad; color: #11281d; }
+.rec-track[aria-pressed=true] .rec-number, .rec-track[aria-pressed=true]::after { color: #723123; }
+.rec-blank { color: #a7b8aa; text-align: center; padding: 16px 0; }
+.rec-sheet {
+  position: relative; isolation: isolate; min-height: 295px; padding: 18px clamp(18px, 3vw, 40px) 12px;
+  color: var(--ink); background: linear-gradient(99deg, #c9be9e, #e2d9bc 6%, #d3c6a3 75%, #cbc0a1);
+  box-shadow: inset 0 0 20px #84663738, 2px 3px #8e876f, 3px 6px #605d50, 0 10px 20px #0006;
+}
+.rec-sheet::before {
+  content: ''; position: absolute; inset: 0 auto 0 7px; width: 6px; pointer-events: none;
+  background: radial-gradient(circle, #3d3a30 0 2px, #f0e8cd99 2px 3px, transparent 3px) center top/6px 24px;
+}
+.rec-heading { display: flex; align-items: center; gap: 8px; font: 13px/1.65 var(--font-mono); }
+.rec-heading span:first-child { flex: 1; }
+.rec-prompt { margin: 12px 0 0; color: #544535; font: 14px/1.6 var(--font-sans); }
+.rec-quote {
+  margin: 10px 0 18px; padding: 8px 0 0; border-top: 3px double #635c4b;
+  font: 600 clamp(16px, 1.4vw, 20px)/1.95 var(--font-serif); color: #202620;
+  background: repeating-linear-gradient(transparent 0 calc(1.95em - 1px), #3b453c38 calc(1.95em - 1px) 1.95em) 0 8px;
+}
+.rec-work h3 { margin: 0 0 12px; font-size: 15px; line-height: 1.6; }
+.rec-match, .rec-answer { font-size: 15px; line-height: 1.85; }
+.rec-answer { padding: 7px 0; color: #5c241c; border-top: 1px dashed #79745d; }
+.rec-options { display: grid; grid-template-columns: 1fr 1fr; gap: 7px; }
+.rec-sheet button {
+  background: #fffbe42e; border: 1px solid #6f6c58; text-align: left; padding: 6px 10px;
+  color: #28281e; font: 14px/1.6 var(--font-sans); cursor: pointer;
+}
+.rec-sheet button:hover { background: #37382e; color: #f5edd4; }
+.rec-sheet .rec-read { padding: 2px 8px; font-size: 12px; }
+.rec-sheet .rec-option.is-rejected { text-decoration: line-through; }
+.rec-feedback { color: #782f22; min-height: 24px; margin-top: 6px; font: bold 13px/1.6 var(--font-sans); }
+.rec-stamp {
+  float: right; transform: rotate(-7deg); padding: 4px 8px 4px 12px; margin: 5px 4px 10px 18px;
+  letter-spacing: .24em; font: bold 20px/1.5 var(--font-serif); color: #8e3930; border: 4px double;
+}
+.rec-register { margin: 24px 0 0; color: #ddd3bb; line-height: 1.65; font-size: 14px; }
+.recorder :focus-visible, .case-tabs :focus-visible { outline: 2px solid #efbf77; outline-offset: -3px; }
+.rec-sheet :focus-visible, .rec-track[aria-pressed=true]:focus-visible { outline-color: #893c2c; }
+.sub07-large-subtitles .rec-quote { font-size: 22px; color: #101610; }
+@media (max-width: 700px) {
+  .recorder { grid-template-columns: 1fr; }
+  .rec-clips { display: flex; }
+  .rec-track { min-width: max-content; width: auto; padding: 6px 10px; }
+  .rec-options { grid-template-columns: 1fr; }
+  .rec-register { margin-top: 16px; }
+  .case-tabs { padding-inline: 8px; }
+  .case-tab { padding: 7px 6px; font-size: 12px; }
+}

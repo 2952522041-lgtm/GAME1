@@ -7,7 +7,7 @@ import { getAct5EndingScene } from '../src/systems/act5Engine';
 import { CASE_ARCHIVE_KEY, loadCaseArchive } from '../src/systems/dossierArchive';
 import { loadGameState, restoreExpansion, SAVE_KEY, saveGameState } from '../src/systems/saveSystem';
 import { attemptExitEscape, chooseBulkheadSeal, collectKeyItem, createInitialGameState, discoverDocument,
-  mountExitWheel, tryOpenSecretStash } from '../src/systems/storyEngine';
+  mountExitWheel, tryOpenSecretStash, tryUnlockArchiveCabinet, triggerAct3Blackout } from '../src/systems/storyEngine';
 import type { BulkheadChoice, GameState } from '../src/types';
 import { ViewNode } from './helpers/viewNode';
 
@@ -318,6 +318,48 @@ describe('yard, evidence and phone circuits', () => {
     cabinet(); button('使用三号柜黄铜钥匙开锁').click();
     expect(loadGameState()?.expansion?.act5?.gateCabinetUnlocked).toBe(true);
   });
+  it('turns off the actual lamp as well as the checkpoint when the blackout response says to hide', () => {
+    const cut = triggerAct3Blackout({ ...createInitialGameState(), started: true, flashlightMode: 'white' });
+    expect(saveGameState(cut)).toBe(true);
+    continueFromTitle();
+    press('Digit1');
+    expect(app['player'].flashlightMode).toBe('off');
+    expect(loadGameState()).toMatchObject({ flashlightMode: 'off', activeDialogueId: null });
+  });
+
+  it('matches a spoken name to the photograph and files an emergency recording without the ledger', () => {
+    const game = discoverDocument(tryUnlockArchiveCabinet(exitSave('SEAL_CHEN'), '0419'), 'DOC-PHOTO');
+    crank(game);
+    qa().teleport!([24.85,3.47,-.45]); frame();
+    clickText('把那张相片'); clickText('把钥匙留下');
+    junction(); gatePhone(); button('接听').click();
+    clickText('三年前的夜班'); clickText('04号上椅子'); clickText('小梅。');
+    continueFromTitle();
+    clickText('怎么找到山口'); button('挂断').click();
+    press('Tab'); clickText('记录仪摘录');
+    expect(root.querySelector('.rec-quote').text).toContain('蓝线');
+    clickText('王磊', root.querySelector('.rec-options'));
+    expect(root.querySelector('.rec-feedback').text).toContain('对不上');
+    clickText('拍立得', root.querySelector('.rec-options'));
+    expect(loadGameState()?.expansion?.act5?.priority).toBe('ACT5_GU_POSTER');
+    button('撤下这段').click();
+    expect(outside().priority).toBeNull();
+    clickText('拍立得', root.querySelector('.rec-options'));
+    press('Escape'); continueFromTitle();
+    gatePhone(); button('拨打 110 报警').click();
+    expect(root.querySelector('.exp-lcd').text).toContain('右脚鞋尖');
+    button('收起').click(); press('Tab');
+    expect(root.querySelectorAll('.rec-option')).toHaveLength(0);
+    press('Escape'); barrier();
+    expect(outside().ending).toBe('act5_full_reckoning');
+    frame(12);
+    expect(root.querySelector('.ending-story').text).toContain('罗冬梅');
+    expect(root.querySelector('.ending-story').text).not.toContain('总账');
+    expect(loadCaseArchive().runs.at(-1)?.reported).toBe('ACT5_GU_POSTER');
+    root.querySelector('.js-archive-gallery').click();
+    expect(root.querySelector('.ag-pages').text).toContain('罗冬梅');
+  });
+
   it('uses 0919, inspects both real props, resumes Gu’s evidence branches and reports from the ridge', () => {
     const game = exitSave('SEAL_CHEN',true);
     game.expansion!.loft!.discoveredLoftDocs.push('DOC-GU-DISPATCH');

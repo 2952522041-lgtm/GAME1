@@ -1,3 +1,4 @@
+import { STATEMENTS } from '../src/data/testimonies';
 import { describe, expect, it } from 'vitest';
 import {
   CHARACTER_DOSSIERS, CONTRADICTIONS, CORE_TRUTHS, DIALOGUES, DOCUMENTS, ENDING_SCENES, EVIDENCE_CATALOG,
@@ -112,9 +113,12 @@ describe('dialogue entry points, gates and exits', () => {
     for (const node of Object.values(EXPANSION_DIALOGUES)) {
       const visible = new Set<string>();
       for (const shenStance of stances) {
-        const context: ExpansionDialogueContext = { shenStance, evidence: allProof, solvedContradictions: allLinks };
+        const context: ExpansionDialogueContext = { recordings: ['ACT5_SHEN_PHOTO'], shenStance, evidence: allProof, solvedContradictions: allLinks };
         for (const c of getExpansionDialogueChoices(node.id, context)) {
           visible.add(c.id);
+          if (c.requiresMeiName) {
+            expect(getExpansionDialogueChoices(node.id, { ...context, recordings: [] })).not.toContain(c);
+          }
           if (c.requiresContradiction) {
             expect(getExpansionDialogueChoices(node.id, { ...context, solvedContradictions: [] })).not.toContain(c);
           }
@@ -147,7 +151,8 @@ describe('dialogue entry points, gates and exits', () => {
         chenTrust: trust, shenTrust: trust }, []);
     }
     for (const shenStance of stances) for (const evidence of [[], allProof]) {
-      const context = { shenStance, evidence, solvedContradictions: evidence.length ? allLinks : [] };
+      const context: ExpansionDialogueContext = { shenStance, evidence, solvedContradictions: evidence.length ? allLinks : [],
+        recordings: evidence.length ? ['ACT3_SHEN_ICE'] : [] };
       const seen = new Set<string>();
       function followExpansion(id: string) {
         if (seen.has(id)) return;
@@ -363,7 +368,7 @@ describe('field notes in the order Xu can learn them', () => {
 
 describe('papers, dates and successive hints', () => {
   it('keeps every authored line printable and free of stray engineering units', () => {
-    checkCopy({ DOCUMENTS, TAPES, DIALOGUES, EVIDENCE_CATALOG, CHARACTER_DOSSIERS, HINT_TIERS, POWER_ZONES,
+    checkCopy({ STATEMENTS, DOCUMENTS, TAPES, DIALOGUES, EVIDENCE_CATALOG, CHARACTER_DOSSIERS, HINT_TIERS, POWER_ZONES,
       CORE_TRUTHS, CONTRADICTIONS, ENDING_SCENES, EXPANSION_DOCUMENTS, EXPANSION_TAPES, EXPANSION_ITEMS, ACT5_CALL_CLUES,
       EXPANSION_DIALOGUES, EXPANSION_CONTRADICTIONS, EXPANSION_HINTS, EXPANSION_CALLOUTS, EXPANSION_ROOMS, waypoints: W,
       EXPANSION_ENDINGS, EXPANSION_ENDING_DETAILS, ACT5_TITLE, GATE_CABINET_CARD, ALL_ENDINGS_CATALOG, FORENSIC_TIMELINE }, 'case');

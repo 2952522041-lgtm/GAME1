@@ -111,7 +111,7 @@ describe('live watch', () => {
         screen.draw(source.mode === 'archive' && source.clip.image === 'snow' ? null : pixels, source, s);
       };
       Object.assign(ui, { activeOverlay: 'cctv_monitor', modalLayer: modal, caseScroll: new Map(),
-        renderedModalKey: '', cctvPans: [0,0,0,0], cb: { onCctvFrame: frame, onCctvSwitch() {}, onCctvServo() {} } });
+        renderedModalKey: '', cctvPans: [0,0,0,0], cb: { onCloseOverlay: vi.fn(), onCctvFrame: frame, onCctvSwitch() {}, onCctvServo() {} } });
       ui['renderModal'](state);
       expect(sources).toEqual([{ mode: 'live', channel: 0, pan: 0 }]);
       const canvas = fields[0].canvas, g = canvas.getContext('2d')!;

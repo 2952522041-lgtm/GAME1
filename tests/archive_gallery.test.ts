@@ -64,9 +64,11 @@ describe('case index and forensic chronology', () => {
       '2004-10-20', '2004-11-14 23:00', '2004-11-15 04:12', '2004-11-15 04:xx',
     ]);
     expect(new Set(FORENSIC_TIMELINE.map(event => event.id)).size).toBe(9);
-    const subjects = ['周海', '周海', '04号小梅', '赵建国', '王磊', '王磊', '许明', '北阁', '顾承安'];
+    const subjects = ['周海', '周海', '04号', '赵建国', '王磊', '王磊', '许明', '北阁', '顾承安'];
     FORENSIC_TIMELINE.forEach((event, i) => expect(event.title + event.summary).toContain(subjects[i]));
     expect(FORENSIC_TIMELINE[2].summary).toContain('林博士');
+    // Neither a reflection nor the shift tape supplies the name heard from Shen.
+    expect(FORENSIC_TIMELINE[2].summary).not.toMatch(/小梅|罗冬梅/);
   });
 
   const sources: { id: string; proof: ExpansionEvidenceId[]; insufficient: ExpansionEvidenceId[] }[] = [

@@ -186,11 +186,16 @@ export function tryOpenSecretStash(state: GameState): GameState {
   return collectKeyItem(opened, 'ITEM-WHEEL-BACKUP');
 }
 
+export function matchesEvidencePair<T extends string>(
+  link: { evidenceA: T; evidenceB: T; alternateEvidenceB?: T }, a: T, b: T,
+) {
+  const other = link.evidenceA === a ? b : link.evidenceA === b ? a : null;
+  return other === link.evidenceB || other === link.alternateEvidenceB;
+}
+
 export function tryLinkContradiction(state: GameState, evA: EvidenceId, evB: EvidenceId): GameState {
   if (state.ending !== 'none' || !state.discoveredEvidence.includes(evA) || !state.discoveredEvidence.includes(evB)) return state;
-  const link = CONTRADICTIONS.find(({ evidenceA, evidenceB, alternateEvidenceB }) =>
-    (evA === evidenceA && (evB === evidenceB || evB === alternateEvidenceB))
-    || (evB === evidenceA && (evA === evidenceB || evA === alternateEvidenceB)));
+  const link = CONTRADICTIONS.find(c => matchesEvidencePair(c, evA, evB));
   if (!link || state.solvedContradictions.includes(link.id)) return state;
   return { ...state, solvedContradictions: add(state.solvedContradictions, link.id) };
 }
@@ -214,7 +219,8 @@ function canUnmaskChen(state: GameState): boolean {
     || (state.discoveredEvidence.includes('CLUE-ZHOU-DEAD') && state.discoveredEvidence.includes('CLUE-CHEN-LEFT-HAND'));
 }
 export function startDialogue(state: GameState, nodeId: string): GameState {
-  if (state.ending !== 'none' || !Object.hasOwn(DIALOGUES, nodeId) || state.activeDialogueId === nodeId) return state;
+  if (state.ending !== 'none' || state.bulkheadChoice !== 'none' || state.expansion?.act5?.active
+    || !Object.hasOwn(DIALOGUES, nodeId) || state.activeDialogueId === nodeId) return state;
   const node = DIALOGUES[nodeId];
   if (node.triggersBlackout) return canUnmaskChen(state) ? triggerAct3Blackout(state) : state;
   if (node.act > state.act || (node.act < 3 && state.horror.act3Triggered)) return state;
@@ -245,6 +251,7 @@ export function chooseDialogueOption(state: GameState, choiceId: string): {
     ...state, activeDialogueId: null,
     chenTrust: trust(state.chenTrust, choice.chenTrustDelta), shenTrust: trust(state.shenTrust, choice.shenTrustDelta),
   };
+  if (state.activeDialogueId === 'ACT3_CHEN_UNMASKED' && choice.id === 'hide') next.flashlightMode = 'off';
   if (choice.unlocksEvidence) {
     if (Object.hasOwn(DOCUMENTS, choice.unlocksEvidence)) next = discoverDocument(next, choice.unlocksEvidence as DocumentId);
     else next = withEvidence(next, choice.unlocksEvidence);

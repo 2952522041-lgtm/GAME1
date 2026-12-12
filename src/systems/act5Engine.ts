@@ -3,6 +3,7 @@ import {
   GATE_CABINET_CODE, getExpansionDialogueChoices, getExpansionRoomAt,
   type Act5Ending, type ExpansionCalloutId, type ExpansionEvidenceId, type ExpansionPoint, type ExpansionWaypointId,
 } from '../data/expansionData';
+import { isStatement, STATEMENTS, type StatementId } from '../data/testimonies';
 import type { FlashlightMode, GameState } from '../types';
 import { createInitialLoftState, getLoftDialogueContext, type LoftState } from './loftEngine';
 import { attemptExitEscape } from './storyEngine';
@@ -37,6 +38,9 @@ export interface Act5State {
   gateLineConnected: boolean;
   gateCabinetUnlocked: boolean;
   policeCall: PolicePhone | null;
+  /** The underground log is copied at the sill. New replies stay here even after hanging up. */
+  recordings?: StatementId[];
+  priority?: StatementId | null;
   vanPatrol: VanPatrol;
   ending: Act5Ending | 'none';
   hushCause: 'money' | 'caught' | null;
@@ -45,20 +49,13 @@ export interface Act5State {
 /** Optional siblings of the existing V2 game payload in an outer save envelope. */
 export interface ExpansionProgress { loft?: LoftState; act5?: Act5State }
 
-export function getCaseDiscoveries(game: GameState) {
-  const context = getLoftDialogueContext(game.expansion?.loft ?? createInitialLoftState(), game);
-  const yard = game.expansion?.act5;
-  return {
-    evidence: [...new Set([...context.evidence, ...(yard?.evidence ?? [])])],
-    solvedContradictions: [...new Set([...context.solvedContradictions, ...(yard?.solvedContradictions ?? [])])],
-  };
-}
+export { getCaseDiscoveries } from './caseFile';
 
 export function createInitialAct5State(): Act5State {
   return {
     active: false, elapsedSec: 0, route: null, playerPos: [...W.exit_sill.position], evidence: [], solvedContradictions: [], shenStance: 'cautious',
     shenOutcome: 'absent', activeDialogueId: null, guCallSource: null, yardBreakerOff: false,
-    gateLineConnected: false, gateCabinetUnlocked: false, policeCall: null, ending: 'none', hushCause: null, lastCallout: null,
+    gateLineConnected: false, gateCabinetUnlocked: false, policeCall: null, recordings: [], priority: null, ending: 'none', hushCause: null, lastCallout: null,
     vanPatrol: { loopTick: 0, lightTick: 0, remainderSec: 0, detection: 0, catches: 0, graceTicks: 0, diversion: null },
   };
 }
@@ -74,7 +71,7 @@ export function enterAct5FromExit(state: Act5State, game: GameState, loft: LoftS
   const evidence = new Set(context.evidence);
   // Older completed survival saves can predate the copy Shen passes through the small window.
   if (route === 'SEAL_CHEN') evidence.add('TAPE-WANG');
-  return { ...state, active: true, route, evidence: [...evidence], solvedContradictions: [...context.solvedContradictions],
+  return { ...state, active: true, route, recordings: game.seenDialogues.filter(isStatement), evidence: [...evidence], solvedContradictions: [...context.solvedContradictions],
     shenStance: context.shenStance, shenOutcome: route === 'SEAL_CHEN' ? 'waiting' : 'absent', lastCallout: 'yard_arrival' };
 }
 
@@ -216,12 +213,18 @@ export function strikeFuelDrums(state: Act5State): Act5State {
 export function getAct5DialogueChoices(state: Act5State) {
   return state.route && state.ending === 'none' ? getExpansionDialogueChoices(state.activeDialogueId, state) : [];
 }
+function hearReply(state: Act5State, activeDialogueId: string): Act5State {
+  const recordings = state.recordings ?? [];
+  if (!isStatement(activeDialogueId) || recordings.includes(activeDialogueId)) return { ...state, activeDialogueId };
+  return { ...state, activeDialogueId, recordings: [...recordings, activeDialogueId] };
+}
+
 export function resolveShenRainChoice(state: Act5State, choiceId: string): Act5State {
   if (state.route !== 'SEAL_CHEN' || state.shenOutcome !== 'waiting' || !state.activeDialogueId
     || EXPANSION_DIALOGUES[state.activeDialogueId]?.speaker !== 'SHEN') return state;
   const choice = getAct5DialogueChoices(state).find(option => option.id === choiceId);
   if (!choice) return state;
-  if (choice.nextNodeId) return { ...state, activeDialogueId: choice.nextNodeId };
+  if (choice.nextNodeId) return hearReply(state, choice.nextNodeId);
   switch (choice.effect) {
     case 'shen_wrench':
       return divertDriver({ ...state, activeDialogueId: null, shenOutcome: 'distracted_driver', lastCallout: 'wrench_thrown' }, 'shen_wrench');
@@ -238,7 +241,7 @@ export function resolveGuPhoneChoice(state: Act5State, choiceId: string): Act5St
   if (!state.guCallSource || !state.activeDialogueId || EXPANSION_DIALOGUES[state.activeDialogueId]?.speaker !== 'GU') return state;
   const choice = getAct5DialogueChoices(state).find(option => option.id === choiceId);
   if (!choice) return state;
-  if (choice.nextNodeId) return { ...state, activeDialogueId: choice.nextNodeId };
+  if (choice.nextNodeId) return hearReply(state, choice.nextNodeId);
   if (choice.effect === 'gu_hush') return { ...state, activeDialogueId: null, ending: 'act5_hushed_disappearance', hushCause: 'money' };
   return choice.effect === 'gu_refuse' ? { ...state, activeDialogueId: null } : state;
 }
@@ -350,10 +353,25 @@ export function stepAct5Stealth(state: Act5State, input: Act5StealthInput, dtSec
   return next;
 }
 
+function verifiedClip(state: Act5State): StatementId | undefined {
+  const id = state.priority;
+  if (isStatement(id) && state.recordings?.includes(id) && state.evidence.includes(STATEMENTS[id].proof)) return id;
+}
+
+/** On the dual-seal route the investigator can also hand over the recorder to the dawn patrol. */
+export function reportedClip(state?: Act5State): StatementId | undefined {
+  if (!state || state.ending === 'none' || (!state.policeCall && state.ending === 'act5_hushed_disappearance')) return;
+  return verifiedClip(state);
+}
+
 export function attemptAct5Escape(state: Act5State): Act5State {
   if (!freeToAct(state) || !atAct5Waypoint(state, 'road_barrier')) return state;
   if (!state.policeCall && state.route !== 'SEAL_BOTH') return withCue(state, 'barrier_locked');
-  const full = state.route === 'SEAL_BOTH' || (state.evidence.includes('DOC-LEDGER') && state.evidence.includes('DOC-GU-STUB'));
+  // A corroborated admission on the emergency line gives officers grounds to recover the third drawer.
+  const id = verifiedClip(state);
+  const statement = id && STATEMENTS[id];
+  const recorded = state.policeCall && statement && 'implicatesGu' in statement && statement.implicatesGu;
+  const full = recorded || state.route === 'SEAL_BOTH' || (state.evidence.includes('DOC-LEDGER') && state.evidence.includes('DOC-GU-STUB'));
   return { ...state, ending: full ? 'act5_full_reckoning' : 'act5_dawn_witness',
     shenOutcome: state.shenOutcome === 'waiting' ? 'fled' : state.shenOutcome };
 }
@@ -365,7 +383,14 @@ export function getAct5EndingScene(state: Act5State): { title: string; lines: st
   if (state.ending === 'act5_full_reckoning') {
     if (!state.gateCabinetUnlocked) lines.splice(1, 0, EXPANSION_ENDING_DETAILS.policeDrawer);
     if (!state.policeCall) lines.unshift(EXPANSION_ENDING_DETAILS.dawnRound);
-    lines.push(EXPANSION_ENDING_DETAILS[state.route === 'SEAL_BOTH' ? 'both' : 'ledger']);
+    if (state.route === 'SEAL_BOTH') lines.push(EXPANSION_ENDING_DETAILS.both);
+    else if (state.evidence.includes('DOC-LEDGER')) lines.push(EXPANSION_ENDING_DETAILS.ledger);
+    else lines.push('接警台传来一段录音。民警把顾承安的原话放给司机听，问他车里还坐过谁。');
+  }
+  const clip = reportedClip(state);
+  if (clip) {
+    if (state.ending !== 'act5_hushed_disappearance') lines.push(STATEMENTS[clip].coda);
+    else lines.push('接警台还留着许明放过来的那段录音。值早班的人把事故簿翻回上一页，重新拨了山口的电话。');
   }
   return { title: scene.title, lines };
 }

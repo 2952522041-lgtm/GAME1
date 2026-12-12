@@ -1,3 +1,4 @@
+import { STATEMENTS, isStatement } from '../data/testimonies';
 import { EXPANSION_DIALOGUES, GATE_CABINET_CARD, GATE_CABINET_CODE, type ExpansionRoomId } from '../data/expansionData';
 import { ACT5_PATROL, callAct5Police, getAct5DialogueChoices, type Act5State, type PolicePhone } from '../systems/act5Engine';
 import { LOFT_TIMING, type LoftState } from '../systems/loftEngine';
@@ -86,6 +87,7 @@ export function renderFeaturePhonePanel(container: HTMLElement, props: FeaturePh
     } else if (node?.speaker === 'GU') {
       title.textContent = '通话中 · ' + node.speakerLabel;
       for (const line of node.lines) body.append(el('p', '', line));
+      if (isStatement(node.id)) body.append(el('strong', '', '● 记录仪已摘录'));
       const list = el('div', 'exp-choices');
       const choices = getAct5DialogueChoices(state).filter(choice => choice.id !== 'hang_up');
       choices.forEach((choice, index) => {
@@ -111,7 +113,11 @@ export function renderFeaturePhonePanel(container: HTMLElement, props: FeaturePh
     bars = (connected === 'ridge_signal' || (ready && source === 'ridge_signal')) ? 2 : 0;
     if (connected) {
       title.textContent = '110 · 已接通';
-      body.append(el('p', '', '许明：七号封存站，山口网门。'),
+      if (state.priority) {
+        body.append(el('strong', '', '已外放 · ' + STATEMENTS[state.priority].title),
+          el('p', '', '接警员　' + STATEMENTS[state.priority].dispatch),
+          el('p', '', '七号站山口。留在网门里等。'));
+      } else body.append(el('p', '', '许明：七号封存站，山口网门。'),
         el('p', '', connected === 'gate_phone' ? '接警员：地址记下了。把摇柄搁下，到网门里等车灯。'
           : '接警员：七号站山口。听清了，你留在网门里面。'));
     } else {
@@ -119,6 +125,9 @@ export function renderFeaturePhonePanel(container: HTMLElement, props: FeaturePh
       const number = el('output', 'exp-dial-number', '110');
       number.setAttribute('aria-label', '待拨号码');
       body.append(number);
+      if (ready && state.recordings?.length) body.append(el('p', '', state.priority
+        ? '接通后外放「' + STATEMENTS[state.priority].title + '」。收起后可在卷宗更换。'
+        : '只报地址。想附上原话，先收起电话，按 Tab 核对摘录。'));
       if (!ready) {
         let reason = noService;
         if (state.activeDialogueId) reason = '线路占用 · 先结束通话';

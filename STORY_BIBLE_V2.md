@@ -1,5 +1,7 @@
 # SUB-07: NIGHT CLEARANCE (七号封存站：夜班清场) — V2 Master Story Bible & Architecture Spec
 
+> 这份原案记录了地下四幕的早期设计。当前版本包括北阁和地表第五幕，共有七种结局。关于现场摘录、证人追问、报警与归档的现行规则，请看[调查系统与编剧说明（含剧透）](docs/INVESTIGATION.md)。
+
 ## 1. Core Creative Pivot (Zero Jargon, Zero Supernatural, Maximum Human Dread)
 - **Title**: 《七号封存站：夜班清场 / SUB-07: NIGHT CLEARANCE》
 - **Genre**: Grounded 3D First-Person Psychological & Survival Crime-Scene Horror (Three.js PBR WebGL + Procedural 3D Spatial Audio)

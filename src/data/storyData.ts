@@ -67,7 +67,7 @@ export const DOCUMENTS: Record<DocumentId, StoryDocument> = {
       '分线：一主廊、二宿档、三隔离、四地表主闸。',
     ],
     backText: ['周海留字：陈默，抽烟上楼去，我吸入器见底了。'],
-    summary: '老柴油机带不动大负荷；周海怕烟，常备吸入器。', unlocksEvidence: ['DOC-PUMP-LOG'],
+    summary: '老柴油机带不动大负荷。挂绳掩着背面的一行字。', unlocksEvidence: ['DOC-PUMP-LOG'],
   },
   'ITEM-ZHOU-REMAINS': {
     id: 'ITEM-ZHOU-REMAINS', title: '格栅下周海的遗物', subtitle: '一直没人来领的饭盒', roomId: 'PWR-03', kind: 'remains',
@@ -104,7 +104,7 @@ export const DOCUMENTS: Record<DocumentId, StoryDocument> = {
     id: 'DOC-LETTER', title: '没寄出去的家书', subtitle: '周海的柜子 · 信纸里面夹着一页日记', roomId: 'DOR-04', kind: 'diary',
     frontText: [
       '秀珍，十一月十四日说好回家换被，别等我。',
-      '“白纸”拿活人试镇静剂，沈岚捆人时替姑娘摘了眼镜。',
+      '“白纸”拿活人试镇静剂，沈岚替04号姑娘摘下眼镜，才动手捆人。',
       '林博士要停手，陈默却问顾先生，夜班的也算吗？',
     ],
     backText: ['要是他们说瓦斯泄漏，你就把这封信拿出来。'],
@@ -128,7 +128,7 @@ export const DOCUMENTS: Record<DocumentId, StoryDocument> = {
     ],
     backText: ['放大玻璃倒影，按住04号扣紧皮带的人是沈岚。'],
     uvFrontText: ['玻璃照出了胸牌上的“沈岚”，就在04号脸边。'],
-    summary: '走廊空无一人，观察窗玻璃却映着半张人脸。', unlocksEvidence: ['DOC-PHOTO'],
+    summary: '空走廊的玻璃里映着半张人脸。04号掉了一只鞋。', unlocksEvidence: ['DOC-PHOTO'],
     backUnlocksEvidence: ['CLUE-PHOTO-REFLECTION'], uvUnlocksEvidence: ['CLUE-PHOTO-REFLECTION'],
   },
   'DOC-SCRATCH': {
@@ -180,33 +180,47 @@ export const CONTRADICTIONS: StoryContradiction[] = [
   { id: 'dead-zhou', title: '是谁在替死人交班', evidenceA: 'ITEM-ZHOU-REMAINS', evidenceB: 'DOC-SLOT-NOTE', alternateEvidenceB: 'DOC-LETTER', exposesCharacter: 'CHEN',
     conclusion: '表停在 23:12。周海的骨头还在格栅下，今晚替他应声的是陈默。' },
   { id: 'left-hand-smoker', title: '拿烟的手，插门的手', evidenceA: 'DOC-MEDICAL', evidenceB: 'DOC-EXP-LOG', alternateEvidenceB: 'CLUE-CHEN-LEFT-HAND', exposesCharacter: 'CHEN',
-    conclusion: '周海怕烟，用右手。喇叭里的烟咳和门栓上的左掌印都属于陈默。' },
+    conclusion: '周海怕烟，用右手。广播里那阵烟咳，倒和改用左手的陈默对得上。' },
   { id: 'monthly-bait', title: '上个月还有人进来', evidenceA: 'ITEM-HARDHAT', evidenceB: 'CLUE-WANG-TAPE', exposesCharacter: 'SPONSOR',
-    conclusion: '王磊的血还在帽衬里，顾先生又送来了下个月的活人。' },
+    conclusion: '帽签上的日子和王磊报的一样。他十月十九下井。顾先生十一月又找上了我。' },
   { id: 'fresh-blood-trap', title: '派工簿上第三个人', evidenceA: 'CLUE-BLOOD-TRAIL-UV', evidenceB: 'DOC-ORDER', exposesCharacter: 'CHEN',
-    conclusion: '派工单上第三个名字是许明。前两人的血，一路拖进了隔离室。' },
+    conclusion: '派工单说来清点资产。主廊擦过两道血，拖痕拐进了隔离室。' },
   { id: 'shen-blood-hands', title: '替谁扣上最后一道带子', evidenceA: 'CLUE-PHOTO-REFLECTION', evidenceB: 'DOC-LEDGER', exposesCharacter: 'SHEN',
     conclusion: '沈岚按过04号，又领了十四个月封口费。灭口单上有她，她才敲门。' },
 ];
 
+type CaseFacts = Pick<GameState, 'discoveredEvidence' | 'solvedContradictions'>;
 export const CORE_TRUTHS: {
   id: string;
   title: string;
   summary: string;
-  isUnlocked: (state: Pick<GameState, 'discoveredEvidence' | 'solvedContradictions'>) => boolean;
+  isUnlocked: (state: CaseFacts) => boolean;
+  /** After the first discovery, withhold the full conclusion until no question remains. */
+  openQuestion: (state: CaseFacts) => string | null;
 }[] = [
   {
     id: 'chen_fake', title: '假“周海”', summary: '周海三年前就死在泵房格栅下，喇叭里是右手烫伤的陈默。',
+    openQuestion: s => {
+      if (!s.discoveredEvidence.includes('CLUE-ZHOU-DEAD') && !s.solvedContradictions.includes('dead-zhou')) {
+        return '职工簿上，周海用右手，陈默改用左手。谁在替谁交班？';
+      }
+      return s.discoveredEvidence.includes('DOC-MEDICAL') ? null : '饭盒上刻着周海的名字。喇叭里那个人用哪只手签字？';
+    },
     isUnlocked: s => s.discoveredEvidence.includes('CLUE-ZHOU-DEAD')
       || s.solvedContradictions.includes('dead-zhou') || s.solvedContradictions.includes('left-hand-smoker'),
   },
   {
     id: 'monthly_trap', title: '月度诱杀', summary: '顾先生每月骗一名外包工下井，给陈默当“白纸”活体受试者。',
+    openQuestion: s => s.discoveredEvidence.includes('CLUE-WANG-TAPE') ? null : '清场工的派工单还在开。上一班的人去了哪儿？',
     isUnlocked: s => s.discoveredEvidence.includes('CLUE-WANG-TAPE')
       || s.solvedContradictions.includes('monthly-bait') || s.solvedContradictions.includes('fresh-blood-trap'),
   },
   {
-    id: 'shen_guilt', title: '沈岚黑历史', summary: '拍立得与总账证明沈岚连领 14 个月封口费，亲手按住过 04 号。',
+    id: 'shen_guilt', title: '看守的手印', summary: '拍立得与总账证明沈岚连领 14 个月封口费，亲手按住过 04 号。',
+    openQuestion: s => {
+      if (!s.discoveredEvidence.includes('DOC-LEDGER')) return '玻璃倒影里，沈岚正给04号扣皮带。她为什么肯帮我？';
+      return s.discoveredEvidence.includes('CLUE-PHOTO-REFLECTION') ? null : '总账里有沈岚的十四个手印。她在站里做过什么？';
+    },
     isUnlocked: s => s.discoveredEvidence.includes('CLUE-PHOTO-REFLECTION') || s.discoveredEvidence.includes('DOC-LEDGER'),
   },
 ];
@@ -324,7 +338,7 @@ const dialogueNodes: StoryDialogueNode[] = [
   ], [
     { id: 'trust', text: '我在。怎么开门？', shenTrustDelta: 12, nextNodeId: 'ACT3_SHEN_HELP' },
     { id: 'ask_2001', text: '那晚你为什么没开门？', shenTrustDelta: -5, nextNodeId: 'ACT3_SHEN_MEMORY' },
-    { id: 'confront', text: '说说04号。', requiresAnyEvidence: ['CLUE-PHOTO-REFLECTION', 'DOC-LEDGER'], shenTrustDelta: -30, angerBurst: true, nextNodeId: 'ACT3_SHEN_ICE' },
+    { id: 'confront', text: '椅子上那个姑娘，你还记得吗？', requiresAnyEvidence: ['CLUE-PHOTO-REFLECTION', 'DOC-LEDGER'], shenTrustDelta: -30, angerBurst: true, nextNodeId: 'ACT3_SHEN_ICE' },
   ]),
   shen(3, 'ACT3_SHEN_HELP', ['封北阁，我就能开门。主手轮在隔离椅背后。'], [
     { id: 'hear_him_stop', text: '我跑的时候，他怎么就不走了？', minShenTrust: 6, nextNodeId: 'ACT3_SHEN_FOOTSTEPS' },

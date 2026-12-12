@@ -1,0 +1,77 @@
+html, body { height: auto; min-height: 100%; overflow: visible; background: #081116; }
+#hills, .rain, .rain::after {
+  position: fixed; inset: 0; width: 100%; height: 100%; object-fit: cover; object-position: 80% 45%;
+  pointer-events: none;
+}
+.rain {
+  background: linear-gradient(90deg, #060e11fa, #071216eb 23%, #07121694 48%, #06111611 72%),
+    linear-gradient(#061217b3, transparent 25% 61%, #040a0ede);
+}
+.rain::after {
+  content: ''; width: calc(100% + 47px); top: -180px; height: calc(100% + 180px); opacity: .22;
+  background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='94' height='180'%3E%3Cpath stroke='%23ccdada' stroke-width='.8' d='M8 0l-3 11M72 34l-5 19M32 103l-2 8M82 126l-2 8M49 57l-3 12M17 139l-5 19'/%3E%3C/svg%3E");
+  animation: fall .47s linear infinite;
+}
+@keyframes fall { to { transform: translate(-47px,180px); } }
+@media (prefers-reduced-motion: reduce) { .rain::after { animation: none; } }
+#night {
+  isolation: isolate; min-height: 100dvh; display: flex; flex-direction: column; justify-content: space-between;
+  padding: 3vh clamp(24px, 7vw, 134px); color: #eeece1; letter-spacing: .04em;
+}
+#mast, footer {
+  display: flex; justify-content: space-between; align-items: center; padding-block: 8px;
+  font: 13px/1.65 var(--font-mono); color: #e1e5dccc; letter-spacing: .04em;
+}
+#mast { border-bottom: 1px solid #e8eddb36; }
+#mast b { font: bold 17px/1.4 var(--font-serif); color: #e8e1cd; letter-spacing: .14em; }
+#mast b span { font: 13px var(--font-mono); letter-spacing: .07em; color: #ccd1c9; }
+#mast button, footer button {
+  border: 0; padding: 8px 0 8px 12px; color: #e1e5dd; cursor: pointer; font: inherit; background: transparent;
+}
+#mast button:is(:hover, [aria-pressed=true]), footer button:hover { color: #f2bc72; }
+footer i { display: inline-block; width: 7px; height: 7px; border-radius: 50%; background: #ed6854; box-shadow: 0 0 7px #ec5449; }
+#scene {
+  counter-reset: row; width: min(47vw, 646px); margin: 40px 0; outline: none;
+  text-shadow: 0 2px 8px #0a161a;
+}
+.directions { color: #f2bc72; font: 14px/1.6 var(--font-mono); letter-spacing: .12em; }
+.directions::before { content: ''; display: inline-block; width: 30px; height: 1px; margin: 0 14px 5px 0; background: currentColor; }
+#scene h1 {
+  font: 600 clamp(29px, 3vw, 51px)/1.24 var(--font-serif);
+  margin: 12px 0 25px; letter-spacing: .14em; color: #f5edde;
+}
+#scene.start h1 { font-size: clamp(46px, 5.6vw, 87px); }
+#scene > p { margin: 0 0 .34em; font: 500 clamp(16px, 1.25vw, 21px)/1.85 var(--font-serif); }
+#scene > p:last-of-type { margin-bottom: 1.6em; }
+#scene > .line {
+  display: flex; gap: 14px; align-items: baseline; width: 100%; padding: 13px 18px 13px 10px;
+  border: 0; border-bottom: 1px solid #abb5a948; text-align: left; color: #e5e8e1; cursor: pointer;
+  background: #101e22bb; font: 15px/1.6 var(--font-sans); letter-spacing: .05em;
+}
+#scene > .line:first-of-type { border-top: 1px solid #abb5a948; }
+#scene > .line::before {
+  counter-increment: row; content: counter(row, decimal-leading-zero); font: 13px var(--font-mono);
+  color: #efb469; padding: 0 5px;
+}
+#scene > .line::after { content: '↗'; margin-left: auto; color: #efb469; }
+#scene > .line:is(:hover, :focus-visible) { background: #dbb87c; color: #151f20; }
+#scene > .line:is(:hover, :focus-visible)::before, #scene > .line:is(:hover, :focus-visible)::after { color: #363728; }
+#scene.review {
+  width: min(100%, 1050px); text-shadow: none; margin-inline: auto;
+  padding: clamp(16px, 3vw, 32px); background: #0a1011f5; border: 1px solid #b0b6a44d;
+}
+.review .rec-register { margin-bottom: 22px; }
+#scene.review > .line { background: #dec18b; color: #152222; justify-content: center; font-weight: bold; }
+#scene.review > .line::before, #scene.review > .line::after { display: none; }
+#scene.review > .line:hover { background: #f1d6a4; }
+@media(max-aspect-ratio: 6/5), (max-width: 850px) {
+  #hills { height: 53vh; object-position: 85% center; }
+  .rain { background: linear-gradient(#031219cf, #0713161c 15vh, #08111655 26vh, #081116f5 49vh, #081116 75vh); }
+  #night { padding: 12px 5vw; }
+  #scene { width: 100%; margin: 21vh 0 24px; }
+  #scene.review { margin: 24px auto; }
+  #mast b { font-size: 14px; }
+  #mast b span, #mast button, footer { font-size: 11px; }
+  #scene h1 { margin-block: 8px 18px; }
+  #scene > .line { padding: 12px 8px; gap: 7px; }
+}

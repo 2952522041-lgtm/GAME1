@@ -1,3 +1,4 @@
+import { STATEMENTS } from '../data/testimonies';
 import type { ExpansionEvidenceId } from '../data/expansionData';
 import {
   ALL_ENDINGS_CATALOG, FORENSIC_TIMELINE, createEmptyArchive, getArchiveProgress, isTimelineEventUnlocked,
@@ -90,6 +91,7 @@ const galleryCss = `
 }
 .sub07-archive .ag-filed { border-color: #8a7a5e; background: var(--paper); color: var(--ink); }
 .sub07-archive .ag-filed p { color: #443d30; }
+.sub07-archive .ag-filed .ag-supplement { margin-top: 9px; padding-top: 7px; border-top: 1px dashed #8a7a5e; color: #563529; }
 .sub07-archive .ag-filed .ag-stamp { border: 3px double var(--seal); color: var(--seal); transform: rotate(-3deg); }
 .sub07-archive .ag-reference { margin-bottom: 2px; font: 12px/1.6 var(--mono); color: #554c3a; }
 .sub07-archive .ag-event {
@@ -145,6 +147,13 @@ function endingList(el: CreateElement, archive: CaseArchive): HTMLElement {
     if (filed) {
       body.append(el('div', 'ag-reference', '结局 ' + String(card.order).padStart(2, '0') + '　/　' + card.badge),
         el('h3', '', card.title), el('p', '', card.summary));
+      const filedClips = new Set(archive.runs.filter(run => run.endingId === card.id).map(run => run.reported));
+      for (const id of filedClips) {
+        if (!id) continue;
+        const clip = STATEMENTS[id];
+        const detail = card.id === 'act5_hushed_disappearance' ? '接警台留存了这段原话。' : clip.coda;
+        body.append(el('p', 'ag-supplement', '附录 · ' + clip.title + '　' + detail));
+      }
     } else {
       body.append(el('h3', '', card.lockedTitle), el('p', '', card.lockedHint));
     }

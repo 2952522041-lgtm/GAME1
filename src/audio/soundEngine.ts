@@ -1532,7 +1532,7 @@ export class SoundEngine {
     if (!enabled) this.stopSpeech();
   }
 
-  private stopSpeech() {
+  stopSpeech() {
     if (!this.utterance) return;
     this.utterance = undefined;
     try {
@@ -1540,14 +1540,14 @@ export class SoundEngine {
     } catch { /* The platform speech service may already have shut down. */ }
   }
 
-  speakOptionalTts(text: string, speaker: 'CHEN' | 'SHEN'): void {
+  speakOptionalTts(text: string, speaker: 'CHEN' | 'SHEN' | 'GU'): void {
     if (!this.ttsEnabled || this.disposed || this.muted || this.volume === 0 || !text.trim() || typeof window === 'undefined') return;
     const previous = this.utterance;
     try {
       const synth = window.speechSynthesis;
       if (!synth || typeof window.SpeechSynthesisUtterance !== 'function') return;
       const line = new window.SpeechSynthesisUtterance(text);
-      const chen = speaker === 'CHEN';
+      const chen = speaker !== 'SHEN';
       line.lang = /[\u3400-\u9fff]/u.test(text) ? 'zh-CN' : window.navigator.language;
       const locale = line.lang.split('-')[0].toLowerCase();
       const voices = (synth.getVoices?.() ?? []).filter(voice => voice.lang.toLowerCase().startsWith(locale));
@@ -1555,8 +1555,8 @@ export class SoundEngine {
         : /xiaoxiao|huihui|ting.?ting|mei.?jia|yaoyao|samantha|zira|\bfemale\b/i;
       line.voice = voices.find(v => v.localService && preferred.test(v.name))
         ?? voices.find(v => preferred.test(v.name)) ?? voices.find(v => v.localService) ?? voices[0] ?? null;
-      line.pitch = chen ? 0.70 : 0.92;
-      line.rate = chen ? 0.83 : 1.04;
+      line.pitch = speaker === 'GU' ? 0.87 : chen ? 0.70 : 0.92;
+      line.rate = speaker === 'GU' ? 0.96 : chen ? 0.83 : 1.04;
       // Platform speech has its own output, so mirror the master trim here.
       line.volume = this.volume * MASTER_TRIM * (chen ? 0.74 : 0.52);
       line.onend = line.onerror = () => { if (this.utterance === line) this.utterance = undefined; };
