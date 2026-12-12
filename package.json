@@ -12,6 +12,8 @@
     "build:excerpt": "vite build preview --config vite.single.config.ts --outDir ../dist/preview --emptyOutDir",
     "preview": "vite preview --port 4173 --strictPort",
     "test": "vitest run",
+    "unity:export": "node scripts/export-unity.mjs",
+    "unity:check": "node scripts/export-unity.mjs --check",
     "typecheck": "tsc --noEmit"
   },
   "dependencies": {

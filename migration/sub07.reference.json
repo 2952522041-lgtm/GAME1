@@ -1,0 +1,4446 @@
+{
+  "schemaVersion": 1,
+  "story": {
+    "dormLockerCode": "1114",
+    "archiveCabinetCode": "0419",
+    "maxSafeZones": 2,
+    "trueCulprit": "CHEN",
+    "accompliceSurvivor": "SHEN",
+    "gateCabinetCode": "0919"
+  },
+  "timing": {
+    "overloadSec": 5,
+    "blackoutSec": 28,
+    "horror": {
+      "pumpBlackoutSec": 2.6,
+      "dormRattleSec": 2.4,
+      "corridorLanternSec": 2.8,
+      "firstPatrolDelaySec": 24,
+      "patrolDurationSec": 18,
+      "patrolCooldownSec": 26,
+      "finalChaseDelaySec": 9
+    },
+    "loft": {
+      "ladderDownSec": 1.5,
+      "warningSec": 7,
+      "returnWalkSec": 4,
+      "boltDelaySec": 8
+    },
+    "patrol": {
+      "tickSec": 0.25,
+      "legTicks": 40,
+      "inspectTicks": 8,
+      "lightPeriodTicks": 64,
+      "graceTicks": 32,
+      "distractionTicks": {
+        "yard_breaker": 64,
+        "shen_wrench": 96,
+        "fuel_drums": 48
+      },
+      "warnAt": 50
+    }
+  },
+  "zones": [
+    {
+      "id": "ZONE_CORRIDOR",
+      "code": "一",
+      "name": "总控与主廊",
+      "description": "值班桌上三台监视器，和一路照到出口的顶灯。",
+      "defaultOn": true
+    },
+    {
+      "id": "ZONE_DORM_ARC",
+      "code": "二",
+      "name": "宿舍与档案室",
+      "description": "医务角的灯和档案桌上的磁带机共用这一路。",
+      "defaultOn": false
+    },
+    {
+      "id": "ZONE_ISO",
+      "code": "三",
+      "name": "隔离室与检修道",
+      "description": "暗道的灯亮起来，隔离室的门锁才肯松开。",
+      "defaultOn": false
+    },
+    {
+      "id": "ZONE_EXIT_VALVE",
+      "code": "四",
+      "name": "地表主闸",
+      "description": "给出口的门栓和液压泵送电，还得有人亲手转动手轮。",
+      "defaultOn": false
+    }
+  ],
+  "rooms": [
+    {
+      "id": "CR-01",
+      "eye": [
+        0,
+        1.65,
+        2.2
+      ]
+    },
+    {
+      "id": "COR-02",
+      "eye": [
+        12.8,
+        1.65,
+        0
+      ]
+    },
+    {
+      "id": "PWR-03",
+      "eye": [
+        10.9,
+        1.65,
+        5.3
+      ]
+    },
+    {
+      "id": "DOR-04",
+      "eye": [
+        16.5,
+        1.65,
+        7.55
+      ]
+    },
+    {
+      "id": "ARC-05",
+      "eye": [
+        8.2,
+        1.65,
+        -6.45
+      ]
+    },
+    {
+      "id": "ISO-06",
+      "eye": [
+        1.2,
+        1.65,
+        -8.45
+      ]
+    },
+    {
+      "id": "DUCT-07",
+      "eye": [
+        13.2,
+        1.65,
+        -7.28
+      ]
+    },
+    {
+      "id": "LOFT-08",
+      "name": "北阁监控夹层 · 梯板一响，铁网抖了一下。",
+      "detail": "铁网那头支着行军床。半包烟压在枕角，烟盒已经睡扁了。",
+      "bounds": {
+        "minX": 5.1,
+        "maxX": 11.6,
+        "minY": 5.18,
+        "maxY": 7.58,
+        "minZ": -3.8,
+        "maxZ": 1.6
+      }
+    },
+    {
+      "id": "SUR-08",
+      "name": "井口雨夜院落 · 雨水顺着灰夹克的领口往里淌。",
+      "detail": "碎石陷进烂泥。车灯扫过排水沟，雨衣底下伸出一只手，提了提网门的锁。",
+      "bounds": {
+        "minX": 19,
+        "maxX": 35,
+        "minY": 0,
+        "maxY": 9,
+        "minZ": -10,
+        "maxZ": 10
+      }
+    },
+    {
+      "id": "GATE-09",
+      "name": "山口铁皮值班亭 · 跨进门槛，雨声到了头顶。",
+      "detail": "百叶窗漏雨。三格柜的漆都起了泡，听筒底下还留着一块干的桌面。",
+      "bounds": {
+        "minX": 35,
+        "maxX": 41,
+        "minY": 1.82,
+        "maxY": 5.1,
+        "minZ": -4.5,
+        "maxZ": 2.5
+      }
+    }
+  ],
+  "waypoints": [
+    {
+      "id": "hatch_foot",
+      "roomId": "COR-02",
+      "position": [
+        5.85,
+        0,
+        -0.71
+      ],
+      "label": "伸缩梯下"
+    },
+    {
+      "id": "hatch_release",
+      "roomId": "COR-02",
+      "position": [
+        7.45,
+        0,
+        -1.65
+      ],
+      "label": "检修牌后的拉环"
+    },
+    {
+      "id": "loft_landing",
+      "roomId": "LOFT-08",
+      "position": [
+        5.85,
+        5.18,
+        -0.71
+      ],
+      "label": "北阁梯口"
+    },
+    {
+      "id": "biscuit_tin",
+      "roomId": "LOFT-08",
+      "position": [
+        7.15,
+        5.18,
+        0.85
+      ],
+      "label": "饼干筒"
+    },
+    {
+      "id": "dispatch_hook",
+      "roomId": "LOFT-08",
+      "position": [
+        8.75,
+        5.18,
+        -2.85
+      ],
+      "label": "交班纸和钥匙钩"
+    },
+    {
+      "id": "loft_desk",
+      "roomId": "LOFT-08",
+      "position": [
+        10.6,
+        5.18,
+        -2.55
+      ],
+      "label": "活页夹和小录音机"
+    },
+    {
+      "id": "pa_rig",
+      "roomId": "LOFT-08",
+      "position": [
+        10.55,
+        5.18,
+        0.55
+      ],
+      "label": "广播总闸与监视线束"
+    },
+    {
+      "id": "exit_sill",
+      "roomId": "SUR-08",
+      "position": [
+        19.06,
+        0,
+        0
+      ],
+      "label": "地表主闸门槛"
+    },
+    {
+      "id": "shaft_awning",
+      "roomId": "SUR-08",
+      "position": [
+        24.85,
+        1.82,
+        -0.45
+      ],
+      "label": "井口雨棚"
+    },
+    {
+      "id": "drainage_ditch",
+      "roomId": "SUR-08",
+      "position": [
+        26.8,
+        1.38,
+        -2.7
+      ],
+      "label": "排水沟"
+    },
+    {
+      "id": "pine_shadow",
+      "roomId": "SUR-08",
+      "position": [
+        30.25,
+        1.82,
+        -4.7
+      ],
+      "label": "松枝底下"
+    },
+    {
+      "id": "fuel_drums",
+      "roomId": "SUR-08",
+      "position": [
+        28.55,
+        1.82,
+        3.2
+      ],
+      "label": "两只柴油桶后面"
+    },
+    {
+      "id": "fuel_shed",
+      "roomId": "SUR-08",
+      "position": [
+        28.6,
+        1.82,
+        5.15
+      ],
+      "label": "油棚门口"
+    },
+    {
+      "id": "yard_breaker",
+      "roomId": "SUR-08",
+      "position": [
+        27.25,
+        1.82,
+        5.9
+      ],
+      "label": "棚柱上的灯闸"
+    },
+    {
+      "id": "yard_puddle",
+      "roomId": "SUR-08",
+      "position": [
+        32.25,
+        1.82,
+        4.8
+      ],
+      "label": "车辙里的积水"
+    },
+    {
+      "id": "driver_van",
+      "roomId": "SUR-08",
+      "position": [
+        33.5,
+        1.82,
+        6.5
+      ],
+      "label": "顾先生的面包车"
+    },
+    {
+      "id": "perimeter_fence",
+      "roomId": "SUR-08",
+      "position": [
+        31.8,
+        1.82,
+        9.2
+      ],
+      "label": "生锈的铁丝网"
+    },
+    {
+      "id": "road_barrier",
+      "roomId": "SUR-08",
+      "position": [
+        34.55,
+        1.82,
+        8.45
+      ],
+      "label": "山路网门上的挂链"
+    },
+    {
+      "id": "ridge_signal",
+      "roomId": "SUR-08",
+      "position": [
+        32.45,
+        2.75,
+        -7.85
+      ],
+      "label": "松脊界桩"
+    },
+    {
+      "id": "gate_junction",
+      "roomId": "SUR-08",
+      "position": [
+        34.4,
+        1.82,
+        -3.65
+      ],
+      "label": "亭外断线的接线盒"
+    },
+    {
+      "id": "gate_porch",
+      "roomId": "GATE-09",
+      "position": [
+        35,
+        1.82,
+        0.6
+      ],
+      "label": "黄灯底下的门廊"
+    },
+    {
+      "id": "porch_lamp",
+      "roomId": "GATE-09",
+      "position": [
+        35.25,
+        1.82,
+        1.65
+      ],
+      "label": "时明时暗的钠灯"
+    },
+    {
+      "id": "shack_blinds",
+      "roomId": "GATE-09",
+      "position": [
+        38.2,
+        1.82,
+        2.15
+      ],
+      "label": "淌水的百叶窗"
+    },
+    {
+      "id": "gate_phone",
+      "roomId": "GATE-09",
+      "position": [
+        36.9,
+        1.82,
+        -3.25
+      ],
+      "label": "桌边挂着的手摇电话"
+    },
+    {
+      "id": "gate_cabinet",
+      "roomId": "GATE-09",
+      "position": [
+        39.55,
+        1.82,
+        1.55
+      ],
+      "label": "窗台下的三格铁柜"
+    }
+  ],
+  "cameras": [
+    {
+      "code": "CAM-01",
+      "room": "COR-02",
+      "title": "中央主廊",
+      "eye": [
+        17,
+        2.25,
+        -0.65
+      ],
+      "aim": [
+        8.1,
+        1.48,
+        0.47
+      ],
+      "fov": 63
+    },
+    {
+      "code": "CAM-02",
+      "room": "DOR-04",
+      "title": "值班宿舍",
+      "eye": [
+        12.46,
+        2.86,
+        8.82
+      ],
+      "aim": [
+        15.5,
+        1.04,
+        5.42
+      ],
+      "fov": 65
+    },
+    {
+      "code": "CAM-03",
+      "room": "ISO-06",
+      "title": "隔离室",
+      "eye": [
+        -3.86,
+        2.83,
+        -10.52
+      ],
+      "aim": [
+        0.2,
+        1.1,
+        -6.57
+      ],
+      "fov": 56
+    },
+    {
+      "code": "CAM-04",
+      "room": "PWR-03",
+      "title": "配电与旧泵房",
+      "eye": [
+        5.65,
+        2.86,
+        3.14
+      ],
+      "aim": [
+        9.16,
+        0.88,
+        6.25
+      ],
+      "fov": 65
+    }
+  ],
+  "characters": [
+    {
+      "id": "CHEN",
+      "name": "广播值班人",
+      "role": "主廊广播",
+      "claimedStatus": "值班桌上亮着通话灯。",
+      "knownTraits": "按键旁留着一小块搁拇指的亮皮。",
+      "portraitHint": "喇叭口蒙着纱布，人还没露面。"
+    },
+    {
+      "id": "SHEN",
+      "name": "焊门后的人",
+      "role": "东南门内",
+      "claimedStatus": "焊门跟地面之间还留着一条缝。",
+      "knownTraits": "铁管沿着踢脚线穿过墙去。",
+      "portraitHint": "站在门外，只看得见里面一条窄窄的地面。"
+    },
+    {
+      "id": "ZHOU",
+      "name": "泵房电工",
+      "role": "旧班人员",
+      "claimedStatus": "交班卡上还缺接班人的签字。",
+      "knownTraits": "卡片上的挂绳用旧鞋带接过一截。",
+      "portraitHint": "工种那一格是油印的，照片那一格空着。"
+    },
+    {
+      "id": "LIN",
+      "name": "旧班负责人",
+      "role": "待核姓名",
+      "claimedStatus": "旧值班簿的封皮还在。",
+      "knownTraits": "点名那一页只剩装订孔。",
+      "portraitHint": "纸上留着四个相角，底下的纸色浅些。"
+    },
+    {
+      "id": "WANG",
+      "name": "上一班工人",
+      "role": "待核班次",
+      "claimedStatus": "上一班的回执还折在派工单背面。",
+      "knownTraits": "纸角磨起了毛边。",
+      "portraitHint": "回执折起来，刚好遮住签名栏。"
+    },
+    {
+      "id": "PLAYER",
+      "name": "许明",
+      "role": "十一月夜班清场工",
+      "claimedStatus": "独自下井，天亮交钥匙领一万五。",
+      "knownTraits": "灰夹克刚挂上门钉，喇叭里就有人叫他小心。",
+      "portraitHint": "胸前的记录仪是雇主发的，夹子下面露着一小截旧线头。"
+    }
+  ],
+  "documents": [
+    {
+      "id": "DOC-ORDER",
+      "title": "许明的夜班派工单",
+      "subtitle": "清源托管 · 2004年11月14日",
+      "roomId": "CR-01",
+      "kind": "paper",
+      "frontText": [
+        "许明，夜班清场一人。天亮交钥匙，领一万五。",
+        "顾先生收走手机，又把“灰夹克”描重了一遍。"
+      ],
+      "backText": [
+        "王磊 10/19，赵建国 09/11。两张回执都没人签。"
+      ],
+      "summary": "顾先生的派工单上，许明排第三。",
+      "unlocksEvidence": [
+        "DOC-ORDER"
+      ]
+    },
+    {
+      "id": "DOC-SLOT-NOTE",
+      "title": "焊门底下的纸条",
+      "subtitle": "药袋内衬，折了四折",
+      "roomId": "COR-02",
+      "kind": "blood_note",
+      "frontText": [
+        "别念出声。喇叭里的陈默正看着你的鞋。",
+        "周海三年前就死在泵房格栅下。去看饭盒。",
+        "他叫你封我的门时，别拉闸。沈岚。"
+      ],
+      "backText": [
+        "管子响三下，是我。别让他听见你回敲。"
+      ],
+      "summary": "沈岚叫你去格栅下认饭盒。",
+      "unlocksEvidence": [
+        "DOC-SLOT-NOTE"
+      ]
+    },
+    {
+      "id": "DOC-PUMP-LOG",
+      "title": "旧泵房柴油机交班卡",
+      "subtitle": "油污搪瓷卡 · 挂绳用旧鞋带接过",
+      "roomId": "PWR-03",
+      "kind": "paper",
+      "frontText": [
+        "老柴油机气缸磨损严重，入冬带不动大负荷。",
+        "夜班巡检少开几路灯，负荷太重机子会憋死跳闸。",
+        "分线：一主廊、二宿档、三隔离、四地表主闸。"
+      ],
+      "backText": [
+        "周海留字：陈默，抽烟上楼去，我吸入器见底了。"
+      ],
+      "summary": "老柴油机带不动大负荷。挂绳掩着背面的一行字。",
+      "unlocksEvidence": [
+        "DOC-PUMP-LOG"
+      ]
+    },
+    {
+      "id": "ITEM-ZHOU-REMAINS",
+      "title": "格栅下周海的遗物",
+      "subtitle": "一直没人来领的饭盒",
+      "roomId": "PWR-03",
+      "kind": "remains",
+      "frontText": [
+        "格栅卡着一截臂骨，袖口还拴着吸入器。",
+        "饭盒刻着“周海”。三年前的药条黏在盒底。",
+        "掀格栅时，腕骨跟着抬了起来。表停在 23:12。"
+      ],
+      "backText": [
+        "盒底刻着一个歪歪扭扭的“爸”。"
+      ],
+      "summary": "周海死在泵房，腕表停在 23:12。",
+      "unlocksEvidence": [
+        "ITEM-ZHOU-REMAINS",
+        "CLUE-ZHOU-DEAD"
+      ]
+    },
+    {
+      "id": "ITEM-HARDHAT",
+      "title": "床底的黄色安全帽",
+      "subtitle": "宏达机电外包 · 王磊 · 编号 0419",
+      "roomId": "DOR-04",
+      "kind": "hardhat",
+      "frontText": [
+        "床底黄帽裂进帽衬，干血把下巴带粘死了。",
+        "帽签印着王磊 10/19。上个月，这里还进过人。"
+      ],
+      "backText": [
+        "孩子画的车蹭花了，帽衬里还粘着荧光粉笔灰。"
+      ],
+      "uvBackText": [
+        "档案柜 0419。我的带子粘在档案桌底。"
+      ],
+      "summary": "王磊十月下来过，帽衬里留有荧光字迹。",
+      "unlocksEvidence": [
+        "ITEM-HARDHAT"
+      ]
+    },
+    {
+      "id": "DOC-MEDICAL",
+      "title": "职工体检与急诊簿",
+      "subtitle": "医务角 · 2000至2001年",
+      "roomId": "DOR-04",
+      "kind": "medical",
+      "frontText": [
+        "周海，右手签字。重度哮喘，严禁接触烟尘。",
+        "陈默，抽烟成瘾，久咳。右手虎口烫坏，改用左手。",
+        "夹着后勤便签：“老周，衣柜新挂锁初始码 1114，记得改。”"
+      ],
+      "backText": [
+        "护士把一截烟头粘在陈默的复诊栏里。"
+      ],
+      "uvBackText": [
+        "门栓上的血掌印吻合陈默的左手。"
+      ],
+      "summary": "周海怕烟，陈默用左手；夹页留着衣柜新锁初始码。",
+      "unlocksEvidence": [
+        "DOC-MEDICAL"
+      ],
+      "uvUnlocksEvidence": [
+        "CLUE-CHEN-LEFT-HAND"
+      ]
+    },
+    {
+      "id": "DOC-LETTER",
+      "title": "没寄出去的家书",
+      "subtitle": "周海的柜子 · 信纸里面夹着一页日记",
+      "roomId": "DOR-04",
+      "kind": "diary",
+      "frontText": [
+        "秀珍，十一月十四日说好回家换被，别等我。",
+        "“白纸”拿活人试镇静剂，沈岚替04号姑娘摘下眼镜，才动手捆人。",
+        "林博士要停手，陈默却问顾先生，夜班的也算吗？"
+      ],
+      "backText": [
+        "要是他们说瓦斯泄漏，你就把这封信拿出来。"
+      ],
+      "summary": "周海亲眼见过沈岚把活人绑上隔离椅。",
+      "unlocksEvidence": [
+        "DOC-LETTER"
+      ]
+    },
+    {
+      "id": "DOC-EXP-LOG",
+      "title": "“白纸”续期观察记录",
+      "subtitle": "陈默手记 · 2004年9月至11月补页",
+      "roomId": "ARC-05",
+      "kind": "ledger",
+      "frontText": [
+        "九月，赵建国照广播封闸找手轮，死在椅上。",
+        "十月，王磊吸入白雾，活了四十一小时。饭钱照扣。",
+        "2004.11.14 23:00，顾先生送到灰夹克一名，已落锁。"
+      ],
+      "backText": [
+        "灰夹克那栏的死因留白，格子已经画好了。"
+      ],
+      "summary": "陈默写完前两人的死期，又记下了你的衣着。",
+      "unlocksEvidence": [
+        "DOC-EXP-LOG"
+      ]
+    },
+    {
+      "id": "DOC-PHOTO",
+      "title": "走廊抓拍的拍立得",
+      "subtitle": "2001年11月14日 · 23:18",
+      "roomId": "ARC-05",
+      "kind": "polaroid",
+      "frontText": [
+        "走廊是空的。观察窗里，04号被拖掉了一只鞋。",
+        "一截看守袖口压住她的脖子，铜扣少了一颗。"
+      ],
+      "backText": [
+        "放大玻璃倒影，按住04号扣紧皮带的人是沈岚。"
+      ],
+      "uvFrontText": [
+        "玻璃照出了胸牌上的“沈岚”，就在04号脸边。"
+      ],
+      "summary": "空走廊的玻璃里映着半张人脸。04号掉了一只鞋。",
+      "unlocksEvidence": [
+        "DOC-PHOTO"
+      ],
+      "backUnlocksEvidence": [
+        "CLUE-PHOTO-REFLECTION"
+      ],
+      "uvUnlocksEvidence": [
+        "CLUE-PHOTO-REFLECTION"
+      ]
+    },
+    {
+      "id": "DOC-SCRATCH",
+      "title": "隔离椅底的刻痕拓片",
+      "subtitle": "从门内侧一直摸到椅底",
+      "roomId": "ISO-06",
+      "kind": "scratch_plate",
+      "frontText": [
+        "椅背后挂着主手轮。椅底的字是仰着拿钉子刻的。",
+        "沈岚袖口有04号的血，她求我烧掉旧相片。",
+        "DUCT-07 北墙松动水泥板后面，我藏了账本和备轮。"
+      ],
+      "backText": [
+        "王磊，10.20。最后一笔刻到了椅脚底下。"
+      ],
+      "summary": "王磊临死前刻字：DUCT-07 北端松动水泥板后藏着账本与备轮。",
+      "unlocksEvidence": [
+        "DOC-SCRATCH",
+        "CLUE-SCRATCH-STASH"
+      ]
+    },
+    {
+      "id": "DOC-LEDGER",
+      "title": "全员收款凭条与受试者去向总账",
+      "subtitle": "清源托管 · 白纸计划 · 暗道夹墙内",
+      "roomId": "DUCT-07",
+      "kind": "ledger",
+      "frontText": [
+        "顾承安拨款。陈默每收一人，领一笔“白纸”津贴。",
+        "沈岚连领十四个月封口费，每张都有她的手印。",
+        "最后一页，她的名字从领款栏挪进了灭口栏。"
+      ],
+      "backText": [
+        "第一张汇款单上，她写着“给妈过冬”。"
+      ],
+      "summary": "顾承安出钱，陈默观察，沈岚签收封口费。",
+      "unlocksEvidence": [
+        "DOC-LEDGER"
+      ]
+    },
+    {
+      "id": "DOC-ZHAO-NOTES",
+      "title": "赵建国的收车单与手机备忘",
+      "subtitle": "饼干筒底 · 折痕上有铁锈",
+      "roomId": "LOFT-08",
+      "waypoint": "biscuit_tin",
+      "kind": "paper",
+      "frontText": [
+        "诺基亚和摩托罗拉都卸了电池，一部贴赵，一部贴王。第三部只剩个空壳，卡座里夹着许明的半张蓝票。",
+        "收车单，九月十一日。赵建国写：陈师傅，我把车押在这儿，你让我打个电话。",
+        "单背是他从手机备忘里抄下来的：山口三短一长，铁柜前换人。封好的袋子跟车走。"
+      ],
+      "backText": [
+        "“来车按喇叭的时候，顾先生叫我把钥匙拔了。”纸角有个小豁口，跟车钥匙圈上的指甲刀一样宽。"
+      ],
+      "uvFrontText": [
+        "井口等车。"
+      ],
+      "uvBackText": [
+        "三短一长。"
+      ],
+      "summary": "赵建国在山口交了车。那辆来接封袋的面包车，又把他送进了井口。",
+      "unlocksEvidence": [
+        "DOC-ZHAO-NOTES"
+      ]
+    },
+    {
+      "id": "DOC-GU-DISPATCH",
+      "title": "清源托管夜班交接条",
+      "subtitle": "山口值班亭 · 三号柜钥匙标签",
+      "roomId": "LOFT-08",
+      "waypoint": "dispatch_hook",
+      "kind": "paper",
+      "frontText": [
+        "十九号前后，山口停车十分钟。三短一长，门卫提袋，上车点数。",
+        "十一月提前。十四日夜十一点顾先生亲自送人，司机守网门，等领回灰夹克的东西。",
+        "铁柜第三格，前两轮拨赵师傅收车的月份，后两轮拨王师傅下井的日子。不满两位，前头添零。"
+      ],
+      "backText": [
+        "钥匙另挂一把。纸签背面：赵建国 09/11，王磊 10/19。",
+        "许明的手机、卡和电池放亭里。空壳留井下压领机票。"
+      ],
+      "uvFrontText": [
+        "山口值班亭　叁。"
+      ],
+      "uvBackText": [
+        "纸签上显出四个数：0919。"
+      ],
+      "summary": "三格柜有钥匙，也有四个数轮。顾先生把十一月这趟车提早了五天。",
+      "unlocksEvidence": [
+        "DOC-GU-DISPATCH"
+      ]
+    },
+    {
+      "id": "DOC-LOFT-LOG",
+      "title": "监视桌上的活页夹",
+      "subtitle": "烟缸在左手边 · 末页洇着一圈茶",
+      "roomId": "LOFT-08",
+      "waypoint": "loft_desk",
+      "kind": "diary",
+      "frontText": [
+        "赵师傅坐进椅子还在说车，王师傅问儿子的粉笔放哪儿了。",
+        "十一月十四日，灰夹克比前两个沉得住气。胸口的 CAM-04 歪了，叫他扶过一次。",
+        "页边批着一行小字：广播拔线、屏灭，仍填“在岗”。"
+      ],
+      "backText": [
+        "末页垫过复写纸。斜着照，看得见铅笔划过的亭子尖顶。"
+      ],
+      "uvFrontText": [
+        "紫灯下显出三个人的姓：赵　王　许。"
+      ],
+      "uvBackText": [
+        "紫灯底下有行粉笔字：值班亭 6720319。方框是西门，进门左手挂电话，右手窗下是铁柜。",
+        "一道线从电话穿墙出去，头上画了只小方盒。松脊的界桩旁边写着“手机在这里打”。"
+      ],
+      "summary": "陈默给三个人各留了一栏。平面图上，铁柜正对着山路那扇窗。",
+      "unlocksEvidence": [
+        "DOC-LOFT-LOG"
+      ],
+      "uvUnlocksEvidence": [
+        "CLUE-GATE-NUMBER"
+      ]
+    },
+    {
+      "id": "DOC-GU-STUB",
+      "title": "顾承安亲签的派工底联",
+      "subtitle": "山口铁柜第三格 · 清源托管留底",
+      "roomId": "GATE-09",
+      "waypoint": "gate_cabinet",
+      "kind": "ledger",
+      "frontText": [
+        "2004年11月14日夜，二十三点整。许明一人，随身手机一部，领机蓝票半张。",
+        "收袋的格子压着旧字：九月赵建国，十月王磊。两个人的返程栏都空着。",
+        "右下角印着袋重，按斤填。经手人用蓝墨水签了顾承安。最后一笔扎透了复写纸。"
+      ],
+      "backText": [
+        "底下那张吸墨纸也留下了“安”字。许明捏着纸边，把两张一起揭了起来。"
+      ],
+      "uvFrontText": [
+        "留存第三联。"
+      ],
+      "uvBackText": [
+        "顾承安　／　三号柜。"
+      ],
+      "summary": "顾承安在山口接人和收袋用的是同一本簿子。第三个名字是许明。",
+      "unlocksEvidence": [
+        "DOC-GU-STUB"
+      ]
+    }
+  ],
+  "tapes": [
+    {
+      "id": "TAPE-WANG",
+      "label": "档案桌底 · 王磊的口袋录音",
+      "roomId": "ARC-05",
+      "durationSec": 41,
+      "speakerMood": "terrified",
+      "normalTranscript": "“十九……我叫……”鞋底一响，那口气咽了回去。",
+      "hintText": "顺着慢放，让他喘完这口气。",
+      "requiredMode": {
+        "speed": "slow",
+        "reverse": false
+      },
+      "decodedTranscript": "我是王磊，十月十九下井，那个“周海”是陈默！他哄我封了沈岚的门，去椅背拿手轮，门一锁就喷白雾。顾先生每月骗一个外包工来给他试药，快跑！",
+      "unlocksEvidence": "CLUE-WANG-TAPE"
+    },
+    {
+      "id": "TAPE-2001",
+      "label": "值班室 · 2001年11月14日夜班",
+      "roomId": "ARC-05",
+      "durationSec": 32,
+      "speakerMood": "cold",
+      "normalTranscript": "撬棍倒着擦过地面，哭声缩回喉咙。",
+      "hintText": "保持原速，从带尾往回听。",
+      "requiredMode": {
+        "speed": "normal",
+        "reverse": true
+      },
+      "decodedTranscript": "林博士喊：“陈默，你反锁泵房，周海的药还在他兜里！”沈岚抢过灭口单：“怎么连我的名字都有？”撬棍砸下去，林博士的眼镜在地上弹了两下。",
+      "unlocksEvidence": "CLUE-2001-TAPE"
+    },
+    {
+      "id": "TAPE-ZHAO",
+      "label": "白胶布上的九月十一日",
+      "roomId": "LOFT-08",
+      "waypoint": "loft_desk",
+      "durationSec": 26,
+      "speakerMood": "terrified",
+      "normalTranscript": "车钥匙在桌板上跳。喇叭三短一长，后面那句话挤在一起。",
+      "hintText": "胶布上有个“慢”字。带头的铅笔箭头朝右。",
+      "requiredMode": {
+        "speed": "slow",
+        "reverse": false
+      },
+      "decodedTranscript": "陈师傅，车归你。你让我跟家里说车停哪儿了。顾先生在山口接我的，三短一长。你听见了吧。",
+      "unlocksEvidence": "CLUE-ZHAO-VOICE"
+    }
+  ],
+  "evidence": [
+    {
+      "id": "DOC-ORDER",
+      "title": "许明的夜班派工单",
+      "category": "书证",
+      "roomId": "CR-01",
+      "detail": "顾先生的派工单上，许明排第三。"
+    },
+    {
+      "id": "DOC-SLOT-NOTE",
+      "title": "焊门底下的纸条",
+      "category": "书证",
+      "roomId": "COR-02",
+      "detail": "沈岚叫你去格栅下认饭盒。"
+    },
+    {
+      "id": "DOC-PUMP-LOG",
+      "title": "旧泵房柴油机交班卡",
+      "category": "书证",
+      "roomId": "PWR-03",
+      "detail": "老柴油机带不动大负荷。挂绳掩着背面的一行字。"
+    },
+    {
+      "id": "ITEM-ZHOU-REMAINS",
+      "title": "格栅下周海的遗物",
+      "category": "实物",
+      "roomId": "PWR-03",
+      "detail": "周海死在泵房，腕表停在 23:12。"
+    },
+    {
+      "id": "ITEM-HARDHAT",
+      "title": "床底的黄色安全帽",
+      "category": "实物",
+      "roomId": "DOR-04",
+      "detail": "王磊十月下来过，帽衬里留有荧光字迹。"
+    },
+    {
+      "id": "DOC-MEDICAL",
+      "title": "职工体检与急诊簿",
+      "category": "书证",
+      "roomId": "DOR-04",
+      "detail": "周海怕烟，陈默用左手；夹页留着衣柜新锁初始码。"
+    },
+    {
+      "id": "DOC-LETTER",
+      "title": "没寄出去的家书",
+      "category": "书证",
+      "roomId": "DOR-04",
+      "detail": "周海亲眼见过沈岚把活人绑上隔离椅。"
+    },
+    {
+      "id": "DOC-EXP-LOG",
+      "title": "“白纸”续期观察记录",
+      "category": "书证",
+      "roomId": "ARC-05",
+      "detail": "陈默写完前两人的死期，又记下了你的衣着。"
+    },
+    {
+      "id": "DOC-PHOTO",
+      "title": "走廊抓拍的拍立得",
+      "category": "书证",
+      "roomId": "ARC-05",
+      "detail": "空走廊的玻璃里映着半张人脸。04号掉了一只鞋。"
+    },
+    {
+      "id": "DOC-SCRATCH",
+      "title": "隔离椅底的刻痕拓片",
+      "category": "书证",
+      "roomId": "ISO-06",
+      "detail": "王磊临死前刻字：DUCT-07 北端松动水泥板后藏着账本与备轮。"
+    },
+    {
+      "id": "DOC-LEDGER",
+      "title": "全员收款凭条与受试者去向总账",
+      "category": "书证",
+      "roomId": "DUCT-07",
+      "detail": "顾承安出钱，陈默观察，沈岚签收封口费。"
+    },
+    {
+      "id": "TAPE-WANG",
+      "title": "档案桌底 · 王磊的口袋录音",
+      "category": "录音",
+      "roomId": "ARC-05",
+      "detail": "“十九……我叫……”鞋底一响，那口气咽了回去。"
+    },
+    {
+      "id": "TAPE-2001",
+      "title": "值班室 · 2001年11月14日夜班",
+      "category": "录音",
+      "roomId": "ARC-05",
+      "detail": "撬棍倒着擦过地面，哭声缩回喉咙。"
+    },
+    {
+      "id": "CLUE-BLOOD-TRAIL-UV",
+      "title": "擦到门前就停的血印",
+      "category": "检验",
+      "roomId": "COR-02",
+      "detail": "两道血印拐进隔离室。门槛上那块还湿着。"
+    },
+    {
+      "id": "CLUE-ZHOU-DEAD",
+      "title": "周海没有离开格栅",
+      "category": "检验",
+      "roomId": "PWR-03",
+      "detail": "周海死在泵房，腕表停在 23:12。"
+    },
+    {
+      "id": "CLUE-WANG-TAPE",
+      "title": "王磊亲口叫出了陈默的名字",
+      "category": "检验",
+      "roomId": "ARC-05",
+      "detail": "我是王磊，十月十九下井，那个“周海”是陈默！他哄我封了沈岚的门，去椅背拿手轮，门一锁就喷白雾。顾先生每月骗一个外包工来给他试药，快跑！"
+    },
+    {
+      "id": "CLUE-2001-TAPE",
+      "title": "被倒录的最后一次交班",
+      "category": "检验",
+      "roomId": "ARC-05",
+      "detail": "林博士喊：“陈默，你反锁泵房，周海的药还在他兜里！”沈岚抢过灭口单：“怎么连我的名字都有？”撬棍砸下去，林博士的眼镜在地上弹了两下。"
+    },
+    {
+      "id": "CLUE-PHOTO-REFLECTION",
+      "title": "玻璃里给04号扣皮带的人",
+      "category": "检验",
+      "roomId": "ARC-05",
+      "detail": "放大玻璃倒影，按住04号扣紧皮带的人是沈岚。"
+    },
+    {
+      "id": "CLUE-CHEN-LEFT-HAND",
+      "title": "门栓上的左手血印",
+      "category": "检验",
+      "roomId": "DOR-04",
+      "detail": "门栓上是陈默的左掌，周海一直用右手签名。"
+    },
+    {
+      "id": "CLUE-SCRATCH-STASH",
+      "title": "王磊够到过的松板",
+      "category": "检验",
+      "roomId": "ISO-06",
+      "detail": "王磊临死前刻字：DUCT-07 北端松动水泥板后藏着账本与备轮。"
+    },
+    {
+      "id": "CLUE-GU-CALL",
+      "roomId": "GATE-09",
+      "category": "通话",
+      "title": "顾承安的来电",
+      "detail": "顾承安知道许明的名字。他要许明把胸前的记录仪交给门卫。"
+    },
+    {
+      "id": "CLUE-110-CALLED",
+      "roomId": "GATE-09",
+      "category": "接警",
+      "title": "110 接警记录",
+      "detail": "接警员复述了七号站山口的位置，叫许明在网门里面等。"
+    },
+    {
+      "id": "DOC-ZHAO-NOTES",
+      "roomId": "LOFT-08",
+      "title": "赵建国的收车单与手机备忘",
+      "category": "文书",
+      "detail": "赵建国在山口交了车。那辆来接封袋的面包车，又把他送进了井口。"
+    },
+    {
+      "id": "DOC-GU-DISPATCH",
+      "roomId": "LOFT-08",
+      "title": "清源托管夜班交接条",
+      "category": "文书",
+      "detail": "三格柜有钥匙，也有四个数轮。顾先生把十一月这趟车提早了五天。"
+    },
+    {
+      "id": "DOC-LOFT-LOG",
+      "roomId": "LOFT-08",
+      "title": "监视桌上的活页夹",
+      "category": "文书",
+      "detail": "陈默给三个人各留了一栏。平面图上，铁柜正对着山路那扇窗。"
+    },
+    {
+      "id": "DOC-GU-STUB",
+      "roomId": "GATE-09",
+      "title": "顾承安亲签的派工底联",
+      "category": "文书",
+      "detail": "顾承安在山口接人和收袋用的是同一本簿子。第三个名字是许明。"
+    },
+    {
+      "id": "ITEM-PLAYER-PHONE",
+      "roomId": "GATE-09",
+      "category": "实物",
+      "title": "许明被扣的手机",
+      "waypoint": "gate_cabinet",
+      "detail": "卡和电池都裹在手绢里。合上后盖，窗沿上勉强有一格。"
+    },
+    {
+      "id": "ITEM-GATE-KEY",
+      "roomId": "LOFT-08",
+      "category": "实物",
+      "title": "山口值班亭三号铁柜钥匙",
+      "waypoint": "dispatch_hook",
+      "detail": "细铜钥匙，齿边锉过。纸签只写一个叁。"
+    },
+    {
+      "id": "ITEM-BLUE-TICKET",
+      "roomId": "LOFT-08",
+      "category": "实物",
+      "title": "另一半蓝色领机存根",
+      "waypoint": "biscuit_tin",
+      "detail": "跟夹克里那一半拼起来，骑缝章上正好是“清源托管”。"
+    },
+    {
+      "id": "TAPE-ZHAO",
+      "roomId": "LOFT-08",
+      "title": "09.11 赵 · 白胶布磁带",
+      "category": "磁带",
+      "detail": "车钥匙在桌板上跳。喇叭三短一长，后面那句话挤在一起。"
+    },
+    {
+      "id": "CLUE-ZHAO-VOICE",
+      "roomId": "LOFT-08",
+      "title": "赵师傅留下的原声",
+      "category": "听辨",
+      "detail": "陈师傅，车归你。你让我跟家里说车停哪儿了。顾先生在山口接我的，三短一长。你听见了吧。"
+    },
+    {
+      "id": "CLUE-GATE-NUMBER",
+      "roomId": "LOFT-08",
+      "title": "山口值班亭的电话与平面图",
+      "category": "紫外显影",
+      "detail": "紫灯底下有行粉笔字：值班亭 6720319。方框是西门，进门左手挂电话，右手窗下是铁柜。"
+    }
+  ],
+  "contradictions": [
+    {
+      "id": "dead-zhou",
+      "title": "是谁在替死人交班",
+      "evidenceA": "ITEM-ZHOU-REMAINS",
+      "evidenceB": "DOC-SLOT-NOTE",
+      "alternateEvidenceB": "DOC-LETTER",
+      "exposesCharacter": "CHEN",
+      "conclusion": "表停在 23:12。周海的骨头还在格栅下，今晚替他应声的是陈默。"
+    },
+    {
+      "id": "left-hand-smoker",
+      "title": "拿烟的手，插门的手",
+      "evidenceA": "DOC-MEDICAL",
+      "evidenceB": "DOC-EXP-LOG",
+      "alternateEvidenceB": "CLUE-CHEN-LEFT-HAND",
+      "exposesCharacter": "CHEN",
+      "conclusion": "周海怕烟，用右手。广播里那阵烟咳，倒和改用左手的陈默对得上。"
+    },
+    {
+      "id": "monthly-bait",
+      "title": "上个月还有人进来",
+      "evidenceA": "ITEM-HARDHAT",
+      "evidenceB": "CLUE-WANG-TAPE",
+      "exposesCharacter": "SPONSOR",
+      "conclusion": "帽签上的日子和王磊报的一样。他十月十九下井。顾先生十一月又找上了我。"
+    },
+    {
+      "id": "fresh-blood-trap",
+      "title": "派工簿上第三个人",
+      "evidenceA": "CLUE-BLOOD-TRAIL-UV",
+      "evidenceB": "DOC-ORDER",
+      "exposesCharacter": "CHEN",
+      "conclusion": "派工单说来清点资产。主廊擦过两道血，拖痕拐进了隔离室。"
+    },
+    {
+      "id": "shen-blood-hands",
+      "title": "替谁扣上最后一道带子",
+      "evidenceA": "CLUE-PHOTO-REFLECTION",
+      "evidenceB": "DOC-LEDGER",
+      "exposesCharacter": "SHEN",
+      "conclusion": "沈岚按过04号，又领了十四个月封口费。灭口单上有她，她才敲门。"
+    },
+    {
+      "id": "gate-exchange",
+      "title": "回程车上装的是谁的东西",
+      "evidenceA": "DOC-ZHAO-NOTES",
+      "evidenceB": "DOC-EXP-LOG",
+      "exposesCharacter": "SPONSOR",
+      "conclusion": "赵建国记下了山口收封袋的喇叭声。陈默的观察簿记着下井的人。顾承安在值班亭交人，回程只带走袋子。"
+    }
+  ],
+  "dialogues": [
+    {
+      "id": "ACT1_CHEN_INTRO",
+      "act": 1,
+      "speaker": "CHEN",
+      "speakerLabel": "“周海”",
+      "channel": "pa_intercom",
+      "lines": [
+        "许师傅，把记录仪扶正。灰夹克挂破了吧？",
+        "我叫周海。你退那两步，我都看着呢。"
+      ],
+      "choices": [
+        {
+          "id": "cooperate",
+          "text": "周师傅，从哪儿查？",
+          "chenTrustDelta": 5,
+          "nextNodeId": "ACT1_CHEN_WELCOME"
+        },
+        {
+          "id": "demand",
+          "text": "谁锁的门？",
+          "chenTrustDelta": -8,
+          "nextNodeId": "ACT1_CHEN_LOCK"
+        },
+        {
+          "id": "silence",
+          "text": "等他先说。",
+          "nextNodeId": "ACT1_CHEN_WATCH"
+        }
+      ]
+    },
+    {
+      "id": "ACT1_CHEN_WELCOME",
+      "act": 1,
+      "speaker": "CHEN",
+      "speakerLabel": "“周海”",
+      "channel": "pa_intercom",
+      "lines": [
+        "上一个也叫我周师傅。东南焊门要是响，别应。"
+      ],
+      "choices": [
+        {
+          "id": "last_key",
+          "text": "上一个把钥匙交在哪儿？",
+          "nextNodeId": "ACT1_CHEN_KEY"
+        },
+        {
+          "id": "end",
+          "text": "松开通话键。"
+        }
+      ]
+    },
+    {
+      "id": "ACT1_CHEN_KEY",
+      "act": 1,
+      "speaker": "CHEN",
+      "speakerLabel": "“周海”",
+      "channel": "pa_intercom",
+      "lines": [
+        "桌角那个搪瓷缸。你也把钥匙放进去，我听一声。"
+      ],
+      "choices": [
+        {
+          "id": "end",
+          "text": "松开通话键。"
+        }
+      ]
+    },
+    {
+      "id": "ACT1_CHEN_LOCK",
+      "act": 1,
+      "speaker": "CHEN",
+      "speakerLabel": "“周海”",
+      "channel": "pa_intercom",
+      "lines": [
+        "沈岚打坏了我的右手，我拿左手插的栓。",
+        "小许，你又回头看什么？"
+      ],
+      "choices": [
+        {
+          "id": "end",
+          "text": "松开通话键。"
+        }
+      ]
+    },
+    {
+      "id": "ACT1_CHEN_WATCH",
+      "act": 1,
+      "speaker": "CHEN",
+      "speakerLabel": "“周海”",
+      "channel": "pa_intercom",
+      "lines": [
+        "不说话？那我就写，二十三点到岗，无异议。"
+      ],
+      "choices": [
+        {
+          "id": "end",
+          "text": "松开通话键。"
+        }
+      ]
+    },
+    {
+      "id": "ACT1_SHEN_SLOT",
+      "act": 1,
+      "speaker": "SHEN",
+      "speakerLabel": "沈岚",
+      "channel": "slot_whisper",
+      "lines": [
+        "别念出声。泵房格栅底下有个饭盒。",
+        "自己看上头的名字，再决定听谁的。"
+      ],
+      "choices": [
+        {
+          "id": "knock_back",
+          "text": "回敲三下。",
+          "shenTrustDelta": 6,
+          "unlocksEvidence": "DOC-SLOT-NOTE",
+          "nextNodeId": "ACT1_SHEN_ANSWER"
+        },
+        {
+          "id": "take_note",
+          "text": "踩住纸条，收好。",
+          "unlocksEvidence": "DOC-SLOT-NOTE"
+        }
+      ]
+    },
+    {
+      "id": "ACT1_SHEN_ANSWER",
+      "act": 1,
+      "speaker": "SHEN",
+      "speakerLabel": "沈岚",
+      "channel": "slot_whisper",
+      "lines": [
+        "第一个也回敲了三下。第二个只敲了两下。"
+      ],
+      "choices": [
+        {
+          "id": "cover_slot",
+          "text": "用鞋跟挡一挡，等她收回手。",
+          "shenTrustDelta": 3,
+          "nextNodeId": "ACT1_SHEN_SLEEVE"
+        },
+        {
+          "id": "end",
+          "text": "离开门缝。"
+        }
+      ]
+    },
+    {
+      "id": "ACT1_SHEN_SLEEVE",
+      "act": 1,
+      "speaker": "SHEN",
+      "speakerLabel": "沈岚",
+      "channel": "slot_whisper",
+      "lines": [
+        "好了。往边上让一点，我袖口挂在焊缝上了。"
+      ],
+      "choices": [
+        {
+          "id": "end",
+          "text": "等布松了再挪脚。"
+        }
+      ]
+    },
+    {
+      "id": "ACT2_CHEN_PUMP_CALL",
+      "act": 2,
+      "speaker": "CHEN",
+      "speakerLabel": "“周海”",
+      "channel": "pa_intercom",
+      "lines": [
+        "把格栅盖好，小许。",
+        "我用左手插着门栓，等你呢。"
+      ],
+      "choices": [
+        {
+          "id": "play_dumb",
+          "text": "底下全是烂布。",
+          "chenTrustDelta": 10,
+          "nextNodeId": "ACT2_CHEN_RELIEVED"
+        },
+        {
+          "id": "test_asthma",
+          "text": "哮喘药还在吗？",
+          "chenTrustDelta": -15,
+          "nextNodeId": "ACT2_CHEN_EXCUSE"
+        },
+        {
+          "id": "accuse",
+          "text": "周海在我脚下。陈默，开门。",
+          "chenTrustDelta": -40,
+          "angerBurst": true,
+          "nextNodeId": "ACT2_CHEN_THREAT"
+        },
+        {
+          "id": "ask_ride",
+          "text": "周师傅，回去能搭送饭的车吗？",
+          "minChenTrust": 5,
+          "nextNodeId": "ACT2_CHEN_VAN"
+        }
+      ]
+    },
+    {
+      "id": "ACT2_CHEN_VAN",
+      "act": 2,
+      "speaker": "CHEN",
+      "speakerLabel": "“周海”",
+      "channel": "pa_intercom",
+      "lines": [
+        "每月十九号前后，山腰那辆面包车停十分钟。",
+        "你怎么问起回去的车了？"
+      ],
+      "choices": [
+        {
+          "id": "wait_for_me",
+          "text": "十分钟，够等一个人上井吗？",
+          "nextNodeId": "ACT2_CHEN_DRIVER"
+        },
+        {
+          "id": "zhao_receipt",
+          "text": "九月那张回执空着。赵师傅也没搭上车？",
+          "requiresEvidence": "DOC-ORDER",
+          "requiresSeenDialogue": "ACT2_ORDER_BACK",
+          "nextNodeId": "ACT2_CHEN_ZHAO"
+        },
+        {
+          "id": "end",
+          "text": "松开通话键。"
+        }
+      ]
+    },
+    {
+      "id": "ACT2_CHEN_DRIVER",
+      "act": 2,
+      "speaker": "CHEN",
+      "speakerLabel": "“周海”",
+      "channel": "pa_intercom",
+      "lines": [
+        "饭盒一放下，司机就看表。顾先生坐他旁边。"
+      ],
+      "choices": [
+        {
+          "id": "end",
+          "text": "松开通话键。"
+        }
+      ]
+    },
+    {
+      "id": "ACT2_CHEN_RELIEVED",
+      "act": 2,
+      "speaker": "CHEN",
+      "speakerLabel": "“周海”",
+      "channel": "pa_intercom",
+      "lines": [
+        "烂布就留在底下。我替你填返程那一栏。"
+      ],
+      "choices": [
+        {
+          "id": "turn_order",
+          "text": "把派工单翻过来。",
+          "requiresEvidence": "DOC-ORDER",
+          "nextNodeId": "ACT2_ORDER_BACK"
+        },
+        {
+          "id": "ask_ride",
+          "text": "周师傅，回去能搭送饭的车吗？",
+          "minChenTrust": 5,
+          "nextNodeId": "ACT2_CHEN_VAN"
+        },
+        {
+          "id": "end",
+          "text": "松开通话键。"
+        }
+      ]
+    },
+    {
+      "id": "ACT2_ORDER_BACK",
+      "act": 2,
+      "speaker": "SYSTEM",
+      "speakerLabel": "派工单背面",
+      "channel": "narration",
+      "lines": [
+        "王磊 10/19，赵建国 09/11。两张回执都没人签。"
+      ],
+      "choices": [
+        {
+          "id": "zhao",
+          "text": "赵师傅那张，怎么没人来领？",
+          "nextNodeId": "ACT2_CHEN_ZHAO"
+        },
+        {
+          "id": "ask_ride",
+          "text": "周师傅，回去能搭送饭的车吗？",
+          "minChenTrust": 5,
+          "nextNodeId": "ACT2_CHEN_VAN"
+        },
+        {
+          "id": "end",
+          "text": "松开通话键。"
+        }
+      ]
+    },
+    {
+      "id": "ACT2_CHEN_ZHAO",
+      "act": 2,
+      "speaker": "CHEN",
+      "speakerLabel": "“周海”",
+      "channel": "pa_intercom",
+      "lines": [
+        "他那串车钥匙还压在窗台上。钥匙圈上有个指甲刀。"
+      ],
+      "choices": [
+        {
+          "id": "end",
+          "text": "松开通话键。"
+        }
+      ]
+    },
+    {
+      "id": "ACT2_CHEN_EXCUSE",
+      "act": 2,
+      "speaker": "CHEN",
+      "speakerLabel": "“周海”",
+      "channel": "pa_intercom",
+      "lines": [
+        "井下潮，哮喘早好了。",
+        "她还在纸上写了我什么？"
+      ],
+      "choices": [
+        {
+          "id": "medical_signature",
+          "text": "领哮喘药的字，是右手签的。",
+          "requiresEvidence": "DOC-MEDICAL",
+          "nextNodeId": "ACT2_CHEN_CHART"
+        },
+        {
+          "id": "end",
+          "text": "松开通话键。"
+        }
+      ]
+    },
+    {
+      "id": "ACT2_CHEN_CHART",
+      "act": 2,
+      "speaker": "CHEN",
+      "speakerLabel": "“周海”",
+      "channel": "pa_intercom",
+      "lines": [
+        "护士替我签的。那本簿子薄，背页都印上了。"
+      ],
+      "choices": [
+        {
+          "id": "pump_writing",
+          "text": "交班卡上那个“海”字，也是护士写的？",
+          "requiresEvidence": "DOC-PUMP-LOG",
+          "nextNodeId": "ACT2_CHEN_WRITING"
+        },
+        {
+          "id": "end",
+          "text": "松开通话键。"
+        }
+      ]
+    },
+    {
+      "id": "ACT2_CHEN_WRITING",
+      "act": 2,
+      "speaker": "CHEN",
+      "speakerLabel": "“周海”",
+      "channel": "pa_intercom",
+      "lines": [
+        "卡是我替他挂的，字是他自己写的。",
+        "喂，小许？格栅盖好了没有？"
+      ],
+      "choices": [
+        {
+          "id": "end",
+          "text": "松开通话键。"
+        }
+      ]
+    },
+    {
+      "id": "ACT2_CHEN_THREAT",
+      "act": 2,
+      "speaker": "CHEN",
+      "speakerLabel": "“周海”",
+      "channel": "pa_intercom",
+      "lines": [
+        "饭盒会说话？举高点，让我也听听。"
+      ],
+      "choices": [
+        {
+          "id": "show_hand",
+          "text": "门栓上是你的左手血印。",
+          "requiresEvidence": "CLUE-CHEN-LEFT-HAND",
+          "triggersBlackout": true,
+          "angerBurst": true,
+          "nextNodeId": "ACT3_CHEN_UNMASKED"
+        },
+        {
+          "id": "read_lunchbox",
+          "text": "盒底那个字，你念。",
+          "requiresEvidence": "ITEM-ZHOU-REMAINS",
+          "maxChenTrust": -20,
+          "nextNodeId": "ACT2_CHEN_LUNCHBOX"
+        },
+        {
+          "id": "end",
+          "text": "扣上格栅，放开通话键。"
+        }
+      ]
+    },
+    {
+      "id": "ACT2_CHEN_LUNCHBOX",
+      "act": 2,
+      "speaker": "CHEN",
+      "speakerLabel": "“周海”",
+      "channel": "pa_intercom",
+      "lines": [
+        "拇指挪开。那个“爸”字，你压了一半。"
+      ],
+      "choices": [
+        {
+          "id": "end",
+          "text": "松开通话键。"
+        }
+      ]
+    },
+    {
+      "id": "ACT3_CHEN_UNMASKED",
+      "act": 3,
+      "speaker": "CHEN",
+      "speakerLabel": "陈默",
+      "channel": "pa_intercom",
+      "lines": [
+        "省得我再学他咳了。",
+        "小许，熄灯吧。我亲自来接你。"
+      ],
+      "choices": [
+        {
+          "id": "hide",
+          "text": "熄灯，找地方藏。"
+        }
+      ],
+      "triggersBlackout": true
+    },
+    {
+      "id": "ACT3_SHEN_HANDSET",
+      "act": 3,
+      "speaker": "SHEN",
+      "speakerLabel": "沈岚",
+      "channel": "duct_handset",
+      "lines": [
+        "我敲管子才把他引开。他还会回来，别在主廊跑。",
+        "许明，你还在吗？"
+      ],
+      "choices": [
+        {
+          "id": "trust",
+          "text": "我在。怎么开门？",
+          "shenTrustDelta": 12,
+          "nextNodeId": "ACT3_SHEN_HELP"
+        },
+        {
+          "id": "ask_2001",
+          "text": "那晚你为什么没开门？",
+          "shenTrustDelta": -5,
+          "nextNodeId": "ACT3_SHEN_MEMORY"
+        },
+        {
+          "id": "confront",
+          "text": "椅子上那个姑娘，你还记得吗？",
+          "requiresAnyEvidence": [
+            "CLUE-PHOTO-REFLECTION",
+            "DOC-LEDGER"
+          ],
+          "shenTrustDelta": -30,
+          "angerBurst": true,
+          "nextNodeId": "ACT3_SHEN_ICE"
+        }
+      ]
+    },
+    {
+      "id": "ACT3_SHEN_HELP",
+      "act": 3,
+      "speaker": "SHEN",
+      "speakerLabel": "沈岚",
+      "channel": "duct_handset",
+      "lines": [
+        "封北阁，我就能开门。主手轮在隔离椅背后。"
+      ],
+      "choices": [
+        {
+          "id": "hear_him_stop",
+          "text": "我跑的时候，他怎么就不走了？",
+          "minShenTrust": 6,
+          "nextNodeId": "ACT3_SHEN_FOOTSTEPS"
+        },
+        {
+          "id": "end",
+          "text": "松开通话键。"
+        }
+      ]
+    },
+    {
+      "id": "ACT3_SHEN_FOOTSTEPS",
+      "act": 3,
+      "speaker": "SHEN",
+      "speakerLabel": "沈岚",
+      "channel": "duct_handset",
+      "lines": [
+        "他停下来听你鞋底。没声了，他才挨扇门往里照。",
+        "要是东头的管子响了，等他的灯跟过去。"
+      ],
+      "choices": [
+        {
+          "id": "wang_mark",
+          "text": "王磊躲到哪儿了？",
+          "nextNodeId": "ACT3_SHEN_NAIL"
+        },
+        {
+          "id": "end",
+          "text": "松开通话键。"
+        }
+      ]
+    },
+    {
+      "id": "ACT3_SHEN_NAIL",
+      "act": 3,
+      "speaker": "SHEN",
+      "speakerLabel": "沈岚",
+      "channel": "duct_handset",
+      "lines": [
+        "他留的字在椅底。手顺着椅脚往里摸，站着看不见。"
+      ],
+      "choices": [
+        {
+          "id": "end",
+          "text": "松开通话键。"
+        }
+      ]
+    },
+    {
+      "id": "ACT3_SHEN_MEMORY",
+      "act": 3,
+      "speaker": "SHEN",
+      "speakerLabel": "沈岚",
+      "channel": "duct_handset",
+      "lines": [
+        "周海一直喊秀珍。我两只手都占着。",
+        "一只手拿勺子。另一只……"
+      ],
+      "choices": [
+        {
+          "id": "letter",
+          "text": "周海写给秀珍，说你还替姑娘摘了眼镜。",
+          "requiresEvidence": "DOC-LETTER",
+          "nextNodeId": "ACT3_SHEN_LENSES"
+        },
+        {
+          "id": "lin_glasses",
+          "text": "旧带子里响了两下。林博士的眼镜呢？",
+          "requiresEvidence": "CLUE-2001-TAPE",
+          "nextNodeId": "ACT3_SHEN_GLASSES"
+        },
+        {
+          "id": "three_years",
+          "text": "这道门，你等了三年？",
+          "nextNodeId": "ACT3_SHEN_THREE_WINTERS"
+        },
+        {
+          "id": "end",
+          "text": "松开通话键。"
+        }
+      ]
+    },
+    {
+      "id": "ACT3_SHEN_LENSES",
+      "act": 3,
+      "speaker": "SHEN",
+      "speakerLabel": "沈岚",
+      "channel": "duct_handset",
+      "lines": [
+        "眼镜叠好搁在窗台上。我怕她一挣，碎片扎进我手心。"
+      ],
+      "choices": [
+        {
+          "id": "end",
+          "text": "松开通话键。"
+        }
+      ]
+    },
+    {
+      "id": "ACT3_SHEN_GLASSES",
+      "act": 3,
+      "speaker": "SHEN",
+      "speakerLabel": "沈岚",
+      "channel": "duct_handset",
+      "lines": [
+        "扫起来只剩半边。镜腿上缠的黑线，挂在簸箕边上。"
+      ],
+      "choices": [
+        {
+          "id": "end",
+          "text": "松开通话键。"
+        }
+      ]
+    },
+    {
+      "id": "ACT3_SHEN_THREE_WINTERS",
+      "act": 3,
+      "speaker": "SHEN",
+      "speakerLabel": "沈岚",
+      "channel": "duct_handset",
+      "lines": [
+        "头一年我还把被子叠好，怕来接的时候手慢。",
+        "后来送饭的口又焊过一回。刚够推个饭盒。"
+      ],
+      "choices": [
+        {
+          "id": "end",
+          "text": "松开通话键。"
+        }
+      ]
+    },
+    {
+      "id": "ACT3_SHEN_ICE",
+      "act": 3,
+      "speaker": "SHEN",
+      "speakerLabel": "沈岚",
+      "channel": "duct_handset",
+      "lines": [
+        "她叫小梅。鞋是我捡的，带子也是我扣的。"
+      ],
+      "choices": [
+        {
+          "id": "mei_surname",
+          "text": "我要记名字。她姓什么？",
+          "maxShenTrust": -20,
+          "nextNodeId": "ACT3_SHEN_REGISTER"
+        },
+        {
+          "id": "end",
+          "text": "松开通话键。"
+        }
+      ]
+    },
+    {
+      "id": "ACT3_SHEN_REGISTER",
+      "act": 3,
+      "speaker": "SHEN",
+      "speakerLabel": "沈岚",
+      "channel": "duct_handset",
+      "lines": [
+        "我只听人叫过她小梅。签领鞋袜那页，我填的是零四。"
+      ],
+      "choices": [
+        {
+          "id": "end",
+          "text": "松开通话键。"
+        }
+      ]
+    },
+    {
+      "id": "ACT4_FINAL_STANDOFF_CHEN",
+      "act": 4,
+      "speaker": "CHEN",
+      "speakerLabel": "陈默",
+      "channel": "pa_intercom",
+      "lines": [
+        "封她那道闸，小许。",
+        "你领手机的半张票，还在我手里。"
+      ],
+      "choices": [
+        {
+          "id": "terms",
+          "text": "封她的门，你就放我走？",
+          "nextNodeId": "ACT4_CHEN_BARGAIN"
+        },
+        {
+          "id": "dead_zhou",
+          "text": "周海的表，为什么停在 23:12？",
+          "requiresContradiction": "dead-zhou",
+          "chenTrustDelta": -10,
+          "nextNodeId": "ACT4_CHEN_WATCH"
+        },
+        {
+          "id": "left_hand",
+          "text": "代签时，你用哪只手？",
+          "requiresContradiction": "left-hand-smoker",
+          "nextNodeId": "ACT4_CHEN_SIGNATURE"
+        },
+        {
+          "id": "monthly",
+          "text": "下个月顾先生送谁？",
+          "requiresContradiction": "monthly-bait",
+          "angerBurst": true,
+          "nextNodeId": "ACT4_CHEN_MONTHLY"
+        },
+        {
+          "id": "third_name",
+          "text": "派工单前两个人呢？",
+          "requiresContradiction": "fresh-blood-trap",
+          "nextNodeId": "ACT4_CHEN_ORDER"
+        }
+      ]
+    },
+    {
+      "id": "ACT4_CHEN_BARGAIN",
+      "act": 4,
+      "speaker": "CHEN",
+      "speakerLabel": "陈默",
+      "channel": "pa_intercom",
+      "lines": [
+        "你只用拉一道闸。你跟她沾亲吗？"
+      ],
+      "choices": [
+        {
+          "id": "yellow_hat",
+          "text": "床底下那顶黄帽子，你也叫他戴着去拉闸？",
+          "requiresEvidence": "ITEM-HARDHAT",
+          "nextNodeId": "ACT4_CHEN_HAT"
+        },
+        {
+          "id": "meal_money",
+          "text": "你记了王磊四十一小时。饭钱扣几顿？",
+          "requiresEvidence": "DOC-EXP-LOG",
+          "nextNodeId": "ACT4_CHEN_MEALS"
+        },
+        {
+          "id": "end",
+          "text": "松开通话键。"
+        }
+      ]
+    },
+    {
+      "id": "ACT4_CHEN_HAT",
+      "act": 4,
+      "speaker": "CHEN",
+      "speakerLabel": "陈默",
+      "channel": "pa_intercom",
+      "lines": [
+        "他摘帽子总用两只手，怕把里头画的小车蹭掉。"
+      ],
+      "choices": [
+        {
+          "id": "wang_tape",
+          "text": "带子里，他最后叫的是谁？",
+          "requiresEvidence": "CLUE-WANG-TAPE",
+          "nextNodeId": "ACT4_CHEN_TAPE_END"
+        },
+        {
+          "id": "end",
+          "text": "松开通话键。"
+        }
+      ]
+    },
+    {
+      "id": "ACT4_CHEN_TAPE_END",
+      "act": 4,
+      "speaker": "CHEN",
+      "speakerLabel": "陈默",
+      "channel": "pa_intercom",
+      "lines": [
+        "放到头也没用。他最后动了动嘴，隔着玻璃我没听见。"
+      ],
+      "choices": [
+        {
+          "id": "end",
+          "text": "松开通话键。"
+        }
+      ]
+    },
+    {
+      "id": "ACT4_CHEN_MEALS",
+      "act": 4,
+      "speaker": "CHEN",
+      "speakerLabel": "陈默",
+      "channel": "pa_intercom",
+      "lines": [
+        "碗一摆就得记钱。第三顿，盖子都没揭。"
+      ],
+      "choices": [
+        {
+          "id": "end",
+          "text": "松开通话键。"
+        }
+      ]
+    },
+    {
+      "id": "ACT4_CHEN_WATCH",
+      "act": 4,
+      "speaker": "CHEN",
+      "speakerLabel": "陈默",
+      "channel": "pa_intercom",
+      "lines": [
+        "表是他敲格栅敲碎的。最后那几下，我听着呢。"
+      ],
+      "choices": [
+        {
+          "id": "last_knock",
+          "text": "隔着格栅，也听得清？",
+          "nextNodeId": "ACT4_CHEN_LAST_KNOCK"
+        },
+        {
+          "id": "end",
+          "text": "松开通话键。"
+        }
+      ]
+    },
+    {
+      "id": "ACT4_CHEN_LAST_KNOCK",
+      "act": 4,
+      "speaker": "CHEN",
+      "speakerLabel": "陈默",
+      "channel": "pa_intercom",
+      "lines": [
+        "前头是表扣碰铁。后来他拿手掌拍，我得贴着门才听得见。"
+      ],
+      "choices": [
+        {
+          "id": "end",
+          "text": "松开通话键。"
+        }
+      ]
+    },
+    {
+      "id": "ACT4_CHEN_SIGNATURE",
+      "act": 4,
+      "speaker": "CHEN",
+      "speakerLabel": "陈默",
+      "channel": "pa_intercom",
+      "lines": [
+        "右手压纸角，左手签周海。你也要一张？"
+      ],
+      "choices": [
+        {
+          "id": "wrong_name",
+          "text": "签错过自己的名字吗？",
+          "nextNodeId": "ACT4_CHEN_ERASURE"
+        },
+        {
+          "id": "end",
+          "text": "松开通话键。"
+        }
+      ]
+    },
+    {
+      "id": "ACT4_CHEN_ERASURE",
+      "act": 4,
+      "speaker": "CHEN",
+      "speakerLabel": "陈默",
+      "channel": "pa_intercom",
+      "lines": [
+        "拿刀片刮过一次。把那页对着灯举，薄的地方是个陈字。"
+      ],
+      "choices": [
+        {
+          "id": "end",
+          "text": "松开通话键。"
+        }
+      ]
+    },
+    {
+      "id": "ACT4_CHEN_MONTHLY",
+      "act": 4,
+      "speaker": "CHEN",
+      "speakerLabel": "陈默",
+      "channel": "pa_intercom",
+      "lines": [
+        "录着呢？带给顾承安。山口铁柜第三格有他的底联。"
+      ],
+      "choices": [
+        {
+          "id": "your_copy",
+          "text": "你自己那一联呢？",
+          "nextNodeId": "ACT4_CHEN_CARBON"
+        },
+        {
+          "id": "end",
+          "text": "松开通话键。"
+        }
+      ]
+    },
+    {
+      "id": "ACT4_CHEN_CARBON",
+      "act": 4,
+      "speaker": "CHEN",
+      "speakerLabel": "陈默",
+      "channel": "pa_intercom",
+      "lines": [
+        "垫过烟缸。有个焦印，不碍着认名字。"
+      ],
+      "choices": [
+        {
+          "id": "end",
+          "text": "松开通话键。"
+        }
+      ]
+    },
+    {
+      "id": "ACT4_CHEN_ORDER",
+      "act": 4,
+      "speaker": "CHEN",
+      "speakerLabel": "陈默",
+      "channel": "pa_intercom",
+      "lines": [
+        "赵师傅有辆车，王师傅有个儿子。你给谁留话？"
+      ],
+      "choices": [
+        {
+          "id": "write_home",
+          "text": "我留的号码，你记在哪儿？",
+          "nextNodeId": "ACT4_CHEN_NUMBER"
+        },
+        {
+          "id": "end",
+          "text": "松开通话键。"
+        }
+      ]
+    },
+    {
+      "id": "ACT4_CHEN_NUMBER",
+      "act": 4,
+      "speaker": "CHEN",
+      "speakerLabel": "陈默",
+      "channel": "pa_intercom",
+      "lines": [
+        "你念慢点。前两个人的号码还在，下面有个空行。"
+      ],
+      "choices": [
+        {
+          "id": "end",
+          "text": "松开通话键。"
+        }
+      ]
+    },
+    {
+      "id": "ACT4_FINAL_STANDOFF_SHEN",
+      "act": 4,
+      "speaker": "SHEN",
+      "speakerLabel": "沈岚",
+      "channel": "duct_handset",
+      "lines": [
+        "把听筒拿近点。我给你的头一张纸，哪句骗了你？"
+      ],
+      "choices": [
+        {
+          "id": "promise",
+          "text": "封了北阁，你带我出去？",
+          "nextNodeId": "ACT4_SHEN_PROMISE"
+        },
+        {
+          "id": "purge",
+          "text": "看到自己的名字才怕了？",
+          "requiresEvidence": "CLUE-2001-TAPE",
+          "nextNodeId": "ACT4_SHEN_LIST"
+        },
+        {
+          "id": "paid_guard",
+          "text": "十四张收据，你签了几张？",
+          "requiresContradiction": "shen-blood-hands",
+          "shenTrustDelta": -25,
+          "angerBurst": true,
+          "nextNodeId": "ACT4_SHEN_RECEIPT"
+        }
+      ]
+    },
+    {
+      "id": "ACT4_SHEN_PROMISE",
+      "act": 4,
+      "speaker": "SHEN",
+      "speakerLabel": "沈岚",
+      "channel": "duct_handset",
+      "lines": [
+        "算数。出了井口往雨里走，别回头找我。"
+      ],
+      "choices": [
+        {
+          "id": "one_shoe",
+          "text": "相片里少了一只鞋。你见过另一只？",
+          "requiresEvidence": "DOC-PHOTO",
+          "nextNodeId": "ACT4_SHEN_SHOE"
+        },
+        {
+          "id": "burn_photo",
+          "text": "椅底刻着，你叫王磊烧什么？",
+          "requiresEvidence": "DOC-SCRATCH",
+          "nextNodeId": "ACT4_SHEN_ASH"
+        },
+        {
+          "id": "gu_promise",
+          "text": "你按下头一个手印时，顾承安怎么说的？",
+          "requiresEvidence": "DOC-LEDGER",
+          "nextNodeId": "ACT4_SHEN_REMITTANCE"
+        },
+        {
+          "id": "end",
+          "text": "松开通话键。"
+        }
+      ]
+    },
+    {
+      "id": "ACT4_SHEN_SHOE",
+      "act": 4,
+      "speaker": "SHEN",
+      "speakerLabel": "沈岚",
+      "channel": "duct_handset",
+      "lines": [
+        "白布的，脚尖拿蓝线补过。扫地的时候我绕着它走。"
+      ],
+      "choices": [
+        {
+          "id": "end",
+          "text": "松开通话键。"
+        }
+      ]
+    },
+    {
+      "id": "ACT4_SHEN_ASH",
+      "act": 4,
+      "speaker": "SHEN",
+      "speakerLabel": "沈岚",
+      "channel": "duct_handset",
+      "lines": [
+        "那张相片。他拿的是半截粉笔，我当他在摸火柴。"
+      ],
+      "choices": [
+        {
+          "id": "end",
+          "text": "松开通话键。"
+        }
+      ]
+    },
+    {
+      "id": "ACT4_SHEN_REMITTANCE",
+      "act": 4,
+      "speaker": "SHEN",
+      "speakerLabel": "沈岚",
+      "channel": "duct_handset",
+      "lines": [
+        "他说钱给我妈捎去，开春就接我回家。"
+      ],
+      "choices": [
+        {
+          "id": "did_it_arrive",
+          "text": "你妈回过信吗？",
+          "nextNodeId": "ACT4_SHEN_THUMB"
+        },
+        {
+          "id": "end",
+          "text": "松开通话键。"
+        }
+      ]
+    },
+    {
+      "id": "ACT4_SHEN_THUMB",
+      "act": 4,
+      "speaker": "SHEN",
+      "speakerLabel": "沈岚",
+      "channel": "duct_handset",
+      "lines": [
+        "信一封没来。印泥倒换过两盒。"
+      ],
+      "choices": [
+        {
+          "id": "end",
+          "text": "松开通话键。"
+        }
+      ]
+    },
+    {
+      "id": "ACT4_SHEN_LIST",
+      "act": 4,
+      "speaker": "SHEN",
+      "speakerLabel": "沈岚",
+      "channel": "duct_handset",
+      "lines": [
+        "前头那些名字都是我念的。念到自己，我才喊。"
+      ],
+      "choices": [
+        {
+          "id": "end",
+          "text": "松开通话键。"
+        }
+      ]
+    },
+    {
+      "id": "ACT4_SHEN_RECEIPT",
+      "act": 4,
+      "speaker": "SHEN",
+      "speakerLabel": "沈岚",
+      "channel": "duct_handset",
+      "lines": [
+        "十四张都是我签的。别跟小梅她妈提那双鞋。"
+      ],
+      "choices": [
+        {
+          "id": "keep_receipts",
+          "text": "那我带哪一张给她？",
+          "maxShenTrust": -20,
+          "nextNodeId": "ACT4_SHEN_FOURTEENTH"
+        },
+        {
+          "id": "end",
+          "text": "松开通话键。"
+        }
+      ]
+    },
+    {
+      "id": "ACT4_SHEN_FOURTEENTH",
+      "act": 4,
+      "speaker": "SHEN",
+      "speakerLabel": "沈岚",
+      "channel": "duct_handset",
+      "lines": [
+        "随你。最后一张的指印浅，我在裤缝上擦过手。"
+      ],
+      "choices": [
+        {
+          "id": "end",
+          "text": "松开通话键。"
+        }
+      ]
+    },
+    {
+      "id": "ACT4_SEALED_SHEN",
+      "act": 4,
+      "speaker": "CHEN",
+      "speakerLabel": "陈默",
+      "channel": "pa_intercom",
+      "lines": [
+        "勺柄都夹弯了，她推不开。",
+        "听见泵响就往前走，我给你留了门。"
+      ],
+      "choices": [
+        {
+          "id": "end",
+          "text": "松开通话键。"
+        }
+      ]
+    },
+    {
+      "id": "ACT4_SEALED_CHEN",
+      "act": 4,
+      "speaker": "SHEN",
+      "speakerLabel": "沈岚",
+      "channel": "duct_handset",
+      "lines": [
+        "北阁锁死了，快走。",
+        "拿上小窗里那盒带子，王磊的声音我也录了。"
+      ],
+      "choices": [
+        {
+          "id": "end",
+          "text": "松开通话键。"
+        }
+      ]
+    },
+    {
+      "id": "ACT4_SEALED_BOTH",
+      "act": 4,
+      "speaker": "SYSTEM",
+      "speakerLabel": "许明的记录仪",
+      "channel": "narration",
+      "lines": [
+        "陈默隔门喊：“顾承安给的十四张收条，你都留着？”",
+        "“我签看押，你签观察。”她话音刚落，头顶的检修板响了。"
+      ],
+      "choices": [
+        {
+          "id": "end",
+          "text": "走向地表主闸。"
+        }
+      ]
+    },
+    {
+      "id": "ACT4_LOFT_LATCH",
+      "act": 4,
+      "speaker": "SHEN",
+      "speakerLabel": "沈岚",
+      "channel": "duct_handset",
+      "lines": [
+        "沈岚停了一下。“梯子卡住就往上托。检修牌背后那个环，往外拉。”"
+      ],
+      "choices": [
+        {
+          "id": "end",
+          "text": "放下听筒。"
+        }
+      ]
+    },
+    {
+      "id": "ACT4_CHEN_LOFT",
+      "act": 4,
+      "speaker": "CHEN",
+      "speakerLabel": "陈默",
+      "channel": "through_grille",
+      "lines": [
+        "检修网那头，陈默夹烟的左手搭在铁丝上。“小许，筒盖别盖反了，齿口划手。”"
+      ],
+      "choices": [
+        {
+          "id": "zhao_car",
+          "text": "赵师傅把车押给了你？",
+          "requiresEvidence": "DOC-ZHAO-NOTES",
+          "nextNodeId": "ACT4_CHEN_LOFT_CAR"
+        },
+        {
+          "id": "van_bags",
+          "text": "换班的人下井。回去的袋子是谁封的？",
+          "requiresContradiction": "gate-exchange",
+          "nextNodeId": "ACT4_CHEN_LOFT_BAGS"
+        },
+        {
+          "id": "ticket",
+          "text": "两半蓝票都在我手里了。",
+          "requiresEvidence": "ITEM-BLUE-TICKET",
+          "nextNodeId": "ACT4_CHEN_LOFT_TICKET"
+        },
+        {
+          "id": "leave",
+          "text": "松开铁网。"
+        }
+      ]
+    },
+    {
+      "id": "ACT4_CHEN_LOFT_CAR",
+      "act": 4,
+      "speaker": "CHEN",
+      "speakerLabel": "陈默",
+      "channel": "through_grille",
+      "lines": [
+        "他把车钥匙推过来，怕我不信，又说油箱才加满。"
+      ],
+      "choices": [
+        {
+          "id": "leave",
+          "text": "松开铁网。"
+        }
+      ]
+    },
+    {
+      "id": "ACT4_CHEN_LOFT_BAGS",
+      "act": 4,
+      "speaker": "CHEN",
+      "speakerLabel": "陈默",
+      "channel": "through_grille",
+      "lines": [
+        "我只管封。到了亭里还得过一次秤。你翻顾承安的底联，右下角有个斤字。"
+      ],
+      "choices": [
+        {
+          "id": "leave",
+          "text": "松开铁网。"
+        }
+      ]
+    },
+    {
+      "id": "ACT4_CHEN_LOFT_TICKET",
+      "act": 4,
+      "speaker": "CHEN",
+      "speakerLabel": "陈默",
+      "channel": "through_grille",
+      "lines": [
+        "拼好了就收起来。你把那道毛边扯掉，门卫不认。"
+      ],
+      "choices": [
+        {
+          "id": "leave",
+          "text": "松开铁网。"
+        }
+      ]
+    },
+    {
+      "id": "ACT4_SHEN_LOFT",
+      "act": 4,
+      "speaker": "SHEN",
+      "speakerLabel": "沈岚",
+      "channel": "duct_handset",
+      "lines": [
+        "北阁梯脚一着地，我在门里就听得见。你从上头带下来什么了？"
+      ],
+      "choices": [
+        {
+          "id": "zhao_voice",
+          "text": "赵师傅说，要跟家里讲车停在哪儿。",
+          "requiresEvidence": "CLUE-ZHAO-VOICE",
+          "nextNodeId": "ACT4_SHEN_LOFT_VOICE"
+        },
+        {
+          "id": "key_hook",
+          "text": "山口这把钥匙，你见过？",
+          "requiresAnyEvidence": [
+            "DOC-GU-DISPATCH",
+            "ITEM-GATE-KEY"
+          ],
+          "nextNodeId": "ACT4_SHEN_LOFT_KEY"
+        },
+        {
+          "id": "sticky_latch",
+          "text": "梯子要是又卡住呢？",
+          "nextNodeId": "ACT4_LOFT_LATCH"
+        },
+        {
+          "id": "end",
+          "text": "放下听筒。"
+        }
+      ]
+    },
+    {
+      "id": "ACT4_SHEN_LOFT_VOICE",
+      "act": 4,
+      "speaker": "SHEN",
+      "speakerLabel": "沈岚",
+      "channel": "duct_handset",
+      "lines": [
+        "我听他报了两遍车牌。第二遍报得慢，以为有人拿笔了。"
+      ],
+      "choices": [
+        {
+          "id": "end",
+          "text": "放下听筒。"
+        }
+      ]
+    },
+    {
+      "id": "ACT4_SHEN_LOFT_KEY",
+      "act": 4,
+      "speaker": "SHEN",
+      "speakerLabel": "沈岚",
+      "channel": "duct_handset",
+      "lines": [
+        "见过。送我下来以前，门卫攥着它给我开过一次柜。柜门内侧有面小镜子。"
+      ],
+      "choices": [
+        {
+          "id": "end",
+          "text": "放下听筒。"
+        }
+      ]
+    },
+    {
+      "id": "ACT5_SHEN_RAIN_MEET",
+      "act": 5,
+      "speaker": "SHEN",
+      "speakerLabel": "沈岚",
+      "channel": "face_to_face",
+      "lines": [
+        "沈岚光着脚站在雨棚边上。许明停下，她也停下。",
+        "王磊的带盒顶着许明的里袋。她拧了拧少一颗铜扣的袖口。"
+      ],
+      "choices": [
+        {
+          "id": "under_awning",
+          "text": "把棚底下的干处让给她。",
+          "requiresShenStance": "allied",
+          "nextNodeId": "ACT5_SHEN_ALLIED"
+        },
+        {
+          "id": "wait",
+          "text": "隔一级台阶，等她开口。",
+          "requiresShenStance": "cautious",
+          "nextNodeId": "ACT5_SHEN_CAUTIOUS"
+        },
+        {
+          "id": "hold_still",
+          "text": "站住，把手从夹克里抽出来。",
+          "requiresShenStance": "hostile",
+          "nextNodeId": "ACT5_SHEN_HOSTILE"
+        },
+        {
+          "id": "show_photo",
+          "text": "把那张相片托在干处。",
+          "requiresEvidence": "DOC-PHOTO",
+          "nextNodeId": "ACT5_SHEN_PHOTO"
+        },
+        {
+          "id": "show_ledger",
+          "text": "翻到她按手印的那一页。",
+          "requiresEvidence": "DOC-LEDGER",
+          "nextNodeId": "ACT5_SHEN_LEDGER"
+        },
+        {
+          "id": "ask_zhao",
+          "text": "九月十一，赵建国在井下喊。你也听见了？",
+          "requiresAnyEvidence": [
+            "DOC-ZHAO-NOTES",
+            "CLUE-ZHAO-VOICE"
+          ],
+          "nextNodeId": "ACT5_SHEN_ZHAO"
+        },
+        {
+          "id": "ask_letter",
+          "text": "周海给秀珍的信里，怎么写着你替姑娘摘眼镜？",
+          "requiresEvidence": "DOC-LETTER",
+          "nextNodeId": "ACT5_SHEN_LETTER"
+        },
+        {
+          "id": "ask_glasses",
+          "text": "林博士的眼镜响了两下。你站在哪儿？",
+          "requiresEvidence": "CLUE-2001-TAPE",
+          "nextNodeId": "ACT5_SHEN_GLASSES"
+        },
+        {
+          "id": "let_pass",
+          "text": "侧身给她让路。",
+          "effect": "shen_leave"
+        }
+      ]
+    },
+    {
+      "id": "ACT5_SHEN_ALLIED",
+      "act": 5,
+      "speaker": "SHEN",
+      "speakerLabel": "沈岚",
+      "channel": "face_to_face",
+      "lines": [
+        "她扶着棚柱缓了一口气。“我答应带你出来。还剩这段泥路，等桶响。”",
+        "扳手从右手换到左手。她又往雨里站了一点，给许明空出个肩膀的位置。"
+      ],
+      "choices": [
+        {
+          "id": "throw_wrench",
+          "text": "等他的灯转过去。",
+          "effect": "shen_wrench"
+        },
+        {
+          "id": "show_photo",
+          "text": "把那张相片托在干处。",
+          "requiresEvidence": "DOC-PHOTO",
+          "nextNodeId": "ACT5_SHEN_PHOTO"
+        },
+        {
+          "id": "show_ledger",
+          "text": "翻到她按手印的那一页。",
+          "requiresEvidence": "DOC-LEDGER",
+          "nextNodeId": "ACT5_SHEN_LEDGER"
+        },
+        {
+          "id": "ask_zhao",
+          "text": "九月十一，赵建国在井下喊。你也听见了？",
+          "requiresAnyEvidence": [
+            "DOC-ZHAO-NOTES",
+            "CLUE-ZHAO-VOICE"
+          ],
+          "nextNodeId": "ACT5_SHEN_ZHAO"
+        },
+        {
+          "id": "ask_letter",
+          "text": "周海给秀珍的信里，怎么写着你替姑娘摘眼镜？",
+          "requiresEvidence": "DOC-LETTER",
+          "nextNodeId": "ACT5_SHEN_LETTER"
+        },
+        {
+          "id": "ask_glasses",
+          "text": "林博士的眼镜响了两下。你站在哪儿？",
+          "requiresEvidence": "CLUE-2001-TAPE",
+          "nextNodeId": "ACT5_SHEN_GLASSES"
+        },
+        {
+          "id": "let_pass",
+          "text": "侧身给她让路。",
+          "effect": "shen_leave"
+        }
+      ]
+    },
+    {
+      "id": "ACT5_SHEN_CAUTIOUS",
+      "act": 5,
+      "speaker": "SHEN",
+      "speakerLabel": "沈岚",
+      "channel": "face_to_face",
+      "lines": [
+        "井下说好的路，我领到这儿。你跟我隔开点，别叫司机数出两个人。"
+      ],
+      "choices": [
+        {
+          "id": "offer_mercy",
+          "text": "松林那条路留给你。我去打电话。",
+          "nextNodeId": "ACT5_SHEN_MERCY"
+        },
+        {
+          "id": "show_photo",
+          "text": "把那张相片托在干处。",
+          "requiresEvidence": "DOC-PHOTO",
+          "nextNodeId": "ACT5_SHEN_PHOTO"
+        },
+        {
+          "id": "show_ledger",
+          "text": "翻到她按手印的那一页。",
+          "requiresEvidence": "DOC-LEDGER",
+          "nextNodeId": "ACT5_SHEN_LEDGER"
+        },
+        {
+          "id": "ask_zhao",
+          "text": "九月十一，赵建国在井下喊。你也听见了？",
+          "requiresAnyEvidence": [
+            "DOC-ZHAO-NOTES",
+            "CLUE-ZHAO-VOICE"
+          ],
+          "nextNodeId": "ACT5_SHEN_ZHAO"
+        },
+        {
+          "id": "ask_letter",
+          "text": "周海给秀珍的信里，怎么写着你替姑娘摘眼镜？",
+          "requiresEvidence": "DOC-LETTER",
+          "nextNodeId": "ACT5_SHEN_LETTER"
+        },
+        {
+          "id": "ask_glasses",
+          "text": "林博士的眼镜响了两下。你站在哪儿？",
+          "requiresEvidence": "CLUE-2001-TAPE",
+          "nextNodeId": "ACT5_SHEN_GLASSES"
+        },
+        {
+          "id": "let_pass",
+          "text": "侧身给她让路。",
+          "effect": "shen_leave"
+        }
+      ]
+    },
+    {
+      "id": "ACT5_SHEN_MERCY",
+      "act": 5,
+      "speaker": "SHEN",
+      "speakerLabel": "沈岚",
+      "channel": "face_to_face",
+      "lines": [
+        "她把扳手在袖口上擦了一下。“我替你叫他过来。你等桶响再走。”"
+      ],
+      "choices": [
+        {
+          "id": "throw_wrench",
+          "text": "蹲下来，给她让开手。",
+          "effect": "shen_wrench"
+        },
+        {
+          "id": "let_pass",
+          "text": "侧身给她让路。",
+          "effect": "shen_leave"
+        }
+      ]
+    },
+    {
+      "id": "ACT5_SHEN_HOSTILE",
+      "act": 5,
+      "speaker": "SHEN",
+      "speakerLabel": "沈岚",
+      "channel": "face_to_face",
+      "lines": [
+        "她盯着松林边上那条缝。许明挪一步，她的脚跟就往沟沿退一寸。",
+        "“站那儿问。你胸口那盏红灯，我在井下看了够久了。”"
+      ],
+      "choices": [
+        {
+          "id": "show_photo",
+          "text": "把那张相片托在干处。",
+          "requiresEvidence": "DOC-PHOTO",
+          "nextNodeId": "ACT5_SHEN_PHOTO"
+        },
+        {
+          "id": "show_ledger",
+          "text": "翻到她按手印的那一页。",
+          "requiresEvidence": "DOC-LEDGER",
+          "nextNodeId": "ACT5_SHEN_LEDGER"
+        },
+        {
+          "id": "ask_zhao",
+          "text": "九月十一，赵建国在井下喊。你也听见了？",
+          "requiresAnyEvidence": [
+            "DOC-ZHAO-NOTES",
+            "CLUE-ZHAO-VOICE"
+          ],
+          "nextNodeId": "ACT5_SHEN_ZHAO"
+        },
+        {
+          "id": "ask_letter",
+          "text": "周海给秀珍的信里，怎么写着你替姑娘摘眼镜？",
+          "requiresEvidence": "DOC-LETTER",
+          "nextNodeId": "ACT5_SHEN_LETTER"
+        },
+        {
+          "id": "ask_glasses",
+          "text": "林博士的眼镜响了两下。你站在哪儿？",
+          "requiresEvidence": "CLUE-2001-TAPE",
+          "nextNodeId": "ACT5_SHEN_GLASSES"
+        },
+        {
+          "id": "let_pass",
+          "text": "侧身给她让路。",
+          "effect": "shen_leave"
+        }
+      ]
+    },
+    {
+      "id": "ACT5_SHEN_ZHAO",
+      "act": 5,
+      "speaker": "SHEN",
+      "speakerLabel": "沈岚",
+      "channel": "face_to_face",
+      "lines": [
+        "听见了。他把车牌喊了两遍。第二遍，一个字一个字往外喊。"
+      ],
+      "choices": [
+        {
+          "id": "answer_zhao",
+          "text": "你敲过管子叫我躲。那天敲了吗？",
+          "nextNodeId": "ACT5_SHEN_SPOON"
+        },
+        {
+          "id": "keep_word",
+          "text": "井下答应我的，还算数吗？",
+          "requiresShenStance": "allied",
+          "nextNodeId": "ACT5_SHEN_WORD"
+        },
+        {
+          "id": "offer_mercy",
+          "text": "我去亭里。松林那头留给你。",
+          "requiresShenStance": "cautious",
+          "nextNodeId": "ACT5_SHEN_MERCY"
+        },
+        {
+          "id": "on_record",
+          "text": "这句话，让我录全。",
+          "requiresShenStance": "hostile",
+          "nextNodeId": "ACT5_SHEN_ON_RECORD"
+        },
+        {
+          "id": "let_pass",
+          "text": "侧身给她让路。",
+          "effect": "shen_leave"
+        }
+      ]
+    },
+    {
+      "id": "ACT5_SHEN_SPOON",
+      "act": 5,
+      "speaker": "SHEN",
+      "speakerLabel": "沈岚",
+      "channel": "face_to_face",
+      "lines": [
+        "勺子就在我手里。我捏着它，等他把最后一个数喊完。",
+        "她把扳手放低了。“没敲。”"
+      ],
+      "choices": [
+        {
+          "id": "keep_word",
+          "text": "井下答应我的，还算数吗？",
+          "requiresShenStance": "allied",
+          "nextNodeId": "ACT5_SHEN_WORD"
+        },
+        {
+          "id": "offer_mercy",
+          "text": "我去亭里。松林那头留给你。",
+          "requiresShenStance": "cautious",
+          "nextNodeId": "ACT5_SHEN_MERCY"
+        },
+        {
+          "id": "on_record",
+          "text": "这句话，让我录全。",
+          "requiresShenStance": "hostile",
+          "nextNodeId": "ACT5_SHEN_ON_RECORD"
+        },
+        {
+          "id": "let_pass",
+          "text": "侧身给她让路。",
+          "effect": "shen_leave"
+        }
+      ]
+    },
+    {
+      "id": "ACT5_SHEN_LETTER",
+      "act": 5,
+      "speaker": "SHEN",
+      "speakerLabel": "沈岚",
+      "channel": "face_to_face",
+      "lines": [
+        "镜片上有个拇指印。我拿袖口擦了，搁在窗台上。周海隔着窗看得见。"
+      ],
+      "choices": [
+        {
+          "id": "free_hand",
+          "text": "眼镜放好了，空下来的手呢？",
+          "nextNodeId": "ACT5_SHEN_BUCKLE"
+        },
+        {
+          "id": "keep_word",
+          "text": "井下答应我的，还算数吗？",
+          "requiresShenStance": "allied",
+          "nextNodeId": "ACT5_SHEN_WORD"
+        },
+        {
+          "id": "offer_mercy",
+          "text": "我去亭里。松林那头留给你。",
+          "requiresShenStance": "cautious",
+          "nextNodeId": "ACT5_SHEN_MERCY"
+        },
+        {
+          "id": "on_record",
+          "text": "这句话，让我录全。",
+          "requiresShenStance": "hostile",
+          "nextNodeId": "ACT5_SHEN_ON_RECORD"
+        },
+        {
+          "id": "let_pass",
+          "text": "侧身给她让路。",
+          "effect": "shen_leave"
+        }
+      ]
+    },
+    {
+      "id": "ACT5_SHEN_BUCKLE",
+      "act": 5,
+      "speaker": "SHEN",
+      "speakerLabel": "沈岚",
+      "channel": "face_to_face",
+      "lines": [
+        "“扣带子。”她把攥着袖口的手松开。“你给秀珍念信，这三个字也念。”"
+      ],
+      "choices": [
+        {
+          "id": "keep_word",
+          "text": "井下答应我的，还算数吗？",
+          "requiresShenStance": "allied",
+          "nextNodeId": "ACT5_SHEN_WORD"
+        },
+        {
+          "id": "offer_mercy",
+          "text": "我去亭里。松林那头留给你。",
+          "requiresShenStance": "cautious",
+          "nextNodeId": "ACT5_SHEN_MERCY"
+        },
+        {
+          "id": "on_record",
+          "text": "这句话，让我录全。",
+          "requiresShenStance": "hostile",
+          "nextNodeId": "ACT5_SHEN_ON_RECORD"
+        },
+        {
+          "id": "let_pass",
+          "text": "侧身给她让路。",
+          "effect": "shen_leave"
+        }
+      ]
+    },
+    {
+      "id": "ACT5_SHEN_GLASSES",
+      "act": 5,
+      "speaker": "SHEN",
+      "speakerLabel": "沈岚",
+      "channel": "face_to_face",
+      "lines": [
+        "门边。半边镜框滑到我脚下，黑线还缠在镜腿上。"
+      ],
+      "choices": [
+        {
+          "id": "pick_up",
+          "text": "你弯腰的时候，先捡的什么？",
+          "nextNodeId": "ACT5_SHEN_LIST_IN_RAIN"
+        },
+        {
+          "id": "keep_word",
+          "text": "井下答应我的，还算数吗？",
+          "requiresShenStance": "allied",
+          "nextNodeId": "ACT5_SHEN_WORD"
+        },
+        {
+          "id": "offer_mercy",
+          "text": "我去亭里。松林那头留给你。",
+          "requiresShenStance": "cautious",
+          "nextNodeId": "ACT5_SHEN_MERCY"
+        },
+        {
+          "id": "on_record",
+          "text": "这句话，让我录全。",
+          "requiresShenStance": "hostile",
+          "nextNodeId": "ACT5_SHEN_ON_RECORD"
+        },
+        {
+          "id": "let_pass",
+          "text": "侧身给她让路。",
+          "effect": "shen_leave"
+        }
+      ]
+    },
+    {
+      "id": "ACT5_SHEN_LIST_IN_RAIN",
+      "act": 5,
+      "speaker": "SHEN",
+      "speakerLabel": "沈岚",
+      "channel": "face_to_face",
+      "lines": [
+        "那张名单。我用脚踩住了，先找自己的姓。眼镜是后来才扫的。"
+      ],
+      "choices": [
+        {
+          "id": "keep_word",
+          "text": "井下答应我的，还算数吗？",
+          "requiresShenStance": "allied",
+          "nextNodeId": "ACT5_SHEN_WORD"
+        },
+        {
+          "id": "offer_mercy",
+          "text": "我去亭里。松林那头留给你。",
+          "requiresShenStance": "cautious",
+          "nextNodeId": "ACT5_SHEN_MERCY"
+        },
+        {
+          "id": "on_record",
+          "text": "这句话，让我录全。",
+          "requiresShenStance": "hostile",
+          "nextNodeId": "ACT5_SHEN_ON_RECORD"
+        },
+        {
+          "id": "let_pass",
+          "text": "侧身给她让路。",
+          "effect": "shen_leave"
+        }
+      ]
+    },
+    {
+      "id": "ACT5_SHEN_WORD",
+      "act": 5,
+      "speaker": "SHEN",
+      "speakerLabel": "沈岚",
+      "channel": "face_to_face",
+      "lines": [
+        "算数。把你那半张蓝票收好。",
+        "她靠着柱子歇到车灯拐弯，才抬起扳手。“走的时候我叫你。”"
+      ],
+      "choices": [
+        {
+          "id": "throw_wrench",
+          "text": "蹲在她身后，等桶响。",
+          "effect": "shen_wrench"
+        },
+        {
+          "id": "show_photo",
+          "text": "把那张相片托在干处。",
+          "requiresEvidence": "DOC-PHOTO",
+          "nextNodeId": "ACT5_SHEN_PHOTO"
+        },
+        {
+          "id": "show_ledger",
+          "text": "翻到她按手印的那一页。",
+          "requiresEvidence": "DOC-LEDGER",
+          "nextNodeId": "ACT5_SHEN_LEDGER"
+        },
+        {
+          "id": "let_pass",
+          "text": "侧身给她让路。",
+          "effect": "shen_leave"
+        }
+      ]
+    },
+    {
+      "id": "ACT5_SHEN_ON_RECORD",
+      "act": 5,
+      "speaker": "SHEN",
+      "speakerLabel": "沈岚",
+      "channel": "face_to_face",
+      "lines": [
+        "她看着松林，拿手背挡了挡镜头。“声音你带走。我往哪边走，少录一段。”"
+      ],
+      "choices": [
+        {
+          "id": "show_photo",
+          "text": "把那张相片托在干处。",
+          "requiresEvidence": "DOC-PHOTO",
+          "nextNodeId": "ACT5_SHEN_PHOTO"
+        },
+        {
+          "id": "show_ledger",
+          "text": "翻到她按手印的那一页。",
+          "requiresEvidence": "DOC-LEDGER",
+          "nextNodeId": "ACT5_SHEN_LEDGER"
+        },
+        {
+          "id": "let_pass",
+          "text": "侧身给她让路。",
+          "effect": "shen_leave"
+        }
+      ]
+    },
+    {
+      "id": "ACT5_SHEN_PHOTO",
+      "act": 5,
+      "speaker": "SHEN",
+      "speakerLabel": "沈岚",
+      "channel": "face_to_face",
+      "lines": [
+        "小梅的鞋尖是蓝线补的。扣带子的时候，她一直低头找那只鞋。",
+        "“我有亭里三格柜的备用钥匙。”她把手摊开。“让我过沟。”"
+      ],
+      "choices": [
+        {
+          "id": "take_key",
+          "text": "把钥匙留下。我让你走。",
+          "effect": "shen_key"
+        },
+        {
+          "id": "no_deal",
+          "text": "把纸收好。钥匙你拿着。",
+          "effect": "shen_leave"
+        }
+      ]
+    },
+    {
+      "id": "ACT5_SHEN_LEDGER",
+      "act": 5,
+      "speaker": "SHEN",
+      "speakerLabel": "沈岚",
+      "channel": "face_to_face",
+      "lines": [
+        "十四张。我妈住的老屋漏雨，第一张我还写了个地址。后头十三张只按手印。",
+        "她把铜钥匙捏在两个指头间。“让我进林子，这把归你。”"
+      ],
+      "choices": [
+        {
+          "id": "take_key",
+          "text": "把钥匙留下。我让你走。",
+          "effect": "shen_key"
+        },
+        {
+          "id": "no_deal",
+          "text": "把纸收好。钥匙你拿着。",
+          "effect": "shen_leave"
+        }
+      ]
+    },
+    {
+      "id": "ACT5_GU_CALL",
+      "act": 5,
+      "speaker": "GU",
+      "speakerLabel": "顾承安",
+      "channel": "telephone",
+      "lines": [
+        "许师傅，一万五已经进卡了，何必替死人翻旧账？雨天山路滑，记录仪交门卫吧。",
+        "那头，顾承安叫人把车里的暖风调小。许明换了只手，袖管里的冷水流到掌心。"
+      ],
+      "choices": [
+        {
+          "id": "workers",
+          "text": "前两班的人，谁给他们结的工钱？",
+          "nextNodeId": "ACT5_GU_WORKERS"
+        },
+        {
+          "id": "old_shift",
+          "text": "三年前的夜班也归清源管？",
+          "nextNodeId": "ACT5_GU_OLD_SHIFT"
+        },
+        {
+          "id": "gate",
+          "text": "山口交接，谁签的字？",
+          "nextNodeId": "ACT5_GU_GATE"
+        },
+        {
+          "id": "terms",
+          "text": "你要我留下什么？",
+          "nextNodeId": "ACT5_GU_TERMS"
+        },
+        {
+          "id": "hang_up",
+          "text": "挂断。",
+          "effect": "gu_refuse"
+        }
+      ]
+    },
+    {
+      "id": "ACT5_GU_WORKERS",
+      "act": 5,
+      "speaker": "GU",
+      "speakerLabel": "顾承安",
+      "channel": "telephone",
+      "lines": [
+        "一个月一张单。名字你报，我手边有笔。"
+      ],
+      "choices": [
+        {
+          "id": "order",
+          "text": "十四号晚十一点，你送来的灰夹克。",
+          "requiresAnyEvidence": [
+            "DOC-ORDER",
+            "DOC-EXP-LOG"
+          ],
+          "nextNodeId": "ACT5_GU_JACKET"
+        },
+        {
+          "id": "blood",
+          "text": "走廊的血擦到椅子那头才停。",
+          "requiresEvidence": "CLUE-BLOOD-TRAIL-UV",
+          "nextNodeId": "ACT5_GU_JACKET"
+        },
+        {
+          "id": "hat",
+          "text": "黄帽子，0419。家里还有人等王磊。",
+          "requiresEvidence": "ITEM-HARDHAT",
+          "nextNodeId": "ACT5_GU_SON"
+        },
+        {
+          "id": "wang",
+          "text": "王磊留了一盒带子。",
+          "requiresAnyEvidence": [
+            "TAPE-WANG",
+            "CLUE-WANG-TAPE"
+          ],
+          "nextNodeId": "ACT5_GU_SON"
+        },
+        {
+          "id": "scratch",
+          "text": "椅子下面也有王磊的名字。",
+          "requiresAnyEvidence": [
+            "DOC-SCRATCH",
+            "CLUE-SCRATCH-STASH"
+          ],
+          "nextNodeId": "ACT5_GU_SON"
+        },
+        {
+          "id": "zhao",
+          "text": "赵师傅那辆车，车钥匙还在井里。",
+          "requiresAnyEvidence": [
+            "DOC-ZHAO-NOTES",
+            "DOC-LOFT-LOG"
+          ],
+          "nextNodeId": "ACT5_GU_CAR"
+        },
+        {
+          "id": "cassette",
+          "text": "九月十一，白胶布上写得很清楚。",
+          "requiresEvidence": "TAPE-ZHAO",
+          "nextNodeId": "ACT5_GU_CAR"
+        },
+        {
+          "id": "voice",
+          "text": "听听赵师傅怎么求的。",
+          "requiresEvidence": "CLUE-ZHAO-VOICE",
+          "nextNodeId": "ACT5_GU_VOICE"
+        },
+        {
+          "id": "ask_more",
+          "text": "先别挂。我还有一件。",
+          "nextNodeId": "ACT5_GU_CALL"
+        },
+        {
+          "id": "hang_up",
+          "text": "挂断。",
+          "effect": "gu_refuse"
+        }
+      ]
+    },
+    {
+      "id": "ACT5_GU_JACKET",
+      "act": 5,
+      "speaker": "GU",
+      "speakerLabel": "顾承安",
+      "channel": "telephone",
+      "lines": [
+        "他只跟我要一个穿旧衣服的人。灰夹克是你自己穿来的。"
+      ],
+      "choices": [
+        {
+          "id": "ask_more",
+          "text": "先别挂。我还有一件。",
+          "nextNodeId": "ACT5_GU_CALL"
+        },
+        {
+          "id": "hang_up",
+          "text": "挂断。",
+          "effect": "gu_refuse"
+        }
+      ]
+    },
+    {
+      "id": "ACT5_GU_SON",
+      "act": 5,
+      "speaker": "GU",
+      "speakerLabel": "顾承安",
+      "channel": "telephone",
+      "lines": [
+        "王师傅那栏写着有个孩子。家里人带户口簿来，我就给办。"
+      ],
+      "choices": [
+        {
+          "id": "ask_more",
+          "text": "先别挂。我还有一件。",
+          "nextNodeId": "ACT5_GU_CALL"
+        },
+        {
+          "id": "press_wang",
+          "text": "王磊照话封了门。后头那一截带子，放给你听？",
+          "requiresEvidence": "CLUE-WANG-TAPE",
+          "nextNodeId": "ACT5_GU_WANG_RECORDING"
+        },
+        {
+          "id": "hang_up",
+          "text": "挂断。",
+          "effect": "gu_refuse"
+        }
+      ]
+    },
+    {
+      "id": "ACT5_GU_CAR",
+      "act": 5,
+      "speaker": "GU",
+      "speakerLabel": "顾承安",
+      "channel": "telephone",
+      "lines": [
+        "车还在山下。家里来领，请先把停车费结清。"
+      ],
+      "choices": [
+        {
+          "id": "ask_more",
+          "text": "先别挂。我还有一件。",
+          "nextNodeId": "ACT5_GU_CALL"
+        },
+        {
+          "id": "press_horn",
+          "text": "白胶布带子里，喇叭三短一长。谁定的？",
+          "requiresAnyEvidence": [
+            "TAPE-ZHAO",
+            "CLUE-ZHAO-VOICE"
+          ],
+          "nextNodeId": "ACT5_GU_HORN"
+        },
+        {
+          "id": "hang_up",
+          "text": "挂断。",
+          "effect": "gu_refuse"
+        }
+      ]
+    },
+    {
+      "id": "ACT5_GU_VOICE",
+      "act": 5,
+      "speaker": "GU",
+      "speakerLabel": "顾承安",
+      "channel": "telephone",
+      "lines": [
+        "“让他把车停……”那头顿住了。“许师傅，原带别倒了。”"
+      ],
+      "choices": [
+        {
+          "id": "ask_more",
+          "text": "先别挂。我还有一件。",
+          "nextNodeId": "ACT5_GU_CALL"
+        },
+        {
+          "id": "press_horn",
+          "text": "白胶布带子里，喇叭三短一长。谁定的？",
+          "requiresAnyEvidence": [
+            "TAPE-ZHAO",
+            "CLUE-ZHAO-VOICE"
+          ],
+          "nextNodeId": "ACT5_GU_HORN"
+        },
+        {
+          "id": "hang_up",
+          "text": "挂断。",
+          "effect": "gu_refuse"
+        }
+      ]
+    },
+    {
+      "id": "ACT5_GU_OLD_SHIFT",
+      "act": 5,
+      "speaker": "GU",
+      "speakerLabel": "顾承安",
+      "channel": "telephone",
+      "lines": [
+        "二〇〇一年十一月十四日。你接的是清场活，旧交班簿也要点数。"
+      ],
+      "choices": [
+        {
+          "id": "zhou",
+          "text": "周海的饭盒谁来领？",
+          "requiresAnyEvidence": [
+            "ITEM-ZHOU-REMAINS",
+            "CLUE-ZHOU-DEAD",
+            "DOC-SLOT-NOTE"
+          ],
+          "nextNodeId": "ACT5_GU_ZHOU"
+        },
+        {
+          "id": "hand",
+          "text": "周海和陈默，哪个是用左手写字的？",
+          "requiresAnyEvidence": [
+            "DOC-PUMP-LOG",
+            "DOC-MEDICAL",
+            "CLUE-CHEN-LEFT-HAND"
+          ],
+          "nextNodeId": "ACT5_GU_HAND"
+        },
+        {
+          "id": "old_tape",
+          "text": "最后一次点名也留了带子。",
+          "requiresAnyEvidence": [
+            "TAPE-2001",
+            "CLUE-2001-TAPE"
+          ],
+          "nextNodeId": "ACT5_GU_LIN"
+        },
+        {
+          "id": "mei",
+          "text": "04号上椅子时，谁在她身边？",
+          "requiresAnyEvidence": [
+            "DOC-LETTER",
+            "DOC-PHOTO",
+            "CLUE-PHOTO-REFLECTION"
+          ],
+          "nextNodeId": "ACT5_GU_MEI"
+        },
+        {
+          "id": "ledger",
+          "text": "总账上沈岚领的十四笔，从谁手里过？",
+          "requiresEvidence": "DOC-LEDGER",
+          "nextNodeId": "ACT5_GU_PAY"
+        },
+        {
+          "id": "ask_more",
+          "text": "先别挂。我还有一件。",
+          "nextNodeId": "ACT5_GU_CALL"
+        },
+        {
+          "id": "hang_up",
+          "text": "挂断。",
+          "effect": "gu_refuse"
+        }
+      ]
+    },
+    {
+      "id": "ACT5_GU_ZHOU",
+      "act": 5,
+      "speaker": "GU",
+      "speakerLabel": "顾承安",
+      "channel": "telephone",
+      "lines": [
+        "周海的表停在 23:12。饭盒先寄存。他本人那一栏，请家属空着。"
+      ],
+      "choices": [
+        {
+          "id": "ask_more",
+          "text": "先别挂。我还有一件。",
+          "nextNodeId": "ACT5_GU_CALL"
+        },
+        {
+          "id": "hang_up",
+          "text": "挂断。",
+          "effect": "gu_refuse"
+        }
+      ]
+    },
+    {
+      "id": "ACT5_GU_HAND",
+      "act": 5,
+      "speaker": "GU",
+      "speakerLabel": "顾承安",
+      "channel": "telephone",
+      "lines": [
+        "我认底联上的章。换只手，章还是那个章。"
+      ],
+      "choices": [
+        {
+          "id": "ask_more",
+          "text": "先别挂。我还有一件。",
+          "nextNodeId": "ACT5_GU_CALL"
+        },
+        {
+          "id": "hang_up",
+          "text": "挂断。",
+          "effect": "gu_refuse"
+        }
+      ]
+    },
+    {
+      "id": "ACT5_GU_LIN",
+      "act": 5,
+      "speaker": "GU",
+      "speakerLabel": "顾承安",
+      "channel": "telephone",
+      "lines": [
+        "林博士的眼镜报过损。报损单上没有撬棍这一项。"
+      ],
+      "choices": [
+        {
+          "id": "ask_more",
+          "text": "先别挂。我还有一件。",
+          "nextNodeId": "ACT5_GU_CALL"
+        },
+        {
+          "id": "hang_up",
+          "text": "挂断。",
+          "effect": "gu_refuse"
+        }
+      ]
+    },
+    {
+      "id": "ACT5_GU_MEI",
+      "act": 5,
+      "speaker": "GU",
+      "speakerLabel": "顾承安",
+      "channel": "telephone",
+      "lines": [
+        "看守当班。零四的东西家里已经领了，签领簿上有字。"
+      ],
+      "choices": [
+        {
+          "id": "say_mei",
+          "text": "小梅。她妈签的字，你看见了？",
+          "requiresMeiName": true,
+          "nextNodeId": "ACT5_GU_MOTHER"
+        },
+        {
+          "id": "ask_more",
+          "text": "先别挂。我还有一件。",
+          "nextNodeId": "ACT5_GU_CALL"
+        },
+        {
+          "id": "hang_up",
+          "text": "挂断。",
+          "effect": "gu_refuse"
+        }
+      ]
+    },
+    {
+      "id": "ACT5_GU_MOTHER",
+      "act": 5,
+      "speaker": "GU",
+      "speakerLabel": "顾承安",
+      "channel": "telephone",
+      "lines": [
+        "“她妈不识字。大拇指蘸的印泥，按在自愿离站那一栏。”",
+        "车里有人喊了一声顾总。暖风停了。"
+      ],
+      "choices": [
+        {
+          "id": "find_gate",
+          "text": "你们只写零四。她妈怎么找到山口的？",
+          "nextNodeId": "ACT5_GU_POSTER"
+        },
+        {
+          "id": "ask_more",
+          "text": "先别挂。我还有一件。",
+          "nextNodeId": "ACT5_GU_CALL"
+        },
+        {
+          "id": "hang_up",
+          "text": "挂断。",
+          "effect": "gu_refuse"
+        }
+      ]
+    },
+    {
+      "id": "ACT5_GU_POSTER",
+      "act": 5,
+      "speaker": "GU",
+      "speakerLabel": "顾承安",
+      "channel": "telephone",
+      "lines": [
+        "她把寻人启事贴到亭子窗上。说右脚鞋尖是蓝线补的。我还叫门卫拿水泡了半天才刮下来。",
+        "“许师傅，刚才那段，您倒回去，替我抹了。”"
+      ],
+      "choices": [
+        {
+          "id": "ask_more",
+          "text": "先别挂。我还有一件。",
+          "nextNodeId": "ACT5_GU_CALL"
+        },
+        {
+          "id": "terms",
+          "text": "你要我留下什么？",
+          "nextNodeId": "ACT5_GU_TERMS"
+        },
+        {
+          "id": "hang_up",
+          "text": "挂断。",
+          "effect": "gu_refuse"
+        }
+      ]
+    },
+    {
+      "id": "ACT5_GU_PAY",
+      "act": 5,
+      "speaker": "GU",
+      "speakerLabel": "顾承安",
+      "channel": "telephone",
+      "lines": [
+        "十四张都有手印。许师傅，您手湿，别去抹那个红印。"
+      ],
+      "choices": [
+        {
+          "id": "ask_more",
+          "text": "先别挂。我还有一件。",
+          "nextNodeId": "ACT5_GU_CALL"
+        },
+        {
+          "id": "press_receipts",
+          "text": "沈岚签了十四张。末页为什么换了栏？",
+          "requiresEvidence": "DOC-LEDGER",
+          "nextNodeId": "ACT5_GU_LAST_RECEIPT"
+        },
+        {
+          "id": "hang_up",
+          "text": "挂断。",
+          "effect": "gu_refuse"
+        }
+      ]
+    },
+    {
+      "id": "ACT5_GU_GATE",
+      "act": 5,
+      "speaker": "GU",
+      "speakerLabel": "顾承安",
+      "channel": "telephone",
+      "lines": [
+        "铁柜是清源的。东西是寄存的。你看柜门上那张纸。"
+      ],
+      "choices": [
+        {
+          "id": "horn",
+          "text": "山口三短一长。你接的是封袋，送的是人。",
+          "requiresContradiction": "gate-exchange",
+          "nextNodeId": "ACT5_GU_BAGS"
+        },
+        {
+          "id": "dispatch",
+          "text": "十九号前后停车十分钟。这个月怎么提前了？",
+          "requiresEvidence": "DOC-GU-DISPATCH",
+          "nextNodeId": "ACT5_GU_EARLY"
+        },
+        {
+          "id": "number",
+          "text": "6720319。这个亭的号也在陈默的夹子里。",
+          "requiresEvidence": "CLUE-GATE-NUMBER",
+          "nextNodeId": "ACT5_GU_NUMBER"
+        },
+        {
+          "id": "key",
+          "text": "门卫的钥匙怎么有两把？",
+          "requiresEvidence": "ITEM-GATE-KEY",
+          "nextNodeId": "ACT5_GU_KEY"
+        },
+        {
+          "id": "halves",
+          "text": "两半蓝票，章正好拼全。",
+          "requiresEvidence": "ITEM-BLUE-TICKET",
+          "nextNodeId": "ACT5_GU_TICKET"
+        },
+        {
+          "id": "phone",
+          "text": "这是你从我手里拿走的手机。",
+          "requiresEvidence": "ITEM-PLAYER-PHONE",
+          "nextNodeId": "ACT5_GU_TICKET"
+        },
+        {
+          "id": "stub",
+          "text": "顾承安。底联上三个字，是你亲手签的。",
+          "requiresEvidence": "DOC-GU-STUB",
+          "nextNodeId": "ACT5_GU_SIGNATURE"
+        },
+        {
+          "id": "press_pa",
+          "text": "北阁活页夹上，拔了广播线也要填“在岗”？",
+          "requiresEvidence": "DOC-LOFT-LOG",
+          "nextNodeId": "ACT5_GU_PA"
+        },
+        {
+          "id": "ask_more",
+          "text": "先别挂。我还有一件。",
+          "nextNodeId": "ACT5_GU_CALL"
+        },
+        {
+          "id": "hang_up",
+          "text": "挂断。",
+          "effect": "gu_refuse"
+        }
+      ]
+    },
+    {
+      "id": "ACT5_GU_BAGS",
+      "act": 5,
+      "speaker": "GU",
+      "speakerLabel": "顾承安",
+      "channel": "telephone",
+      "lines": [
+        "听筒边响了一声笔帽。“袋子封好送来，门卫按斤过秤。我没拆过。”"
+      ],
+      "choices": [
+        {
+          "id": "ask_more",
+          "text": "先别挂。我还有一件。",
+          "nextNodeId": "ACT5_GU_CALL"
+        },
+        {
+          "id": "hang_up",
+          "text": "挂断。",
+          "effect": "gu_refuse"
+        }
+      ]
+    },
+    {
+      "id": "ACT5_GU_EARLY",
+      "act": 5,
+      "speaker": "GU",
+      "speakerLabel": "顾承安",
+      "channel": "telephone",
+      "lines": [
+        "十四号的班，派工单也是十四号开的。你看日期，一天都不差。"
+      ],
+      "choices": [
+        {
+          "id": "ask_more",
+          "text": "先别挂。我还有一件。",
+          "nextNodeId": "ACT5_GU_CALL"
+        },
+        {
+          "id": "hang_up",
+          "text": "挂断。",
+          "effect": "gu_refuse"
+        }
+      ]
+    },
+    {
+      "id": "ACT5_GU_NUMBER",
+      "act": 5,
+      "speaker": "GU",
+      "speakerLabel": "顾承安",
+      "channel": "telephone",
+      "lines": [
+        "你拨这个号，下一个夜班也会有人接。"
+      ],
+      "choices": [
+        {
+          "id": "ask_more",
+          "text": "先别挂。我还有一件。",
+          "nextNodeId": "ACT5_GU_CALL"
+        },
+        {
+          "id": "hang_up",
+          "text": "挂断。",
+          "effect": "gu_refuse"
+        }
+      ]
+    },
+    {
+      "id": "ACT5_GU_KEY",
+      "act": 5,
+      "speaker": "GU",
+      "speakerLabel": "顾承安",
+      "channel": "telephone",
+      "lines": [
+        "配钥匙才两块。你问门卫要票根。"
+      ],
+      "choices": [
+        {
+          "id": "ask_more",
+          "text": "先别挂。我还有一件。",
+          "nextNodeId": "ACT5_GU_CALL"
+        },
+        {
+          "id": "hang_up",
+          "text": "挂断。",
+          "effect": "gu_refuse"
+        }
+      ]
+    },
+    {
+      "id": "ACT5_GU_TICKET",
+      "act": 5,
+      "speaker": "GU",
+      "speakerLabel": "顾承安",
+      "channel": "telephone",
+      "lines": [
+        "领回来就把票放进柜里。那一格得留给下一班。"
+      ],
+      "choices": [
+        {
+          "id": "ask_more",
+          "text": "先别挂。我还有一件。",
+          "nextNodeId": "ACT5_GU_CALL"
+        },
+        {
+          "id": "hang_up",
+          "text": "挂断。",
+          "effect": "gu_refuse"
+        }
+      ]
+    },
+    {
+      "id": "ACT5_GU_SIGNATURE",
+      "act": 5,
+      "speaker": "GU",
+      "speakerLabel": "顾承安",
+      "channel": "telephone",
+      "lines": [
+        "“底联不出柜。”这是他头一句没带称呼的话。“许师傅，把纸放平。”"
+      ],
+      "choices": [
+        {
+          "id": "ask_more",
+          "text": "先别挂。我还有一件。",
+          "nextNodeId": "ACT5_GU_CALL"
+        },
+        {
+          "id": "press_carbon",
+          "text": "纸放平了。“安”字透到下一张。你要哪张？",
+          "requiresEvidence": "DOC-GU-STUB",
+          "nextNodeId": "ACT5_GU_CARBON_COPY"
+        },
+        {
+          "id": "hang_up",
+          "text": "挂断。",
+          "effect": "gu_refuse"
+        }
+      ]
+    },
+    {
+      "id": "ACT5_GU_CARBON_COPY",
+      "act": 5,
+      "speaker": "GU",
+      "speakerLabel": "顾承安",
+      "channel": "telephone",
+      "lines": [
+        "两张都要。",
+        "听筒里传来纸页合上的声音。“原先只开一联。后来门卫说，光认章不保险。”"
+      ],
+      "choices": [
+        {
+          "id": "press_receipts",
+          "text": "沈岚签了十四张。末页为什么换了栏？",
+          "requiresEvidence": "DOC-LEDGER",
+          "nextNodeId": "ACT5_GU_LAST_RECEIPT"
+        },
+        {
+          "id": "press_horn",
+          "text": "白胶布带子里，喇叭三短一长。谁定的？",
+          "requiresAnyEvidence": [
+            "TAPE-ZHAO",
+            "CLUE-ZHAO-VOICE"
+          ],
+          "nextNodeId": "ACT5_GU_HORN"
+        },
+        {
+          "id": "press_wang",
+          "text": "王磊照话封了门。后头那一截带子，放给你听？",
+          "requiresEvidence": "CLUE-WANG-TAPE",
+          "nextNodeId": "ACT5_GU_WANG_RECORDING"
+        },
+        {
+          "id": "press_pa",
+          "text": "北阁活页夹上，拔了广播线也要填“在岗”？",
+          "requiresEvidence": "DOC-LOFT-LOG",
+          "nextNodeId": "ACT5_GU_PA"
+        },
+        {
+          "id": "terms",
+          "text": "你要我留下什么？",
+          "nextNodeId": "ACT5_GU_TERMS"
+        },
+        {
+          "id": "hang_up",
+          "text": "挂断。",
+          "effect": "gu_refuse"
+        }
+      ]
+    },
+    {
+      "id": "ACT5_GU_LAST_RECEIPT",
+      "act": 5,
+      "speaker": "GU",
+      "speakerLabel": "顾承安",
+      "channel": "telephone",
+      "lines": [
+        "领款的人也能填到下一栏。",
+        "他清了清嗓子。“请别在电话里念那一栏的抬头。”"
+      ],
+      "choices": [
+        {
+          "id": "press_horn",
+          "text": "白胶布带子里，喇叭三短一长。谁定的？",
+          "requiresAnyEvidence": [
+            "TAPE-ZHAO",
+            "CLUE-ZHAO-VOICE"
+          ],
+          "nextNodeId": "ACT5_GU_HORN"
+        },
+        {
+          "id": "press_wang",
+          "text": "王磊照话封了门。后头那一截带子，放给你听？",
+          "requiresEvidence": "CLUE-WANG-TAPE",
+          "nextNodeId": "ACT5_GU_WANG_RECORDING"
+        },
+        {
+          "id": "press_pa",
+          "text": "北阁活页夹上，拔了广播线也要填“在岗”？",
+          "requiresEvidence": "DOC-LOFT-LOG",
+          "nextNodeId": "ACT5_GU_PA"
+        },
+        {
+          "id": "terms",
+          "text": "你要我留下什么？",
+          "nextNodeId": "ACT5_GU_TERMS"
+        },
+        {
+          "id": "hang_up",
+          "text": "挂断。",
+          "effect": "gu_refuse"
+        }
+      ]
+    },
+    {
+      "id": "ACT5_GU_HORN",
+      "act": 5,
+      "speaker": "GU",
+      "speakerLabel": "顾承安",
+      "channel": "telephone",
+      "lines": [
+        "“长的那声落了，才许开门。”他停了停。“我说的是交接封袋的规矩。”"
+      ],
+      "choices": [
+        {
+          "id": "press_wang",
+          "text": "王磊照话封了门。后头那一截带子，放给你听？",
+          "requiresEvidence": "CLUE-WANG-TAPE",
+          "nextNodeId": "ACT5_GU_WANG_RECORDING"
+        },
+        {
+          "id": "press_pa",
+          "text": "北阁活页夹上，拔了广播线也要填“在岗”？",
+          "requiresEvidence": "DOC-LOFT-LOG",
+          "nextNodeId": "ACT5_GU_PA"
+        },
+        {
+          "id": "terms",
+          "text": "你要我留下什么？",
+          "nextNodeId": "ACT5_GU_TERMS"
+        },
+        {
+          "id": "hang_up",
+          "text": "挂断。",
+          "effect": "gu_refuse"
+        }
+      ]
+    },
+    {
+      "id": "ACT5_GU_WANG_RECORDING",
+      "act": 5,
+      "speaker": "GU",
+      "speakerLabel": "顾承安",
+      "channel": "telephone",
+      "lines": [
+        "他说到白雾了？",
+        "暖风还响着。隔了一会儿，顾承安才开口。“请把带子拨回他报姓名的地方。”"
+      ],
+      "choices": [
+        {
+          "id": "press_pa",
+          "text": "北阁活页夹上，拔了广播线也要填“在岗”？",
+          "requiresEvidence": "DOC-LOFT-LOG",
+          "nextNodeId": "ACT5_GU_PA"
+        },
+        {
+          "id": "terms",
+          "text": "你要我留下什么？",
+          "nextNodeId": "ACT5_GU_TERMS"
+        },
+        {
+          "id": "hang_up",
+          "text": "挂断。",
+          "effect": "gu_refuse"
+        }
+      ]
+    },
+    {
+      "id": "ACT5_GU_PA",
+      "act": 5,
+      "speaker": "GU",
+      "speakerLabel": "顾承安",
+      "channel": "telephone",
+      "lines": [
+        "广播和监视屏都断了，也照填。",
+        "“原来有一栏叫本人应答。我让印单子的人把那四个字去了。”"
+      ],
+      "choices": [
+        {
+          "id": "terms",
+          "text": "你要我留下什么？",
+          "nextNodeId": "ACT5_GU_TERMS"
+        },
+        {
+          "id": "hang_up",
+          "text": "挂断。",
+          "effect": "gu_refuse"
+        }
+      ]
+    },
+    {
+      "id": "ACT5_GU_TERMS",
+      "act": 5,
+      "speaker": "GU",
+      "speakerLabel": "顾承安",
+      "channel": "telephone",
+      "lines": [
+        "说一声收到，司机只拿记录仪。您不用冒雨写收条。",
+        "他等着。笔帽已经拔下来了。"
+      ],
+      "choices": [
+        {
+          "id": "refuse_with_records",
+          "text": "总账、北阁交接条，还有你签的底联，我都带着。钱退给你。",
+          "requiresAllEvidence": [
+            "DOC-LEDGER",
+            "DOC-GU-DISPATCH",
+            "DOC-GU-STUB"
+          ],
+          "effect": "gu_refuse"
+        },
+        {
+          "id": "take_money",
+          "text": "说收到。把记录仪卸下来。",
+          "effect": "gu_hush"
+        },
+        {
+          "id": "hang_up",
+          "text": "挂断。",
+          "effect": "gu_refuse"
+        }
+      ]
+    }
+  ],
+  "statements": [
+    {
+      "id": "ACT1_CHEN_INTRO",
+      "title": "他看得见我",
+      "proof": "DOC-ORDER",
+      "question": "谁在下井前特意记下了我的衣着？",
+      "match": "派工单上描重的三个字，广播里的人一开口就认出来了。",
+      "dispatch": "你穿灰夹克，对吗？我叫他们先认衣服，再核对姓名。",
+      "coda": "有人把一件干外套递进车里。许明脱下灰夹克，头一回看清后背上那道口子。"
+    },
+    {
+      "id": "ACT2_CHEN_PUMP_CALL",
+      "title": "插栓的手",
+      "proof": "DOC-MEDICAL",
+      "question": "谁换过惯用手？找一份他得亲笔签名的记录。",
+      "match": "周海一直用右手签字。改用左手的人，病历上写着陈默。",
+      "dispatch": "两个人的病历分开收。别让值班的人替他签字。",
+      "coda": "取笔录的人把笔摆在正中间。隔着车窗，许明看见陈默伸出了左手。"
+    },
+    {
+      "id": "ACT3_SHEN_ICE",
+      "title": "她叫小梅",
+      "proof": "CLUE-PHOTO-REFLECTION",
+      "question": "她说是自己扣的带子。哪一处倒影能认出这只手？",
+      "match": "玻璃里的胸牌和听筒里的声音对上了。04号有了一个小名。",
+      "dispatch": "小梅，梅花的梅。姓先空着。我去找那年的报失记录。",
+      "coda": "民警翻回第一页，在“04”旁边加了一行小字。小梅，姓氏待核。许明也在那一行签了名。"
+    },
+    {
+      "id": "ACT3_SHEN_REGISTER",
+      "title": "鞋袜签领页",
+      "proof": "DOC-PHOTO",
+      "question": "哪张照片拍到了她登记过的那只鞋？",
+      "match": "签领页只写了编号。相纸上的姑娘掉了一只鞋，沈岚记得她的小名。",
+      "dispatch": "鞋袜那一页别拆。要找的是填零四的那本簿子。",
+      "coda": "第二天，签领簿从椅垫底下抽了出来。零四那行，“双”字划掉，改成了“只”。"
+    },
+    {
+      "id": "ACT4_SHEN_RECEIPT",
+      "title": "十四张手印",
+      "proof": "DOC-LEDGER",
+      "question": "她说十四张都签了。哪份原件能逐张点清？",
+      "match": "那十四笔钱有她自己的手印。最后一页，她换了栏。",
+      "dispatch": "十四张，收款人沈岚。末页也一起带上。",
+      "coda": "许明拿橡皮筋把十四张凭条捆好。民警当着他的面拆开，一张一张数进袋里。"
+    },
+    {
+      "id": "ACT4_CHEN_LAST_KNOCK",
+      "title": "最后几声",
+      "proof": "ITEM-ZHOU-REMAINS",
+      "question": "他说先听见表扣。哪件东西替我记下了时刻？",
+      "match": "表停在 23:12。陈默离那扇门近到听得清手掌拍铁的声音。",
+      "dispatch": "泵房格栅，十一点十二分。让下井的人把表留在原位。",
+      "coda": "秀珍听到表扣那两下，把录音按停了。“他进门怕吵醒孩子，也这么敲。”"
+    },
+    {
+      "id": "ACT4_CHEN_LOFT_BAGS",
+      "title": "封袋过秤",
+      "proof": "DOC-GU-STUB",
+      "question": "陈默说纸的右下角印了个斤字。谁签的那张纸？",
+      "match": "陈默在井下封袋，顾承安在山口签收。纸上连斤两都给留了格。",
+      "dispatch": "把门卫留在亭里，叫他指认哪台秤。",
+      "coda": "亭里那杆秤连砣一起搬上车。门卫追出去两步，说上头还有他的指印。"
+    },
+    {
+      "id": "ACT5_SHEN_PHOTO",
+      "title": "蓝线补的鞋",
+      "proof": "DOC-PHOTO",
+      "question": "哪件物证上，能看见她低头找的东西？",
+      "match": "沈岚认得照片里的人。她管04号叫小梅。",
+      "dispatch": "小梅，鞋尖用蓝线补过。让家里人再说一遍补在哪只脚上。",
+      "coda": "民警把相片装进纸袋，在封口写下“小梅”。写到鞋的颜色，许明摇头。“蓝的是线。”"
+    },
+    {
+      "id": "ACT5_SHEN_SPOON",
+      "title": "没敲的那一下",
+      "proof": "CLUE-ZHAO-VOICE",
+      "question": "她听见赵师傅喊。哪盘带子里还能听见他求着打电话？",
+      "match": "沈岚听得到那个人，也够得着管子。那晚她没有敲。",
+      "dispatch": "赵建国。车牌可以慢慢查，先给他家里回个电话。",
+      "coda": "电话那头问车找着了没有。民警说找着了。隔了好一阵，那头才问人。"
+    },
+    {
+      "id": "ACT5_SHEN_BUCKLE",
+      "title": "空下来的手",
+      "proof": "DOC-LETTER",
+      "question": "她让许明念给秀珍听。谁在窗外看见她摘眼镜？",
+      "match": "周海写下了窗里那双手做的事。沈岚亲口把最后三个字补齐了。",
+      "dispatch": "信封上有地址吗？留好原信，别把夹页抽出来。",
+      "coda": "信念到摘眼镜那里，许明停了停，把沈岚交代的三个字也念给了秀珍。"
+    },
+    {
+      "id": "ACT5_GU_WANG_RECORDING",
+      "title": "我没提过白雾",
+      "proof": "CLUE-WANG-TAPE",
+      "question": "顾承安抢先说出了什么？找出王磊亲口讲的那一段。",
+      "match": "我只提过带子。还没放给他听，他就知道王磊说过白雾。",
+      "dispatch": "两段分开留。我要听清是谁先提的白雾。",
+      "coda": "两盘带子分开装袋。记录员在顾承安那一袋上补了六个字，“此时尚未播放”。",
+      "implicatesGu": true
+    },
+    {
+      "id": "ACT5_GU_PA",
+      "title": "删掉的四个字",
+      "proof": "DOC-LOFT-LOG",
+      "question": "断线以后还算在岗。谁在监视桌边记下了这条规矩？",
+      "match": "陈默在页边记下的规矩，是顾承安亲口叫人改印的。",
+      "dispatch": "旧版交班表，找还印着“本人应答”的那一批。",
+      "coda": "印刷厂的老师傅翻出一张旧样。许明指着“本人应答”四个字，问能不能给自己留一张。",
+      "implicatesGu": true
+    },
+    {
+      "id": "ACT5_GU_POSTER",
+      "title": "亭窗上的寻人启事",
+      "proof": "DOC-PHOTO",
+      "question": "顾承安认得寻人启事上的鞋。哪件东西能让家属辨认？",
+      "match": "沈岚叫她小梅。顾承安见过她母亲，还记得那只鞋。把照片和他的原话一起交出去。",
+      "dispatch": "小梅，右脚鞋尖有蓝线。查三年前贴在山口的寻人启事。",
+      "coda": "派出所送来一张寻人启事的留底。右脚鞋尖，蓝线补过。许明照着照片底下的字，把“04”改成了“罗冬梅”。",
+      "implicatesGu": true
+    }
+  ],
+  "meiWitnesses": [
+    "ACT3_SHEN_ICE",
+    "ACT3_SHEN_REGISTER",
+    "ACT4_SHEN_RECEIPT",
+    "ACT5_SHEN_PHOTO"
+  ],
+  "hints": [
+    {
+      "id": "lockdown",
+      "act": 1,
+      "title": "门响之后",
+      "tier1": "先看看值班桌上派给谁的活。",
+      "tier2": "把派工单翻过来，纸背还有两行名字。",
+      "tier3": "走进主廊，听完三下敲击，到焊门脚边拾那张纸。"
+    },
+    {
+      "id": "two_workers",
+      "act": 2,
+      "title": "谁在替周海说话",
+      "tier1": "字条说周海有个舍不得扔的饭盒。",
+      "tier2": "揭开泵房格栅，再去宿舍翻职工体检簿。领药的人亲手签过字。",
+      "tier3": "体检簿夹页上写着衣柜码 1114。柜里有家书和钥匙。再拿紫灯照体检簿背页，到话筒前问那个左手印。"
+    },
+    {
+      "id": "blackout",
+      "act": 3,
+      "title": "灯灭以前，灯灭以后",
+      "tier1": "黄帽衬里有人用粉笔给下一个工人留了话。",
+      "tier2": "档案桌下藏着王磊的带子。给档案室送电，顺着把它慢放。旧值班带要用原速倒放。",
+      "tier3": "听到撬棍就熄灯，别跑。蹲进侧室，避开门口那一条亮地。等他敲完门走回北阁。"
+    },
+    {
+      "id": "bulkheads",
+      "act": 4,
+      "title": "一人把着一道门",
+      "tier1": "检修道里还有一部听筒。主廊顶上，那截梯子跟着脚步晃。",
+      "tier2": "给隔离室送电，椅背后挂着主手轮。提灯人巡过梯脚时，他下来的梯子还垂着。",
+      "tier3": "趁梯子垂着上北阁，或等脚步回去，拉开主廊检修牌后的环再上。回到井下，选闸落锁，给地表主闸送电，把手轮装回出口。"
+    },
+    {
+      "id": "both_signatures",
+      "act": 4,
+      "title": "谁领过另一份钱",
+      "tier1": "相片的窗玻璃能映出人。北阁桌上也有人拿薄纸垫着写过字。",
+      "tier2": "用钥匙或帽衬里的 0419 开档案柜。相片翻面，隔离椅摸椅底。活页夹背页上有个亭顶的压痕。",
+      "tier3": "沿椅底刻痕到暗道北端，推松板取总账和备轮。拿齐指认两人的物证，可落双闸。用紫灯照活页夹背面，亭内的电话、柜子和松脊都标在图上。"
+    },
+    {
+      "id": "loft-hatch",
+      "act": 4,
+      "title": "楼板底下",
+      "tier1": "提灯人下来了，头顶留着一截梯子。",
+      "tier2": "他巡过梯脚时，踩住垂下来的那一级。检修牌背后另有拉环。",
+      "tier3": "人回去后，拉环松锁，再从梯脚上去。桌上活页夹翻到背面，用紫灯照铅笔压出的亭顶。"
+    },
+    {
+      "id": "three-slots",
+      "act": 5,
+      "title": "留底的一联",
+      "tier1": "窗下三格铁柜，只有第三格的把手磨得见铁。",
+      "tier2": "车班表钉在柜外。赵建国 09/11，王磊 10/19。数轮下面刻着“赵的月，王的日”。",
+      "tier3": "从左拨 0919，或用纸签写着叁的铜钥匙。拉开第三格，底联下面是许明的手机。"
+    },
+    {
+      "id": "rain-cover",
+      "act": 5,
+      "title": "灯往哪边照",
+      "tier1": "司机提灯走，雨把走路声盖过去了。",
+      "tier2": "别跑过车辙的水，白光也别往手电上迎。沟里、桶后和松枝底下都遮得住人。",
+      "tier3": "在油棚柱上拉灯闸，司机会回头看。沈岚愿意帮忙时，让她把扳手掷到桶上。"
+    },
+    {
+      "id": "outside-line",
+      "act": 5,
+      "title": "把地址说完",
+      "tier1": "电话线穿出铁皮墙。窗外的松脊比亭顶高一截。",
+      "tier2": "墙外接线盒里有根线脱了铜夹。若用三号柜里的手机，得带到松脊界桩旁。",
+      "tier3": "夹回断线，亭里接完来电，挂断再拨 110。也可拿回手机，到界桩旁拨 110。报七号站山口，在网门里等。两闸都落了，天亮也有人来查锁。"
+    }
+  ],
+  "endings": [
+    {
+      "id": "true_dawn_escape",
+      "title": "破晓逃生",
+      "lines": [
+        "手轮在最后半圈忽然轻了。EXIT-00 外面下着冷雨，第一滴落进许明嘴里，有一点泥腥气。",
+        "他把王磊的带子塞进夹克最里面。身后，沈岚赤脚踩过水沟，穿进林子。等他回过头，树枝还在往下滴水。"
+      ]
+    },
+    {
+      "id": "bad_freed_killer",
+      "title": "放虎归山 · 下一张白纸",
+      "lines": [
+        "出口开了一道，恰好够一个人进夹廊。背后的门先锁住了。陈默亲自从另一边把灰夹克的领子理好，隔着门退了一步。",
+        "白色镇静雾漫过领手机的蓝票。许明听见井口接通了电话。陈默说：“顾先生，这个月这一张可以撕了。”"
+      ]
+    },
+    {
+      "id": "secret_seal_both",
+      "title": "全员清算",
+      "lines": [
+        "两道闸都落了锁。许明摇开 EXIT-00，独自跨进晨雨，这才敢按停胸前的记录仪。",
+        "井下带出来的物证都在夹克里。要是能打通电话，他还有一个名字要报：顾承安。"
+      ]
+    },
+    {
+      "id": "bad_killed_underground",
+      "title": "第七具无名尸",
+      "lines": [
+        "第二次，许明没能从那只手底下钻出去。记录仪从夹克上扯落，镜头正对着自己刚才藏过的那扇门。",
+        "陈默蹲下来把镜头扶正。片尾只录到他的膝盖，还有一句平平常常的交班话：“灰夹克一件，口袋里半张蓝票。”"
+      ]
+    },
+    {
+      "id": "act5_full_reckoning",
+      "title": "雨停之后 · 铁证收网",
+      "lines": [
+        "第一声警笛传上山腰的时候，天已经亮了。司机倒了一把车，车尾碰到网门。铁链在湿地上拖出了半个圈。",
+        "山口铁柜的底联摊在引擎盖上。接警员压住那张吸墨纸，在物证登记簿里逐个写下顾承安、陈默、沈岚。"
+      ]
+    },
+    {
+      "id": "act5_dawn_witness",
+      "title": "破晓证人",
+      "lines": [
+        "网门外有人叫他的全名。许明这才敢把手伸出灰夹克。王磊的带盒在里袋捂了一夜，还是干的。",
+        "民警沿水沟找到一串光脚印。到了松树底下，雨水把最后一只脚跟填平了。许明在笔录上留了自己的电话号码。"
+      ]
+    },
+    {
+      "id": "act5_hushed_disappearance",
+      "title": "山路湿滑",
+      "lines": [
+        "雨衣从外头拉上面包车的滑门。车灯贴着铁网转了一下，亭里的百叶窗垂了下来。",
+        "隔天的山路事故簿多了一行。原因填的是雨天路滑。领物栏里，有人替许明画了个圈。"
+      ]
+    }
+  ],
+  "endingDetails": {
+    "dawnRound": "许明挨着门柱等到天亮。巡山的人照例下来查锁，他隔着铁网递过记录仪。那人回车上拿了对讲机，报了山口的位置。",
+    "policeDrawer": "三格柜还锁着。民警让司机交出钥匙，隔着手套取出那张有签字的纸。",
+    "both": "两道闸的钥匙分开装袋。下井的人各领一把，领过就签名。",
+    "ledger": "总账里的十四个手印逐一编了号。问到沈岚的去处，许明在笔录背面画出了那条水沟。",
+    "money": "许明说了声收到。司机先接走记录仪，又伸手替他托了一下车门。",
+    "caught": "第二次，那只手攥住了夹克里面的衬衫。许明的鞋在车辙里留了一只。"
+  },
+  "gallery": [
+    {
+      "id": "true_dawn_escape",
+      "tier": "underground",
+      "badge": "地下线 · 生还",
+      "lockedHint": "落闸前，再听一次管子里的回声。",
+      "summary": "地表主闸由内侧开启。小窗递出的王磊录音带一盒，许明收入灰夹克里袋。跨过门槛时，记录仪收进了雨声。",
+      "order": 1,
+      "title": "破晓逃生",
+      "lockedTitle": "未归档卷宗 · 结局 01"
+    },
+    {
+      "id": "bad_freed_killer",
+      "tier": "underground",
+      "badge": "地下线 · 失陷",
+      "lockedHint": "广播里交代的最后一道手续，谁来签收？",
+      "summary": "夹廊内侧先落锁。镜头近处是许明的半张蓝票，白雾从票角漫上来。井口电话接通后，陈默报了这个月的数。",
+      "order": 2,
+      "title": "放虎归山 · 下一张白纸",
+      "lockedTitle": "未归档卷宗 · 结局 02"
+    },
+    {
+      "id": "secret_seal_both",
+      "tier": "underground",
+      "badge": "地下线 · 双闸反锁",
+      "lockedHint": "把两份说法都留在纸上，再作决定。",
+      "summary": "两道闸先后落锁。许明的记录仪收进门后两个人的应答。到出口只听见一双鞋上台阶，所携物证随人出井。",
+      "order": 3,
+      "title": "全员清算",
+      "lockedTitle": "未归档卷宗 · 结局 03"
+    },
+    {
+      "id": "bad_killed_underground",
+      "tier": "underground",
+      "badge": "地下线 · 遇害",
+      "lockedHint": "灯灭以后，听清门外那串脚步。",
+      "summary": "第二次被攥住时，记录仪脱离许明的衣襟。末段画面贴近地面，陈默蹲下来扶正镜头。从这里往后，带上再没有许明的声音。",
+      "order": 4,
+      "title": "第七具无名尸",
+      "lockedTitle": "未归档卷宗 · 结局 04"
+    },
+    {
+      "id": "act5_full_reckoning",
+      "tier": "surface",
+      "badge": "第五幕 · 隐藏真结局",
+      "lockedHint": "在井口之外还有未结清的账。",
+      "summary": "山口三号柜的派工底联已入卷。民警在车前盖上压住吸墨纸，照经手栏抄下顾承安的全名。陈默、沈岚另列两行。",
+      "order": 5,
+      "title": "雨停之后 · 铁证收网",
+      "lockedTitle": "未归档卷宗 · 结局 05"
+    },
+    {
+      "id": "act5_dawn_witness",
+      "tier": "surface",
+      "badge": "第五幕 · 生还证人",
+      "lockedHint": "带在身上的东西，天亮还要交给人看。",
+      "summary": "许明在网门内等到接警的人。灰夹克已经湿透，里袋那盒王磊的带子还干着。笔录末行的联系电话由许明本人填写。",
+      "order": 6,
+      "title": "破晓证人",
+      "lockedTitle": "未归档卷宗 · 结局 06"
+    },
+    {
+      "id": "act5_hushed_disappearance",
+      "tier": "surface",
+      "badge": "第五幕 · 灭口/妥协",
+      "lockedHint": "夜班过去，留心是谁替你填回执。",
+      "summary": "面包车在雨中关上滑门。次日山路事故簿记“雨天路滑”。许明名下的领物栏只有一个圈，代领人未署名。",
+      "order": 7,
+      "title": "山路湿滑",
+      "lockedTitle": "未归档卷宗 · 结局 07"
+    }
+  ],
+  "truths": [
+    {
+      "id": "chen_fake",
+      "title": "假“周海”",
+      "summary": "周海三年前就死在泵房格栅下，喇叭里是右手烫伤的陈默。"
+    },
+    {
+      "id": "monthly_trap",
+      "title": "月度诱杀",
+      "summary": "顾先生每月骗一名外包工下井，给陈默当“白纸”活体受试者。"
+    },
+    {
+      "id": "shen_guilt",
+      "title": "看守的手印",
+      "summary": "拍立得与总账证明沈岚连领 14 个月封口费，亲手按住过 04 号。"
+    }
+  ],
+  "timeline": [
+    {
+      "id": "unsent-letter",
+      "timestamp": "2000–2001",
+      "title": "未寄家书一封",
+      "summary": "周海写给秀珍，十一月十四日换被不用等他。信里记了拿活人试镇静剂的事。若站里报瓦斯泄漏，他要她拿出这封信。信还在衣柜里。"
+    },
+    {
+      "id": "pump-watch",
+      "timestamp": "2001-11-14 23:12",
+      "title": "周海的腕表停走",
+      "summary": "泵房格栅下见一截腕骨，腕表停在 23:12。袖口系着吸入器。旁边的饭盒刻有“周海”，盒底另刻一个“爸”字。"
+    },
+    {
+      "id": "last-night-shift",
+      "timestamp": "2001-11-14 23:18",
+      "title": "观察窗留影与当夜值班带",
+      "summary": "相纸标时 23:18。观察窗映出沈岚的胸牌，她正给04号扣皮带。同夜值班带里，林博士喊周海的药还在兜里。撬棍响过，眼镜落地弹了两下。"
+    },
+    {
+      "id": "september-receipt",
+      "timestamp": "2004-09-11",
+      "title": "九月的收车记录",
+      "summary": "赵建国把车交在山口。三短一长的喇叭响过，他向陈师傅借电话，只想告诉家里车停在哪儿。"
+    },
+    {
+      "id": "october-shift",
+      "timestamp": "2004-10-19",
+      "title": "十月夜班到岗",
+      "summary": "到岗人王磊，外包工，下井日期核作 10/19。返程那一格没有日子可填，仍留空。"
+    },
+    {
+      "id": "chair-rubbing",
+      "timestamp": "2004-10-20",
+      "title": "椅底刻字拓片",
+      "summary": "隔离椅底取拓一张。刻字指向检修道北墙的松板，落款“王磊，10.20”。末笔过了椅底，刻在椅脚上。"
+    },
+    {
+      "id": "night-clearance",
+      "timestamp": "2004-11-14 23:00",
+      "title": "十一月夜班到岗",
+      "summary": "2004年11月14日夜班清场一人，姓名许明，衣着灰夹克。进门时手机已由派工人收走，身上只留半张蓝票。"
+    },
+    {
+      "id": "monitor-desk",
+      "timestamp": "2004-11-15 04:12",
+      "title": "北阁监视桌",
+      "summary": "留影标时 04:12。北阁监视桌左侧放着烟缸，活页夹末页洇着茶圈。铁网后支着一张行军床，烟盒压在枕角。"
+    },
+    {
+      "id": "gate-counterfoil",
+      "timestamp": "2004-11-15 04:xx",
+      "title": "三号柜派工底联",
+      "summary": "山口值班亭第三格存底联一张，经手人顾承安。接人、收袋记在同一本簿上。签名末笔穿过复写纸，底下的吸墨纸也留了一个“安”字。"
+    }
+  ]
+}
