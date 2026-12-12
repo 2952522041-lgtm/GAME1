@@ -1,0 +1,33 @@
+using System;
+using System.IO;
+using System.Linq;
+using UnityEditor;
+using UnityEditor.Build.Reporting;
+using UnityEngine;
+
+namespace Sub07.Editor
+{
+    public static class WindowsBuild
+    {
+        [MenuItem("Sub07/Build Windows x64")]
+        public static void Build()
+        {
+            var scenes = EditorBuildSettings.scenes.Where(scene => scene.enabled).Select(scene => scene.path).ToArray();
+            if (scenes.Length == 0 || Path.GetFileNameWithoutExtension(scenes[0]) != "Boot")
+                throw new InvalidOperationException("Boot must be the first enabled build scene.");
+
+            const string output = "Builds/Windows/StationSub07.exe";
+            Directory.CreateDirectory(Path.GetDirectoryName(output));
+            var report = BuildPipeline.BuildPlayer(new BuildPlayerOptions
+            {
+                scenes = scenes,
+                locationPathName = output,
+                target = BuildTarget.StandaloneWindows64,
+                options = BuildOptions.None
+            });
+            if (report.summary.result != BuildResult.Succeeded)
+                throw new InvalidOperationException($"Windows build {report.summary.result} ({report.summary.totalErrors} errors).");
+            Debug.Log($"SUB07_BUILD_OK {output} warnings={report.summary.totalWarnings}");
+        }
+    }
+}

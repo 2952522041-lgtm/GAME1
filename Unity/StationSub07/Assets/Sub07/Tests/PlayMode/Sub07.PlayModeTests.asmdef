@@ -1,0 +1,11 @@
+{
+    "name": "Sub07.PlayModeTests",
+    "references": [
+        "Sub07.Runtime",
+        "UnityEngine.UI"
+    ],
+    "optionalUnityReferences": [
+        "TestAssemblies"
+    ],
+    "autoReferenced": false
+}

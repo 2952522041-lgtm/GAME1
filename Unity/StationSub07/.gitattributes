@@ -1,0 +1,5 @@
+# The editor writes a space after the colon for empty serialized YAML fields.
+*.asset whitespace=-blank-at-eol
+*.scene whitespace=-blank-at-eol
+*.mat whitespace=-blank-at-eol
+*.meta whitespace=-blank-at-eol

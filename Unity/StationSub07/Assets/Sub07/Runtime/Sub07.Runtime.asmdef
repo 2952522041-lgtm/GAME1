@@ -1,0 +1,7 @@
+{
+    "name": "Sub07.Runtime",
+    "references": [
+        "UnityEngine.UI",
+        "Unity.InputSystem"
+    ]
+}
